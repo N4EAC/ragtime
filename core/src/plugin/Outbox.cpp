@@ -1,0 +1,470 @@
+#include "ragtime/plugin/Outbox.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "ragtime/plugin/Room.h"
+#include "ragtime/protocol/Fields.h"
+
+namespace ragtime::plugin
+{
+
+const char* pathName(Path path)
+{
+    return path == Path::Session ? "session" : "broadcast";
+}
+
+const char* stateName(SendState state)
+{
+    switch (state)
+    {
+    case SendState::Accepted: return "accepted";
+    case SendState::Queued: return "queued";
+    case SendState::Transmitted: return "transmitted";
+    case SendState::Delivered: return "delivered";
+    case SendState::Rejected: return "rejected";
+    }
+    return "";
+}
+
+const char* whyName(QueuedWhy why)
+{
+    switch (why)
+    {
+    case QueuedWhy::Channel: return "channel";
+    case QueuedWhy::Budget: return "budget";
+    case QueuedWhy::Session: return "session";
+    case QueuedWhy::Held: return "held";
+    }
+    return "";
+}
+
+const char* holdName(Hold hold)
+{
+    switch (hold)
+    {
+    case Hold::None: return "";
+    case Hold::Paused: return "paused";
+    case Hold::ReceiveOnly: return "receive_only";
+    case Hold::SwrTrip: return "swr_trip";
+    case Hold::Away: return "away";
+    case Hold::Automatic: return "automatic";
+    case Hold::TurnedOff: return "turned_off";
+    case Hold::HostDown: return "host_down";
+    }
+    return "";
+}
+
+const char* reasonName(Reason reason)
+{
+    switch (reason)
+    {
+    case Reason::None: return "";
+    case Reason::TooBig: return "too_big";
+    case Reason::BadTo: return "bad_to";
+    case Reason::BadNotice: return "bad_notice";
+    case Reason::BadApp: return "bad_app";
+    case Reason::Budget: return "budget";
+    case Reason::QueueFull: return "queue_full";
+    case Reason::HostDown: return "host_down";
+    case Reason::NoSession: return "no_session";
+    case Reason::SessionEnded: return "session_ended";
+    case Reason::Held: return "held";
+    case Reason::NotSent: return "not_sent";
+    case Reason::Stopped: return "stopped";
+    }
+    return "";
+}
+
+const char* retryName(Retry retry)
+{
+    switch (retry)
+    {
+    case Retry::No: return "no";
+    case Retry::After: return "after";
+    case Retry::WhenReady: return "when_ready";
+    }
+    return "";
+}
+
+Retry retryFor(Reason reason)
+{
+    switch (reason)
+    {
+    case Reason::Budget:
+    case Reason::QueueFull: return Retry::After;
+    case Reason::HostDown:
+    case Reason::NoSession:
+    case Reason::SessionEnded:
+    case Reason::Held:
+    case Reason::NotSent: return Retry::WhenReady;
+    default: return Retry::No;
+    }
+}
+
+namespace
+{
+
+// A record's bytes beyond the plugin's own: the type, the length, the
+// header with a long callsign, app and flags, and a to. Enough for the
+// budget's sums, which only need to be about right.
+constexpr size_t RECORD_OVERHEAD = 1 + 2 + 8 + 3 + 4 + 2 + 1 + 8;
+
+bool validNotice(const std::string& notice)
+{
+    if (notice.size() > MAX_NOTICE) return false;
+    for (char c : notice)
+    {
+        unsigned char u = (unsigned char)c;
+        if (u < 0x20 || u == 0x7F) return false;
+    }
+    return true;
+}
+
+bool validCall(const std::string& call)
+{
+    std::vector<uint8_t> packed;
+    return !call.empty() && call.size() <= 10 && protocol::putCallsign(packed, call);
+}
+
+} // namespace
+
+Outbox::Outbox(Limits limits) : limits_(limits), roomBroadcast_(MIN_BROADCAST_ROOM), roomSession_(SESSION_ROOM)
+{
+}
+
+void Outbox::operatorActive(uint64_t nowMs)
+{
+    activeEver_ = true;
+    activeMs_ = nowMs;
+}
+
+void Outbox::heardForMe(uint64_t nowMs)
+{
+    heardEver_ = true;
+    heardMs_ = nowMs;
+}
+
+bool Outbox::operatorPresent(uint64_t nowMs) const
+{
+    return activeEver_ && nowMs - activeMs_ < limits_.presentMs;
+}
+
+double Outbox::costOf(const Send& send) const
+{
+    size_t bytes = roomTaken(send.data.size(), send.notice) + RECORD_OVERHEAD;
+    if (airtime_) return std::max(0.0, airtime_(bytes));
+    return (double)bytes;
+}
+
+void Outbox::prune(uint64_t nowMs)
+{
+    while (!spent_.empty() && nowMs - spent_.front().ms >= limits_.windowMs) spent_.pop_front();
+}
+
+double Outbox::secondsLeft(uint64_t nowMs) const
+{
+    double used = 0.0;
+    for (const auto& s : spent_)
+    {
+        if (nowMs - s.ms < limits_.windowMs) used += s.seconds;
+    }
+    return std::max(0.0, limits_.seconds - used);
+}
+
+uint64_t Outbox::waitFor(double need, uint64_t nowMs) const
+{
+    double left = secondsLeft(nowMs);
+    if (left >= need) return 0;
+    // Spending falls out of the window oldest first.
+    for (const auto& s : spent_)
+    {
+        if (nowMs - s.ms >= limits_.windowMs) continue;
+        left += s.seconds;
+        if (left >= need) return s.ms + limits_.windowMs - nowMs;
+    }
+    return limits_.windowMs;
+}
+
+size_t Outbox::waiting() const
+{
+    size_t n = 0;
+    for (const Entry& e : entries_)
+    {
+        if (e.state == SendState::Queued) n++;
+    }
+    return n;
+}
+
+Outbox::Entry* Outbox::find(uint64_t id)
+{
+    for (Entry& e : entries_)
+    {
+        if (e.id == id) return &e;
+    }
+    return nullptr;
+}
+
+void Outbox::queue(Entry& e, QueuedWhy why, Hold held, double afterS, uint64_t nowMs)
+{
+    bool same = e.reported && e.why == why && e.held == held;
+    if (why == QueuedWhy::Held)
+    {
+        if (e.why != QueuedWhy::Held || e.held != held || e.heldSinceMs == 0) e.heldSinceMs = nowMs == 0 ? 1 : nowMs;
+    }
+    else
+    {
+        e.heldSinceMs = 0;
+    }
+    e.state = SendState::Queued;
+    e.why = why;
+    e.held = held;
+    // A budget wait is told again only when its time moves by a second or more.
+    if (same && (why != QueuedWhy::Budget || std::fabs(afterS - e.afterS) < 1.0)) return;
+    e.afterS = afterS;
+    e.reported = true;
+    Change c;
+    c.id = e.id;
+    c.state = SendState::Queued;
+    c.why = why;
+    c.held = held;
+    c.afterS = afterS;
+    changes_.push_back(c);
+}
+
+void Outbox::reject(Entry& e, Reason reason, double afterS)
+{
+    e.state = SendState::Rejected;
+    Change c;
+    c.id = e.id;
+    c.state = SendState::Rejected;
+    c.reason = reason;
+    c.retry = retryFor(reason);
+    c.afterS = c.retry == Retry::After ? afterS : 0.0;
+    changes_.push_back(c);
+}
+
+Submitted Outbox::submit(Send send, const Conditions& now, uint64_t nowMs)
+{
+    Submitted out;
+    out.id = nextId_++;
+    auto refuse = [&](Reason reason, double afterS = 0.0) {
+        out.state = SendState::Rejected;
+        out.reason = reason;
+        out.retry = retryFor(reason);
+        out.afterS = out.retry == Retry::After ? afterS : 0.0;
+        return out;
+    };
+    size_t room = send.path == Path::Session ? roomSession_ : roomBroadcast_;
+    if (!validNotice(send.notice)) return refuse(Reason::BadNotice);
+    if (roomTaken(send.data.size(), send.notice) > room) return refuse(Reason::TooBig);
+    if (send.data.empty() && send.notice.empty()) return refuse(Reason::TooBig);
+    if (!send.to.empty() && !validCall(send.to)) return refuse(Reason::BadTo);
+    if (now.callsign.empty() || !now.hostUp) return refuse(Reason::HostDown);
+    if (send.path == Path::Session)
+    {
+        if (!now.sessionUp) return refuse(Reason::NoSession);
+        if (!send.to.empty() && send.to != now.partner) return refuse(Reason::BadTo);
+    }
+    if (waiting() >= limits_.maxWaiting) return refuse(Reason::QueueFull, 5.0);
+
+    Entry e;
+    e.id = out.id;
+    e.send = std::move(send);
+    e.state = SendState::Queued;
+    e.prompted = activeEver_ && nowMs - activeMs_ < limits_.promptedMs;
+    e.answer = heardEver_ && nowMs - heardMs_ < limits_.answerMs;
+    entries_.push_back(std::move(e));
+    out.state = SendState::Accepted;
+    return out;
+}
+
+std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs)
+{
+    prune(nowMs);
+    std::vector<Release> out;
+    bool present = operatorPresent(nowMs);
+    bool unpromptedOk = !unpromptedEver_ || nowMs - unpromptedMs_ >= limits_.unpromptedGapMs;
+    bool unpromptedGone = false;
+    // An older message that waits holds the newer on its path behind it,
+    // waiting for the same.
+    struct Block
+    {
+        bool on = false;
+        QueuedWhy why = QueuedWhy::Channel;
+        Hold held = Hold::None;
+        double afterS = 0.0;
+    };
+    Block broadcastBlock, sessionBlock;
+
+    for (Entry& e : entries_)
+    {
+        if (e.state != SendState::Queued || e.withHost) continue;
+        bool session = e.send.path == Path::Session;
+        Block& block = session ? sessionBlock : broadcastBlock;
+        auto blockWith = [&](QueuedWhy why, Hold held, double afterS) {
+            queue(e, why, held, afterS, nowMs);
+            block = Block{true, why, held, afterS};
+        };
+
+        Hold hold = Hold::None;
+        if (!now.hostUp || now.callsign.empty()) hold = Hold::HostDown;
+        else if (now.held != Hold::None) hold = now.held;
+        else if (!present && !e.prompted && !e.answer) hold = Hold::Away;
+        if (hold == Hold::Away)
+        {
+            // Its own hold: an answer behind it may still go.
+            queue(e, QueuedWhy::Held, hold, 0.0, nowMs);
+            continue;
+        }
+        if (hold != Hold::None)
+        {
+            blockWith(QueuedWhy::Held, hold, 0.0);
+            continue;
+        }
+        if (block.on)
+        {
+            queue(e, block.why, block.held, block.afterS, nowMs);
+            continue;
+        }
+        if (session)
+        {
+            if (now.sessionBusy)
+            {
+                blockWith(QueuedWhy::Session, Hold::None, 0.0);
+                continue;
+            }
+        }
+        else
+        {
+            double cost = costOf(e.send);
+            // A message dearer than the whole budget goes once the window is empty.
+            double need = std::min(cost, limits_.seconds);
+            uint64_t waitMs = waitFor(need, nowMs);
+            if (!e.prompted && !unpromptedOk && !unpromptedGone)
+                waitMs = std::max<uint64_t>(waitMs, unpromptedMs_ + limits_.unpromptedGapMs - nowMs);
+            if (waitMs > 0)
+            {
+                blockWith(QueuedWhy::Budget, Hold::None, std::ceil((double)waitMs / 1000.0));
+                continue;
+            }
+            e.cost = cost;
+            spent_.push_back(Spent{nowMs, cost, e.id});
+            if (!e.prompted && !unpromptedGone)
+            {
+                unpromptedGone = true;
+                unpromptedEver_ = true;
+                unpromptedMs_ = nowMs;
+            }
+        }
+        e.withHost = true;
+        queue(e, QueuedWhy::Channel, Hold::None, 0.0, nowMs);
+        Release r;
+        r.id = e.id;
+        r.send = e.send;
+        out.push_back(std::move(r));
+    }
+    dropSettled();
+    return out;
+}
+
+void Outbox::transmitted(uint64_t id, uint32_t timeS)
+{
+    Entry* e = find(id);
+    if (e == nullptr || e->state != SendState::Queued) return;
+    e->state = SendState::Transmitted;
+    Change c;
+    c.id = id;
+    c.state = SendState::Transmitted;
+    c.time = timeS;
+    changes_.push_back(c);
+    dropSettled();
+}
+
+void Outbox::delivered(uint64_t id)
+{
+    Entry* e = find(id);
+    if (e == nullptr || e->send.path != Path::Session) return;
+    if (e->state != SendState::Transmitted && e->state != SendState::Queued) return;
+    e->state = SendState::Delivered;
+    Change c;
+    c.id = id;
+    c.state = SendState::Delivered;
+    changes_.push_back(c);
+    dropSettled();
+}
+
+void Outbox::failed(uint64_t id, Reason reason, uint64_t nowMs)
+{
+    Entry* e = find(id);
+    if (e == nullptr || e->state != SendState::Queued) return;
+    if (e->cost > 0.0)
+    {
+        // Give back what it was charged.
+        (void)nowMs;
+        spent_.erase(std::remove_if(spent_.begin(), spent_.end(), [id](const Spent& s) { return s.id == id; }),
+                     spent_.end());
+        e->cost = 0.0;
+    }
+    reject(*e, reason);
+    dropSettled();
+}
+
+std::vector<uint64_t> Outbox::sessionEnded()
+{
+    std::vector<uint64_t> undelivered;
+    for (Entry& e : entries_)
+    {
+        if (e.send.path != Path::Session) continue;
+        if (e.state == SendState::Queued) reject(e, Reason::SessionEnded);
+        else if (e.state == SendState::Transmitted)
+        {
+            undelivered.push_back(e.id);
+            e.state = SendState::Rejected;  // settled, with no change of its own: the session event says so
+        }
+    }
+    dropSettled();
+    return undelivered;
+}
+
+void Outbox::tick(uint64_t nowMs)
+{
+    for (Entry& e : entries_)
+    {
+        if (e.state == SendState::Queued && !e.withHost && e.why == QueuedWhy::Held && e.heldSinceMs != 0 &&
+            nowMs - e.heldSinceMs >= limits_.heldMaxMs)
+            reject(e, Reason::Held);
+    }
+    dropSettled();
+}
+
+void Outbox::stop()
+{
+    for (Entry& e : entries_)
+    {
+        if (e.state == SendState::Queued) reject(e, Reason::Stopped);
+    }
+    dropSettled();
+}
+
+void Outbox::dropSettled()
+{
+    // Transmitted broadcasts, delivered or rejected messages are done; a
+    // transmitted session message waits for its delivery.
+    entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+                                  [](const Entry& e) {
+                                      if (e.state == SendState::Rejected || e.state == SendState::Delivered)
+                                          return true;
+                                      return e.state == SendState::Transmitted && e.send.path == Path::Broadcast;
+                                  }),
+                   entries_.end());
+}
+
+std::vector<Change> Outbox::takeChanges()
+{
+    std::vector<Change> out;
+    out.swap(changes_);
+    return out;
+}
+
+} // namespace ragtime::plugin

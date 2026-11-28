@@ -168,8 +168,9 @@ lost with the ragchew; the `session` event that ends it says so.
 
 ### Why sending is held
 
-Ragtime holds every plugin's messages, queued, while any of these is
-so, and `transport` says which (`held`):
+Ragtime holds a plugin's messages, queued, while any of these is so,
+and `transport` says which (`held`). Newer messages on the same path
+wait behind a held one, except behind `away`: an answer still goes.
 
 | `held` | Meaning |
 | --- | --- |
@@ -179,6 +180,7 @@ so, and `transport` says which (`held`):
 | `away` | Nobody has touched this plugin's menu, tab or window in Ragtime for 10 minutes (Budget, below). Answers to the far end still go within the budget |
 | `automatic` | The station is marked automatic, and plugins don't send from one yet |
 | `turned_off` | The operator turned the plugin's sending off in Settings |
+| `host_down` | Ragtime isn't connected to data2g-host, or has no callsign set |
 
 A message held for more than 2 minutes is rejected (`held`, retry
 `when_ready`), so a plugin's retry logic never sees a message linger.
@@ -242,7 +244,7 @@ the same object at any time.
 | --- | --- | --- |
 | `host` | string | `"up"` (connected to data2g-host, the D2G group open) or `"down"` |
 | `broadcast.ready` | boolean | A message sent on D2G now would go in the next burst |
-| `broadcast.held` | string, optional | Why it wouldn't: one of the `held` reasons, or `host_down`, or `session` (a ragchew holds the D2G group until it ends) |
+| `broadcast.held` | string, optional | Why it wouldn't: one of the `held` reasons. A message sent on D2G while a ragchew is up still goes, when the ragchew is quiet |
 | `broadcast.mode` | string, optional | The Data2G mode bursts go in now, as the host's `MODES` names it |
 | `session.up` | boolean | A ragchew is up |
 | `session.partner` | string, optional | Its partner |
