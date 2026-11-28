@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -52,6 +54,8 @@
 #include "GearshiftDialog.h"
 #include "HostConnection.h"
 #include "PathsDialog.h"
+#include "PluginHost.h"
+#include "PluginsDialog.h"
 #include "PictureDialog.h"
 #include "VoiceDeck.h"
 #include "PictureFrame.h"
@@ -102,6 +106,7 @@ enum
     ID_STATION_SETTINGS,
     ID_RIG_SETTINGS,
     ID_VOICE_SETTINGS,
+    ID_PLUGINS_SETTINGS,
     ID_CLEAR_SWR_TRIP,
     ID_NARROW,
     ID_GLOBUS,
@@ -155,6 +160,10 @@ enum
     ID_OPEN_FLIGHT,
 };
 
+// The plugins' submenus on a callsign menu, clear of every other menu's ids.
+const int ID_PLUGIN_MENU = wxID_HIGHEST + 6000;
+const int ID_PLUGIN_MENU_LAST = ID_PLUGIN_MENU + 399;
+
 
 enum Tab
 {
@@ -173,6 +182,9 @@ enum StatusField
     FIELD_THEME,    // the light and dark button, at the right end where it can switch
 };
 const int STATUS_FIELDS = canSwitchTheme() ? 5 : 4;
+
+// A ragchew's ending, as the plugins' session notification names it.
+std::string pluginEnding(ragtime::session::SessionChat::Ending ending);
 
 constexpr int CLOCK_MS = 1000;
 // A clock tick this much late goes in the flight recorder.
@@ -346,6 +358,7 @@ MainFrame::MainFrame()
     loadFilesLog();
     applyPrefs(true);
     applyRadioPrefs();
+    setupPlugins();
     // After the seals: a part read back asks for its repairs under them.
     broadcastFiles_.setPartsFolder(broadcastPartsDir(), HostConnection::nowMs());
     showStatus();
@@ -375,6 +388,9 @@ MainFrame::MainFrame()
             e.Veto();
             return;
         }
+        // The plugins are asked to stop first, while what they send
+        // through is still here.
+        if (plugins_) plugins_->stopAll();
         // What is under way ends here; a part received is kept, and the
         // log keeps it for next time.
         sessionFiles_.stopAll("Ragtime was closed");
@@ -515,6 +531,8 @@ void MainFrame::buildMenus()
     settings->Append(ID_STATION_SETTINGS, "&Station...\tCtrl+,");
     settings->Append(ID_RIG_SETTINGS, "&Rig...");
     settings->Append(ID_VOICE_SETTINGS, "&Voice...", "The microphone and speaker for voice messages");
+    settings->Append(ID_PLUGINS_SETTINGS, "&Plugins...", "The plugins Ragtime runs: on or off, whether they may send, "
+                                                         "and what they wrote");
     settings->Append(ID_CLEAR_SWR_TRIP, "&Clear the SWR trip...",
                      "Lets Ragtime send and key the rig again after the SWR went over 3:1");
     settings->Append(ID_GEARSHIFT, "&Gearshift...\tCtrl+G");
@@ -550,6 +568,7 @@ void MainFrame::buildMenus()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(); }, ID_STATION_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::Rig); }, ID_RIG_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::Voice); }, ID_VOICE_SETTINGS);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { showPluginsDialog(); }, ID_PLUGINS_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { clearSwrTrip(); }, ID_CLEAR_SWR_TRIP);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(rig_ && rig_->swrTripped()); }, ID_CLEAR_SWR_TRIP);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { setNarrow(e.IsChecked()); }, ID_NARROW);
@@ -768,7 +787,7 @@ void MainFrame::buildLayout()
     // Double-clicked (or Enter): a ragchew with it (Jeff, 2026-11-13).
     // Message @ on its menu addresses a line instead.
     stationList_->onActivate([this](const std::string& call) { openSession(call); });
-    stationList_->onMenu([this](const std::string& call) { stationMenu(call); });
+    stationList_->onMenu([this](const std::string& call) { stationMenu(call, "stations"); });
     stationList_->bells([this](const std::string& call) { return watch_.belled(call); },
                         [this](const std::string& call) { return watch_.bellTip(call); });
 
@@ -791,7 +810,7 @@ void MainFrame::buildLayout()
         strip->onStep([this](int step) { stepHit(step); });
         strip->onBack([this]() { backToSearch(); });
     }
-    recent_->onMenu([this](const std::string& call) { stationMenu(call); });
+    recent_->onMenu([this](const std::string& call) { stationMenu(call, "recent"); });
     recent_->onOrder([this](radio::WorkOrder order) {
         recentOrder_ = order;
         saveInt(keys::RECENT_ORDER, (int)order);
@@ -801,6 +820,7 @@ void MainFrame::buildLayout()
 
     // The Broadcast tab.
     broadcast_->onSend([this](const std::string& typed) { return sendTyped(typed); });
+    broadcast_->onLineMenu([this](wxMenu& menu, const std::string& call) { appendPluginMenus(menu, call, "chat"); });
     broadcast_->onCallsign([this](const std::string& call) { openSession(call); },
                            [this](const std::string& call) { return knownStation(call); });
     broadcast_->onGear([this]() { showGearshift(); });
@@ -872,6 +892,7 @@ void MainFrame::buildLayout()
     sessionPage_->onLeave([this]() { leaveSession(); });
     sessionPage_->onLeaveNow([this]() { leaveSessionNow(); });
     sessionPage_->onCallAgain([this](const std::string& call) { callStation(call); });
+    sessionPage_->onLineMenu([this](wxMenu& menu, const std::string& call) { appendPluginMenus(menu, call, "chat"); });
     sessionPage_->onCallsign([this](const std::string& call) { openSession(call); },
                              [this](const std::string& call) { return knownStation(call); });
     sessionPage_->onResend([this](uint64_t id) {
@@ -956,6 +977,7 @@ void MainFrame::applyPrefs(bool reconnect)
     s.acceptsSessions = acceptWanted_;
     s.software = software();
     s.answerRollCalls = prefs_.answerRollCalls;
+    if (plugins_) s.apps = plugins_->runningApps();
     chat_.setSettings(s, loadNewestItem(protocol::normalCallsign(prefs_.callsign)));
     seals_.setChain(prefs_.callsign, loadSealChain(protocol::normalCallsign(prefs_.callsign)));
     savedSeal_ = seals_.chain().number;
@@ -968,7 +990,9 @@ void MainFrame::applyPrefs(bool reconnect)
     ss.locator = prefs_.locator;
     ss.acceptsSessions = acceptWanted_;
     ss.software = software();
+    if (plugins_) ss.apps = plugins_->runningApps();
     session_.setSettings(ss);
+    if (plugins_) plugins_->setCallsign(protocol::normalCallsign(prefs_.callsign));
     stations_.setMyCallsign(prefs_.callsign);
     stations_.setHome(prefs_.locator);
     watch_.setMyCallsign(prefs_.callsign);
@@ -1100,6 +1124,12 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
                 autoAlc_.hostLevel(e.value, now);
                 showMeters();
                 break;
+            case Event::Type::Burst:
+                // A burst carrying plugins' App records, settled.
+                if (plugins_ && (e.burstState == link::HostLink::BurstState::Sent
+                                 || e.burstState == link::HostLink::BurstState::NotSent))
+                    plugins_->burstSettled(e.id, e.burstState == link::HostLink::BurstState::Sent, now);
+                break;
             default:
                 break;
         }
@@ -1117,6 +1147,12 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
             seals_.onRecord(r, now);
             broadcastFiles_.onRecord(r, now);
             if (addressedToUs(r)) logWorked(r.header.callsign, now);
+            if (plugins_ && r.as<protocol::App>() != nullptr)
+            {
+                const broadcast::Station* s = stations_.find(r.header.callsign);
+                plugins_->heard(plugin::Path::Broadcast, r, s != nullptr ? s->snrDb : std::nullopt,
+                                locatorOf(r.header.callsign), now);
+            }
         }
         // Stations that checked in by Hand to our roll call.
         for (const broadcast::Message::Hand& h : chat_.takeHandCheckIns())
@@ -1149,6 +1185,7 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
     fileTraffic_.setCuts(link_.data2g());
     onBroadcastFiles();
     onSessionEvents();
+    pumpPluginSession(now);
     onFileEvents();
     ringBells();
     showConnection();
@@ -1229,6 +1266,7 @@ void MainFrame::onClock()
     fileTraffic_.setCuts(link_.data2g());
     fileTraffic_.tick(now);
     onSessionEvents();
+    pumpPluginSession(now);
     onFileEvents();
     host_->flush();
     refreshFiles();
@@ -1502,7 +1540,7 @@ const radio::PathStrip& MainFrame::stripFor(const std::string& call, uint64_t no
     return strip_;
 }
 
-void MainFrame::stationMenu(const std::string& call)
+void MainFrame::stationMenu(const std::string& call, const std::string& from)
 {
     wxMenu menu;
     if (session_.active() && session_.peer() == call)
@@ -1546,6 +1584,7 @@ void MainFrame::stationMenu(const std::string& call)
         }
     }
     menu.Append(ID_STATION_PATHS, "Paths heard from " + utf8(call) + "...");
+    appendPluginMenus(menu, call, from);
     menu.Bind(wxEVT_MENU, [this, call](wxCommandEvent& e) {
         if (e.GetId() == ID_STATION_WATCH)
         {
@@ -1950,8 +1989,10 @@ void MainFrame::callStation(const std::string& call, bool askFirst)
     }
     if (askFirst)
     {
-        wxMessageDialog ask(this, "Call " + utf8(them) + " for a ragchew?", "Call " + utf8(them),
-                            wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+        // A plugin asking for the call says why.
+        wxString words = "Call " + utf8(them) + " for a ragchew?";
+        if (!callWhy_.empty()) words += "\n\n" + utf8(callWhy_);
+        wxMessageDialog ask(this, words, "Call " + utf8(them), wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
         ask.SetYesNoLabels("Call", "Cancel");
         if (ask.ShowModal() != wxID_YES) return;
     }
@@ -2015,6 +2056,7 @@ void MainFrame::onSessionData(const uint8_t* bytes, size_t length)
     // A burst of the partner's decoded: ask data2g-host how strong it was.
     link_.sessionHeard(now);
     onSessionEvents();
+    pumpPluginSession(now);
     onFileEvents();
     refreshSession();
     refreshStations();
@@ -2046,6 +2088,12 @@ void MainFrame::onSessionEvents()
                 sessionUnread_ = 0;
                 tabs_->SetSelection(TAB_SESSION);
                 if (e.incoming && !IsActive()) RequestUserAttention(wxUSER_ATTENTION_INFO);
+                if (plugins_)
+                {
+                    pluginPeer_ = e.peer;
+                    pluginGreeted_ = session_.greeted();
+                    plugins_->sessionStarted(e.peer, pluginGreeted_, session_.theirHello().apps);
+                }
                 // A request saved for this station ("send it again") goes now.
                 if (auto ask = askOnConnect_.find(e.peer); ask != askOnConnect_.end())
                 {
@@ -2055,6 +2103,12 @@ void MainFrame::onSessionEvents()
                 break;
             case Type::Ended:
                 stations_.setPartner("", false, now);
+                if (plugins_ && !pluginPeer_.empty())
+                {
+                    plugins_->sessionEnded(pluginPeer_, pluginEnding(e.ending));
+                    pluginPeer_.clear();
+                    pluginGreeted_ = false;
+                }
                 chat_.announce(protocol::Status::State::Qrv, "", broadcastMode(), now);
                 if (!pendingCall_.empty())
                 {
@@ -4856,5 +4910,261 @@ void MainFrame::showPaths(const std::string& call)
 {
     uint64_t now = HostConnection::nowMs();
     PathsDialog dialog(this, stripFor(call, now), now, pathLog_.path());
+    dialog.ShowModal();
+}
+
+//-------------------------------------------------------------------------
+// Plugins (docs/PLUGINS.md)
+//-------------------------------------------------------------------------
+
+namespace
+{
+
+// A ragchew's ending, as the plugins' session notification names it.
+std::string pluginEnding(ragtime::session::SessionChat::Ending ending)
+{
+    using Ending = ragtime::session::SessionChat::Ending;
+    switch (ending)
+    {
+        case Ending::Left:
+        case Ending::Cancelled:
+            return "left";
+        case Ending::LeftThere:
+            return "left_there";
+        case Ending::Busy:
+            return "busy";
+        case Ending::NotListening:
+            return "not_listening";
+        case Ending::Refused:
+        case Ending::RefusedThere:
+            return "refused";
+        case Ending::IdleClosed:
+            return "idle";
+        default:
+            return "link_lost";
+    }
+}
+
+} // namespace
+
+void MainFrame::setupPlugins()
+{
+    PluginHost::Hooks h;
+    h.conditions = [this]() {
+        plugin::Conditions c;
+        c.callsign = protocol::normalCallsign(prefs_.callsign);
+        c.hostUp = host_ && host_->state() == HostConnection::State::Connected && link_.groupOpen();
+        if (paused_)
+            c.held = plugin::Hold::Paused;
+        else if (held_)
+            c.held = plugin::Hold::ReceiveOnly;
+        else if (rig_ && rig_->swrTripped())
+            c.held = plugin::Hold::SwrTrip;
+        c.sessionUp = session_.phase() == session::SessionChat::Phase::Connected;
+        if (c.sessionUp) c.partner = session_.peer();
+        return c;
+    };
+    h.mode = [this]() { return broadcastMode(); };
+    h.station = [this]() {
+        plugin::Station s;
+        s.call = protocol::normalCallsign(prefs_.callsign);
+        s.locator = prefs_.locator;
+        return s;
+    };
+    h.airtime = [this](size_t bytes) {
+        link::ModeInfo mode = broadcast::findMode(link_.modes(), broadcastMode(), link_.groupMode());
+        // With no mode known yet, a slow one's pace.
+        if (!mode.valid()) return 2.0 + (double)bytes / 20.0;
+        return mode.burstSeconds({link::framedBytes((int)bytes)});
+    };
+    h.requestCall = [this](const std::string& call, const std::string& why) -> std::string {
+        std::string them = protocol::normalCallsign(call);
+        if (them.empty() || them == protocol::normalCallsign(prefs_.callsign)) return "bad_call";
+        if (session_.active()) return "busy";
+        if (!canCall()) return "host_down";
+        CallAfter([this, them, why]() {
+            callWhy_ = why;
+            callStation(them, true);
+            callWhy_.clear();
+        });
+        return "";
+    };
+    h.chatNote = [this](const std::string& tab, const std::string& text, const std::string& call,
+                        const std::string& name) {
+        (void)call;
+        uint64_t now = HostConnection::nowMs();
+        if (tab == "session")
+        {
+            session_.addNote("", text, name, false, now);
+            refreshSession();
+        }
+        else
+        {
+            chat_.addNote("", "", text, name, false, now);
+            refreshMessages();
+        }
+    };
+    h.air.broadcast = [this](const std::vector<protocol::App>& apps, const std::string& label, uint64_t now) {
+        uint64_t burst = chat_.sendApps(apps, broadcastMode(), now, label);
+        if (burst != 0) host_->flush();
+        return burst;
+    };
+    h.air.session = [this](const protocol::App& app, uint64_t now) {
+        uint64_t id = session_.sendApp(app, now);
+        if (id != 0) host_->flush();
+        return id;
+    };
+    h.air.notice = [this](plugin::Path path, const std::string& from, const std::string& to,
+                          const std::string& text, const std::string& name, bool ours) {
+        uint64_t now = HostConnection::nowMs();
+        if (path == plugin::Path::Session)
+        {
+            session_.addNote(from, text, name, ours, now);
+            refreshSession();
+        }
+        else
+        {
+            chat_.addNote(from, to, text, name, ours, now);
+            refreshMessages();
+        }
+    };
+    h.appsChanged = [this]() { pluginAppsChanged(); };
+    plugins_ = std::make_unique<PluginHost>(std::move(h));
+    plugins_->setCallsign(protocol::normalCallsign(prefs_.callsign));
+    plugins_->scan();
+}
+
+void MainFrame::pluginAppsChanged()
+{
+    if (!plugins_) return;
+    std::vector<uint16_t> apps = plugins_->runningApps();
+    broadcast::BroadcastChat::Settings s = chat_.settings();
+    if (s.apps != apps)
+    {
+        s.apps = apps;
+        chat_.setSettings(s, loadNewestItem(protocol::normalCallsign(prefs_.callsign)));
+    }
+    session::SessionChat::Settings ss = session_.settings();
+    if (ss.apps != apps)
+    {
+        ss.apps = apps;
+        session_.setSettings(ss);
+    }
+}
+
+void MainFrame::pumpPluginSession(uint64_t nowMs)
+{
+    if (!plugins_) return;
+    using What = session::SessionChat::AppProgress::What;
+    for (const session::SessionChat::AppProgress& p : session_.takeAppProgress())
+    {
+        if (p.what == What::Transmitted)
+            plugins_->sessionTransmitted(p.id, nowMs);
+        else
+            plugins_->sessionDelivered(p.id);
+    }
+    for (const protocol::Record& r : session_.takeApps())
+    {
+        const broadcast::Station* s = stations_.find(r.header.callsign);
+        plugins_->heard(plugin::Path::Session, r, s != nullptr ? s->snrDb : std::nullopt,
+                        locatorOf(r.header.callsign), nowMs);
+    }
+    // The partner's Hello came after the ragchew started: the plugins hear
+    // which of them it has.
+    if (!pluginPeer_.empty() && !pluginGreeted_ && session_.peer() == pluginPeer_ && session_.greeted())
+    {
+        pluginGreeted_ = true;
+        plugins_->sessionStarted(pluginPeer_, true, session_.theirHello().apps);
+    }
+}
+
+void MainFrame::appendPluginMenus(wxMenu& menu, const std::string& call, const std::string& from)
+{
+    if (!plugins_) return;
+    std::vector<PluginHost::Submenu> subs = plugins_->submenus(call);
+    if (subs.empty()) return;
+    bool connected = session_.phase() == session::SessionChat::Phase::Connected;
+    bool hostUp = host_ && host_->state() == HostConnection::State::Connected && link_.groupOpen();
+    menu.AppendSeparator();
+    int nextId = ID_PLUGIN_MENU;
+    for (const PluginHost::Submenu& sub : subs)
+    {
+        auto* m = new wxMenu;
+        // What each id does: an item of the plugin's, its start, or its window.
+        auto actions = std::make_shared<std::map<int, std::string>>();
+        const PluginHost::Plugin* p = nullptr;
+        for (const auto& pp : plugins_->plugins())
+            if (pp->manifest.id == sub.plugin) p = pp.get();
+        bool partnerHas = false;
+        if (connected && session_.peer() == call && session_.greeted() && p != nullptr)
+        {
+            const auto& theirs = session_.theirHello().apps;
+            partnerHas = std::find(theirs.begin(), theirs.end(), p->manifest.app) != theirs.end();
+        }
+        auto usable = [&](const plugin::MenuItem& item) {
+            switch (item.needs)
+            {
+                case plugin::MenuItem::Needs::Broadcast:
+                    return hostUp && !prefs_.callsign.empty();
+                case plugin::MenuItem::Needs::Session:
+                    return partnerHas;
+                default:
+                    return true;
+            }
+        };
+        auto add = [&](wxMenu& into, const plugin::MenuItem& item, auto& self) -> void {
+            if (nextId > ID_PLUGIN_MENU_LAST) return;
+            if (!item.items.empty())
+            {
+                auto* inner = new wxMenu;
+                for (const plugin::MenuItem& i : item.items) self(*inner, i, self);
+                into.AppendSubMenu(inner, utf8(item.label));
+                return;
+            }
+            int id = nextId++;
+            (*actions)[id] = item.id;
+            if (item.check)
+            {
+                into.AppendCheckItem(id, utf8(item.label));
+                into.Check(id, *item.check);
+            }
+            else
+            {
+                into.Append(id, utf8(item.label));
+            }
+            into.Enable(id, !sub.greyed && usable(item));
+        };
+        if (sub.waiting)
+        {
+            int id = nextId++;
+            (*actions)[id] = "";
+            m->Append(id, "Start " + utf8(sub.name));
+        }
+        else
+        {
+            for (const plugin::MenuItem& item : sub.items) add(*m, item, add);
+            if (!sub.items.empty()) m->AppendSeparator();
+            int id = nextId++;
+            (*actions)[id] = "\x01window";
+            m->Append(id, "Show " + utf8(sub.name) + "'s window");
+            m->Enable(id, !sub.greyed);
+        }
+        std::string plugin = sub.plugin;
+        m->Bind(wxEVT_MENU, [this, actions, plugin, call, from](wxCommandEvent& e) {
+            auto it = actions->find(e.GetId());
+            if (it == actions->end() || !plugins_) return;
+            if (it->second == "\x01window")
+                plugins_->showWindow(plugin);
+            else
+                plugins_->invoke(plugin, it->second, call, from);
+        });
+        menu.AppendSubMenu(m, utf8(sub.name) + (sub.greyed ? " (not answering)" : ""));
+    }
+}
+
+void MainFrame::showPluginsDialog()
+{
+    if (!plugins_) return;
+    PluginsDialog dialog(this, *plugins_);
     dialog.ShowModal();
 }

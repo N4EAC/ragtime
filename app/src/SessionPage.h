@@ -20,6 +20,7 @@ class wxBoxSizer;
 class wxBitmapToggleButton;
 class wxButton;
 class wxListBox;
+class wxMenu;
 class wxStaticText;
 class wxTextCtrl;
 class SessionMessages;
@@ -70,6 +71,9 @@ public:
     // isStation knows named in the text.
     void onCallsign(std::function<void(const std::string& call)> fn,
                     std::function<bool(const std::string& call)> isStation);
+    // More for a line's right-click menu, from another station's line:
+    // the plugins' submenus for its sender.
+    void onLineMenu(std::function<void(wxMenu& menu, const std::string& call)> fn) { onLineMenu_ = std::move(fn); }
     // Re-send on a message's right-click menu, with the message's id.
     void onResend(std::function<void(uint64_t id)> fn) { onResend_ = std::move(fn); }
     // A reaction picked on a message's menu or chip, with its palette code.
@@ -238,6 +242,7 @@ private:
     std::function<void(const std::vector<std::string>&)> onDropFiles_;
     std::function<void(const std::string&, uint64_t)> onFileAction_;
     std::function<void(uint64_t)> onResend_;
+    std::function<void(wxMenu&, const std::string&)> onLineMenu_;
     std::function<void(uint64_t, uint8_t)> onReact_;
     std::function<size_t()> onLoadOlder_;
     std::function<void(bool)> onHoldHistory_;

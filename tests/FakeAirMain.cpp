@@ -9,7 +9,7 @@
 //
 //   ragtime_fake_air [--bots N] [--airtime MS] [--call CALL] [--fade] [--rate BPS]
 //                    [--loss PCT] [--files] [--voice] [--voice-file FILE.sot] [--no-snr] [--no-cut]
-//                    [--no-reasons] [--no-hands] [--lose-headers PCT]
+//                    [--no-reasons] [--no-hands] [--lose-headers PCT] [--app-bot tictactoe]
 //                    [--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-yaesu] [--rig-swr X]
 //                     [--rig-noise DB]]
 //   ragtime_fake_air --replay FILE|FOLDER... [--from TIME] [--speed X]
@@ -83,6 +83,12 @@
 // --dial-hop moves the dial to 14.250 MHz, outside the US data segments,
 // for one minute in every three, so receive only shows.
 //
+// --app-bot tictactoe has the first bot that takes sessions play
+// tic-tac-toe, the example plugin's game (app 4, tests/TicTacToe.h), with
+// anyone who invites it, on D2G or in a ragchew: its Hello lists app 4,
+// it answers each move a few seconds later, and answers again a move it
+// hears twice.
+//
 // --replay plays a flight recording's host side back on host A's ports,
 // instead of the air and its bots (tests/ReplayHost.h,
 // docs/FLIGHT_RECORDER.md): a report's flight/ folder, or some of its
@@ -107,6 +113,7 @@
 #include <fstream>
 #include <functional>
 #include <locale>
+#include <map>
 #include <memory>
 #include <random>
 #include <sstream>
@@ -123,6 +130,7 @@
 
 #include "FakeHost.h"
 #include "ReplayHost.h"
+#include "TicTacToe.h"
 #include "ragtime/broadcast/BroadcastChat.h"
 #include "ragtime/broadcast/BroadcastFiles.h"
 #include "ragtime/broadcast/Seals.h"
@@ -546,6 +554,13 @@ std::string writeVoiceClip(const char* call, int number, std::mt19937& random)
 // fake host, over real sockets.
 struct Bot
 {
+    // --app-bot tictactoe: a game with one station.
+    struct Game
+    {
+        uint16_t number = 0;
+        std::vector<uint8_t> cells;     // as we last sent them
+    };
+
     Bot(FakeAir& air, const Profile& p, int airtimeMs, uint64_t startMs, std::mt19937& random)
         : host(air), link({p.call, p.sessions, false, link::HostLink::RAGCHEW_IDLE_TIMEOUT_S}), chat(link), seals(link, chat), broadcasts(link, chat, seals),
           session(link), traffic(files, history), profile(p), random(random)
@@ -706,6 +721,112 @@ struct Bot
         if (broadcasts.send(files::utf8FromPath(path), "", now, error) == 0) std::fprintf(stderr, "%s: %s\n", profile.call, error.c_str());
     }
 
+    // --app-bot tictactoe: plays the invited's X, and answers each move.
+    void playTicTacToe()
+    {
+        ticTacToe = true;
+        broadcast::BroadcastChat::Settings s = chat.settings();
+        s.apps = {tictactoe::APP};
+        chat.setSettings(s, 0);
+        session::SessionChat::Settings ss = session.settings();
+        ss.apps = {tictactoe::APP};
+        session.setSettings(ss);
+    }
+
+    void heardGame(bool inSession, const std::string& from, const protocol::App& app, uint64_t now)
+    {
+        // In a ragchew a message may leave out whom it is for.
+        if (!ticTacToe || app.app != tictactoe::APP) return;
+        if (app.to != profile.call && !(inSession && app.to.empty())) return;
+        tictactoe::Message m;
+        if (!tictactoe::decode(app.data, m)) return;
+        auto it = games.find(from);
+        if (m.what == tictactoe::QUIT)
+        {
+            if (it != games.end() && it->second.number == m.game) games.erase(it);
+            return;
+        }
+        if (m.what == tictactoe::INVITE)
+        {
+            // Asked again for a game it already answered: the answer again.
+            if (it != games.end() && it->second.number == m.game && it->second.cells.size() == 1)
+            {
+                answer(inSession, from, it->second, "", now);
+                return;
+            }
+            Game g;
+            g.number = m.game;
+            int c = tictactoe::choose(g.cells, random);
+            g.cells.push_back((uint8_t)c);
+            games[from] = g;
+            answer(inSession, from, games[from], "takes the X, plays " + tictactoe::cellName(c), now);
+            return;
+        }
+        if (it == games.end() || it->second.number != m.game) return;
+        Game& g = it->second;
+        // A move it answered already, heard again: its answer was lost.
+        if (m.cells.size() + 1 == g.cells.size()
+            && std::equal(m.cells.begin(), m.cells.end(), g.cells.begin()))
+        {
+            answer(inSession, from, g, "", now);
+            return;
+        }
+        if (m.cells.size() != g.cells.size() + 1 || !std::equal(g.cells.begin(), g.cells.end(), m.cells.begin()))
+            return;
+        g.cells = m.cells;
+        if (tictactoe::outcome(g.cells) != 0)
+        {
+            games.erase(it);
+            return;
+        }
+        int c = tictactoe::choose(g.cells, random);
+        g.cells.push_back((uint8_t)c);
+        int result = tictactoe::outcome(g.cells);
+        std::string notice = result == 1 ? "wins at tic-tac-toe" : result == 3 ? "draws at tic-tac-toe"
+                                                                          : "plays " + tictactoe::cellName(c);
+        answer(inSession, from, g, notice, now);
+    }
+
+    void answer(bool inSession, const std::string& to, const Game& g, const std::string& notice, uint64_t now)
+    {
+        tictactoe::Message m;
+        m.what = tictactoe::MOVES;
+        m.game = g.number;
+        m.cells = g.cells;
+        Answer a;
+        a.session = inSession;
+        a.app.app = tictactoe::APP;
+        a.app.to = to;
+        a.app.notice = notice;
+        a.app.data = tictactoe::encode(m);
+        a.atMs = now + 3000;
+        answers.push_back(std::move(a));
+    }
+
+    void sendAnswers(uint64_t now)
+    {
+        for (auto it = answers.begin(); it != answers.end();)
+        {
+            if (now < it->atMs)
+            {
+                ++it;
+                continue;
+            }
+            bool sessionUp = session.phase() == session::SessionChat::Phase::Connected
+                             && session.peer() == it->app.to;
+            if (it->session && sessionUp)
+                session.sendApp(it->app, now);
+            else if (link.groupOpen())
+                chat.sendApps({it->app}, "", now, "Tic-tac-toe");
+            else
+            {
+                ++it;
+                continue;
+            }
+            it = answers.erase(it);
+        }
+    }
+
     void say(const std::string& text, uint64_t atMs)
     {
         sayText = text;
@@ -768,8 +889,15 @@ struct Bot
                     replyTo = r.header.callsign;
                     replyMs = now + 4000;
                 }
+                if (const protocol::App* app = r.as<protocol::App>(); app != nullptr && i < heardFirst)
+                    heardGame(false, r.header.callsign, *app, now);
             }
         }
+        for (const protocol::Record& r : session.takeApps())
+        {
+            if (const protocol::App* app = r.as<protocol::App>()) heardGame(true, r.header.callsign, *app, now);
+        }
+        sendAnswers(now);
 
         if (link.groupOpen() && now >= nextMs)
         {
@@ -852,6 +980,16 @@ struct Bot
     uint64_t voiceMs = 0;
     uint64_t voiceReplyMs = 0;
     int voiced = 0;
+    // --app-bot tictactoe: its games, by the station played.
+    bool ticTacToe = false;
+    std::map<std::string, Game> games;
+    struct Answer
+    {
+        bool session = false;
+        protocol::App app;
+        uint64_t atMs = 0;
+    };
+    std::vector<Answer> answers;
 };
 
 int replay(const std::vector<std::string>& paths, ReplayHost::Options options)
@@ -904,6 +1042,7 @@ int main(int argc, char** argv)
     int bots = 4;
     int airtimeMs = 1500;
     std::string callWho;
+    std::string appBot;
     bool fades = false;
     int lossPct = 0;
     int headerLossPct = 0;
@@ -941,6 +1080,11 @@ int main(int argc, char** argv)
             headerLossPct = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--voice-file") == 0 && i + 1 < argc)
             voiceClip = argv[++i];
+        else if (std::strcmp(argv[i], "--app-bot") == 0 && i + 1 < argc
+                 && std::strcmp(argv[i + 1], "tictactoe") == 0)
+        {
+            appBot = argv[++i];
+        }
         else if (std::strcmp(argv[i], "--files") == 0)
             share = true;
         else if (std::strcmp(argv[i], "--voice") == 0)
@@ -980,7 +1124,7 @@ int main(int argc, char** argv)
         {
             std::fprintf(stderr, "usage: ragtime_fake_air [--bots N] [--airtime MS] [--call CALL] [--fade] "
                                  "[--rate BPS] [--loss PCT] [--files] [--voice] [--voice-file FILE.sot] "
-                                 "[--no-snr] [--no-cut] [--no-reasons] [--no-hands] [--lose-headers PCT] "
+                                 "[--no-snr] [--no-cut] [--no-reasons] [--no-hands] [--lose-headers PCT] [--app-bot tictactoe] "
                                  "[--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-yaesu] [--rig-swr X] "
                                  "[--rig-noise DB]]\n"
                                  "       ragtime_fake_air --replay FILE|FOLDER... [--from 2026-10-25T16:20] "
@@ -1055,6 +1199,16 @@ int main(int argc, char** argv)
         // 40 s in and every 4 minutes.
         for (auto& s : stations) s->voiceEveryMs = 4 * 60 * 1000;
         if (!stations.empty()) stations.back()->voiceMs = start + 40000;
+    }
+    if (!appBot.empty())
+    {
+        for (auto& s : stations)
+        {
+            if (!s->profile.sessions) continue;
+            s->playTicTacToe();
+            std::printf("%s plays tic-tac-toe (app 4): invite it from a plugin.\n", s->profile.call);
+            break;
+        }
     }
     for (auto& s : stations)
     {

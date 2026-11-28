@@ -56,6 +56,8 @@ add_executable(ragtime WIN32
     src/Pictures.cpp
     src/ReactionChips.cpp
     src/SealBadge.cpp
+    src/PluginHost.cpp
+    src/PluginsDialog.cpp
     src/Prefs.cpp
     src/QuitSignal.cpp
     src/Report.cpp

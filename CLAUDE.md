@@ -466,6 +466,20 @@ into the APK, so rebuild it after changing them.
   spell as sotto covers a lost frame; the stop sign on a session voice
   card coming in (FileCancel `0x84`, keeping what came); Save as WAV on
   the cards' menus (`voice::wavFile`).
+- Plugins (2026-11-28, Jeff; on `dev/extensibility`, docs/PLUGINS.md):
+  programs of their own, run as child processes speaking JSON-RPC on
+  stdio, sending and hearing App records (`0x50`) only through Ragtime.
+  `plugin::Link` (one plugin's end of the wire, with its `Outbox`: the
+  send states, holds and airtime budget) and `plugin::Switchboard`
+  (between the Links and the air: one burst on D2G for what they all let
+  go, the ragchew's stream, notices in the tabs, records held while a
+  plugin starts) are in core; `BroadcastChat::sendApps` and
+  `SessionChat::sendApp` carry them, and the Hellos list the apps
+  running. In the app, `PluginHost` finds the plugin folders, runs and
+  restarts the processes and keeps their stderr; Settings > Plugins
+  (`PluginsDialog`) switches each on and off; each plugin has a submenu
+  on the callsign menus (station list, Recent work, chat lines); and
+  `ragtime --plugin FOLDER` runs one for development.
 - Data2G PR #98 (merged 2026-10-23) gives SNRs: on `BCAST HEARD` and
   `MISSED`, and `SN` for the session partner. Ragtime shows them in the
   station list's SNR column and feeds the gearshift's Auto the weakest
@@ -669,7 +683,9 @@ clip 40 s in and every 4 minutes, and bots answer a session voice
 message with one (`RAGTIME_SOTTO` names the `libsotto.so` to play them);
 `--voice-file FILE.sot` has them offer that clip in a ragchew instead
 of their bulletin, so it plays while it arrives (slowly with `--rate
-150`). A call
+150`). `--app-bot tictactoe` has the first bot that takes sessions play the
+example plugin's tic-tac-toe (app 4, `tests/TicTacToe.h`) with anyone
+who invites it, on D2G or in a ragchew. A call
 from host A or B is answered on its second try, and each host says
 `BUSY ON` and `BUSY OFF` around the others' group bursts. The hosts report SNRs,
 each bot at its own strength; `--no-snr` plays a host from before Data2G

@@ -57,6 +57,7 @@ class GlobusPanel;
 class GlobusToggle;
 class HostConnection;
 class PictureFrame;
+class PluginHost;
 class PictureDialog;
 struct PictureGear;
 struct PictureTarget;
@@ -131,7 +132,15 @@ private:
     void notifyHeard(size_t count, const std::string& from, const std::string& text, const std::string& where);
     void refreshStations();
     void stationPicked(const std::string& call);
-    void stationMenu(const std::string& call);
+    // from: "stations", "recent", "chat", "hands" or "other", as plugins hear it.
+    void stationMenu(const std::string& call, const std::string& from = "other");
+    // Plugins: started with the window; their submenus on a callsign's
+    // menu; and what the ragchew brings them.
+    void setupPlugins();
+    void appendPluginMenus(wxMenu& menu, const std::string& call, const std::string& from);
+    void pumpPluginSession(uint64_t nowMs);
+    void pluginAppsChanged();
+    void showPluginsDialog();
     void updateTabLabels();
     // Recent work's pick, read only on the Session tab while no session is
     // up ("" ends it); and the review ended, back to the tab it took over.
@@ -491,6 +500,13 @@ private:
     std::map<std::string, std::string> askOnConnect_;   // a line to send once a session with the station is up
     std::vector<std::string> logOther_;                 // lines of the files log this version doesn't read
     uint64_t savedLog_ = ~0ull;                         // what the log on disk has (history and parts' changes)
+
+    // Plugins (docs/PLUGINS.md). Last, so they stop before the chats they
+    // send through go.
+    std::unique_ptr<PluginHost> plugins_;
+    std::string pluginPeer_;        // the ragchew the plugins were told of
+    bool pluginGreeted_ = false;    // and told its partner's Hello
+    std::string callWhy_;           // a plugin's reason, shown in the Call prompt
 };
 
 #endif

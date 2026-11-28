@@ -476,7 +476,9 @@ void Link::requestCall(const Message& m)
 
 void Link::heard(const Heard& h, uint64_t nowMs)
 {
-    if (h.app.app != manifest_.app) return;
+    // Before hello nothing is handed over, and nothing remembered, so a
+    // record held while the plugin starts comes once it has.
+    if (h.app.app != manifest_.app || !started_) return;
     HeardKey key{h.header.callsign, h.header.seq, h.header.time,
                  fnv1a(h.app.data, h.app.to + '\x01' + h.app.notice + (h.app.start ? "\x01" : "\x00"))};
     if (std::find(heardOrder_.begin(), heardOrder_.end(), key) != heardOrder_.end()) return;
@@ -485,7 +487,6 @@ void Link::heard(const Heard& h, uint64_t nowMs)
 
     bool forMe = h.app.to.empty() || h.app.to == station_.call;
     if (forMe && h.header.callsign != station_.call) outbox_.heardForMe(nowMs);
-    if (!started_) return;
     json::Value v = obj();
     v.set("path", json::Value::of(pathName(h.path)));
     v.set("from", json::Value::of(h.header.callsign));

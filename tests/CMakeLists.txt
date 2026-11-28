@@ -27,6 +27,8 @@ target_compile_definitions(ragtime_ham_text_test PRIVATE RAGTIME_SOURCE_DIR="${P
 ragtime_test(ragtime_data2g_link_test Data2GLinkTest.cpp)
 ragtime_test(ragtime_protocol_test ProtocolTest.cpp)
 ragtime_test(ragtime_plugin_test PluginTest.cpp)
+ragtime_test(ragtime_plugin_air_test PluginAirTest.cpp)
+ragtime_test(ragtime_tictactoe_test TicTacToeTest.cpp)
 ragtime_test(ragtime_host_link_test HostLinkTest.cpp)
 ragtime_test(ragtime_session_files_test SessionFilesTest.cpp)
 ragtime_test(ragtime_arrival_player_test ArrivalPlayerTest.cpp)

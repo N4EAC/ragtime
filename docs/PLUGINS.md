@@ -429,6 +429,26 @@ A plugin is still a program the operator chose to run, with the
 operator's rights on the computer. Ragtime keeps it off the radio, not
 out of the operator's files.
 
+## The example: tic-tac-toe
+
+Tic-tac-toe (app 4) is the example plugin, and the bench's bot plays it
+(`tests/TicTacToe.h`). Its bytes are its own business, as any plugin's
+are, but they show what fits HF. Each message is one App record whose
+`data` is:
+
+| Bytes | Message |
+| --- | --- |
+| `1`, game (2 bytes, big-endian) | An invitation, sent with `start` and a notice ("invites K7ABC to tic-tac-toe"). The invited station plays X |
+| `2`, game, cells... | Every cell played so far, in order: 0 to 8, row by row from the top left. X plays the first, the third and so on, so the invited station's answer to an invitation is its first move |
+| `3`, game | No thanks, or I resign |
+
+The inviter picks the game number. A move carries the whole game, so a
+lost one is mended by the next, and a player who hears the other repeat
+a move it has answered sends its answer again. The game goes in the
+ragchew when one is up with the other player, else on D2G addressed to
+it. A finished game says so in its last move's notice ("wins at
+tic-tac-toe").
+
 ## Trying a plugin with no radio
 
 The bench, `ragtime_fake_air` (CLAUDE.md, "The bench"), runs two fake
@@ -454,5 +474,6 @@ pass each one's sends to the other.
 These are planned as additions to version 1, so a plugin written now
 keeps working: plugin tabs (simple HTML pages after Files), layers on
 Globus, Hands (roll calls for an app, with Ragtime timing the window),
-and the four pieces the whiteboard plugin needs (a canvas in a tab,
-sealed sends, files for plugins, a pick on the globe).
+and the three pieces the whiteboard plugin needs (sealed sends, a file
+kind for whiteboard snapshots, a pick on the globe). A plugin that draws
+draws in a window of its own; Ragtime gives it no canvas.

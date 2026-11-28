@@ -547,6 +547,62 @@ std::string hotFrequenciesPath()
     return std::string(file.GetFullPath().utf8_str());
 }
 
+std::string pluginsDir()
+{
+    if (!configPath.empty()) return configPath + ".plugins";
+    wxFileName dir = wxFileName::DirName(wxString::FromUTF8(appDataDir()));
+    dir.AppendDir("plugins");
+    return std::string(dir.GetPath().utf8_str());
+}
+
+std::string pluginDataDir()
+{
+    if (!configPath.empty()) return configPath + ".plugin-data";
+    wxFileName dir = wxFileName::DirName(wxString::FromUTF8(appDataDir()));
+    dir.AppendDir("plugin-data");
+    return std::string(dir.GetPath().utf8_str());
+}
+
+namespace
+{
+std::vector<std::string> devPluginFolders;
+
+std::string pluginKey(const std::string& id, const char* what)
+{
+    return "/Plugins/" + id + "/" + what;
+}
+} // namespace
+
+void addDevPlugin(const std::string& folder)
+{
+    devPluginFolders.push_back(folder);
+}
+
+const std::vector<std::string>& devPlugins()
+{
+    return devPluginFolders;
+}
+
+bool pluginOn(const std::string& id)
+{
+    return loadBool(pluginKey(id, "On").c_str(), false);
+}
+
+void setPluginOn(const std::string& id, bool on)
+{
+    saveBool(pluginKey(id, "On").c_str(), on);
+}
+
+bool pluginSends(const std::string& id)
+{
+    return loadBool(pluginKey(id, "Sends").c_str(), true);
+}
+
+void setPluginSends(const std::string& id, bool sends)
+{
+    saveBool(pluginKey(id, "Sends").c_str(), sends);
+}
+
 std::string flightRecorderDir()
 {
     if (!configPath.empty()) return configPath + ".flight";
