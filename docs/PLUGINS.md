@@ -1,0 +1,456 @@
+# Ragtime plugins, API version 1
+
+A plugin is a program of its own that Ragtime starts and talks to over
+the plugin's standard input and output. Ragtime is the plugin's radio:
+the plugin hands it bytes to send and gets back what other stations
+sent it, with who sent them and how the sending went. The plugin never
+talks to data2g-host, the rig or anything else on the air.
+
+Python is the first-class language (the `ragtime_plugin` package in
+`plugins/python/`), but the wire below is all there is, so a plugin in
+any language can speak it directly.
+
+This page is the contract. API version 1 is what it describes, and it
+stays as written: later versions add methods and optional fields, and
+never change or remove these. A plugin ignores fields and notifications
+it doesn't know, and Ragtime does the same.
+
+What goes on the air is in [PROTOCOL.md](PROTOCOL.md), "Apps": the App
+record (`0x50`) and the app number table.
+
+The API is being built on the `dev/extensibility` branch, a piece at a
+time; until it reaches `main`, some of what this page describes may not
+be there yet.
+
+## The shape of it
+
+- **A plugin is a child process.** Ragtime starts it from its manifest
+  (Installing, below) and stops it when Ragtime quits or the operator
+  turns it off. A plugin that crashes is restarted once, then waits for
+  the operator.
+- **Messages are JSON-RPC 2.0, one per line.** Each message is one JSON
+  object in UTF-8 on a line of its own, ended by `\n`. JSON escapes any
+  newline inside a string, so a line is always one message. Ragtime
+  writes to the plugin's stdin and reads its stdout. Both sides send
+  requests (with an `id`, answered by a result or an error) and
+  notifications (no `id`, never answered).
+- **stderr is the plugin's log.** Ragtime keeps the last 200 lines, shows
+  them in Settings > Plugins and puts them in a saved report.
+- **Bytes are base64.** Every field that carries the plugin's own bytes
+  (`data`) is standard base64 (RFC 4648, with `=` padding) in a JSON
+  string. Text meant for people (`notice`, labels) is plain JSON
+  strings.
+- **Callsigns** are upper case, as data2g-host takes them: 1 to 10 of
+  `A`-`Z`, `0`-`9`, `/` and `-`.
+- **Times** are Unix seconds, UTC.
+
+A first exchange, plugin lines marked `>`, Ragtime's `<`:
+
+    > {"jsonrpc":"2.0","id":1,"method":"hello","params":{"api":1,"app":1,"name":"Radio Arcade","version":"0.9.0","max_data":224}}
+    < {"jsonrpc":"2.0","id":1,"result":{"api":1,"ragtime":"0.5.0","call":"AG7EW","locator":"CN85pm","max_data":{"broadcast":224,"session":224}}}
+    < {"jsonrpc":"2.0","method":"transport","params":{"host":"up","broadcast":{"ready":true,"mode":"n10-r1/2"},"session":{"up":false},"budget":{"seconds_left":60.0,"window_s":600}}}
+    > {"jsonrpc":"2.0","id":2,"method":"send","params":{"path":"broadcast","to":"K7ABC","data":"AQIDBAUGBwgJ","notice":"invites K7ABC to tic-tac-toe","start":true}}
+    < {"jsonrpc":"2.0","id":2,"result":{"id":17,"state":"accepted"}}
+    < {"jsonrpc":"2.0","method":"send.state","params":{"id":17,"state":"queued","why":"channel"}}
+    < {"jsonrpc":"2.0","method":"send.state","params":{"id":17,"state":"transmitted","time":1795905000}}
+
+## Starting: `hello`
+
+The plugin's first request. Until it is answered, Ragtime takes no other
+request from the plugin (error `-32002`) and sends it nothing.
+
+Params:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `api` | number | The API version the plugin speaks: 1 |
+| `app` | number | Its app number, as its manifest names it (PROTOCOL.md, "App numbers") |
+| `name` | string | Its name, for people |
+| `version` | string | Its own version |
+| `max_data` | number, optional | The largest message the plugin will send, in bytes. Ragtime answers with what it allows, never more than this |
+
+Result:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `api` | number | The API version Ragtime will speak with this plugin: the plugin's, or an error if Ragtime doesn't speak it |
+| `ragtime` | string | Ragtime's version |
+| `call` | string | This station's callsign; empty when the operator hasn't set one (nothing can be sent then) |
+| `locator` | string | This station's Maidenhead locator, 4 or 6 characters, or empty |
+| `max_data` | object | `broadcast` and `session`: the most bytes of `data` one `send` may carry on each path (below) |
+
+An `api` Ragtime doesn't speak gets error `-32003`, and Ragtime says so
+in Settings > Plugins. An `app` other than the manifest's gets `-32004`.
+
+### The largest message: `max_data`
+
+Ragtime promises that any `send` whose `data` is at most `max_data`
+bytes fits, whatever the `to`. A `notice` takes room from the same
+budget: `data` bytes + `notice` bytes + 1 must be at most `max_data`.
+
+On D2G a frame is at most 255 bytes and a record never spans two
+frames, so the room is what is left of 255 after the frame's first byte,
+the record's header (with this station's callsign) and the App record's
+own fields with the longest `to` (a 10-character call). That is 229
+bytes for a five-character call such as AG7EW, and never less than 225.
+In a ragchew the room is 4,096 bytes. Each is then capped at the
+plugin's own `max_data`.
+
+When the operator changes the callsign, the room changes; Ragtime then
+sends `limits` (below) with the new figures. It never shrinks below 225
+on D2G.
+
+## Sending: `send`
+
+Params:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | `"broadcast"` (on the D2G net, every station hears it) or `"session"` (in the ragchew under way, to its partner only) |
+| `to` | string, optional | The station it is for. On D2G it is a label every station sees, as an `@` line is; in a ragchew it must be the partner, or left out |
+| `data` | string | The plugin's bytes, base64. May be empty when there is a notice |
+| `notice` | string, optional | Words Ragtime shows people in the Broadcast or Session tab, on every Ragtime that hears it, whether it has the plugin or not: "invites K7ABC to tic-tac-toe". At most 48 bytes of UTF-8 |
+| `start` | boolean, optional | Ask a Ragtime that has this plugin, but not running, to start it for this message (it holds the message for up to 2 minutes while it starts). Default false |
+
+The result says Ragtime took it, or why not:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Ragtime's number for this message, named by every `send.state` about it |
+| `state` | string | `"accepted"` or `"rejected"` |
+| `reason`, `retry`, `after_s` | | When rejected: as in `send.state` |
+
+A malformed request (a field of the wrong type, `data` that isn't
+base64) is a JSON-RPC error (`-32602`), not a rejection.
+
+### What happens to it: `send.state`
+
+A notification, each time a message's state changes. A message moves
+forward through these and never back:
+
+| State | Meaning |
+| --- | --- |
+| `accepted` | Ragtime took it: it fits, its path and `to` make sense, and the plugin may send. Only in `send`'s result |
+| `queued` | It waits its turn. `why` says for what: `channel` (the next burst, or the host is busy with another station), `budget` (the plugin's airtime budget, below; `after_s` says when there is room), `session` (the ragchew's stream is busy with a file; the message goes in ahead of more file bytes) or `held` (sending is held: `reason` says why). It may come again with another `why` |
+| `transmitted` | It went on the air. On D2G: data2g-host has sent the burst carrying it (the burst's ACKMODE answer, PROTOCOL.md "Broadcast"). In a ragchew: the host has read it from the stream, so it will go in the next burst. `time` says when |
+| `delivered` | In a ragchew only: the far end's host has acknowledged it (data2g-host's `BUFFER` count, PROTOCOL.md "Sessions"). Nothing on D2G is ever delivered: nobody acknowledges a broadcast |
+| `rejected` | It will never go. `reason` says why, `retry` what to do |
+
+A message is rejected either at once (in `send`'s result) or later,
+from `queued`: when it can't go after all. Once `transmitted` it can't
+be rejected, but a ragchew message transmitted and never `delivered` is
+lost with the ragchew; the `session` event that ends it says so.
+
+`retry` tells the plugin whether sending the same thing again could work:
+
+| `retry` | Meaning |
+| --- | --- |
+| `"no"` | Not as it is: the message itself is wrong (`too_big`, `bad_to`, `bad_notice`, `bad_app`) |
+| `"after"` | Wait `after_s` seconds, then try (`budget`, `queue_full`) |
+| `"when_ready"` | Wait for a `transport` notification that says the path is ready, then try (`host_down`, `no_session`, `session_ended`, `held`, `not_sent`) |
+
+`reason` is one of:
+
+| `reason` | Meaning |
+| --- | --- |
+| `too_big` | `data` and `notice` over `max_data` |
+| `bad_to` | Not a callsign, or not the ragchew's partner |
+| `bad_notice` | Over 48 bytes, or with control characters |
+| `bad_app` | The plugin's app number isn't one its manifest names |
+| `budget` | The plugin's airtime is spent for now |
+| `queue_full` | 8 of its messages are waiting already |
+| `host_down` | Ragtime isn't connected to data2g-host |
+| `no_session` | `path` is `"session"` with no ragchew up |
+| `session_ended` | The ragchew ended before it went |
+| `held` | Sending is held; `held` (below) says why |
+| `not_sent` | data2g-host didn't send it: it dropped the frame, or the burst waited 2 minutes |
+| `stopped` | The plugin is being turned off |
+
+### Why sending is held
+
+Ragtime holds every plugin's messages, queued, while any of these is
+so, and `transport` says which (`held`):
+
+| `held` | Meaning |
+| --- | --- |
+| `paused` | The operator paused sending |
+| `receive_only` | The dial is outside the US data segments, where Ragtime only receives |
+| `swr_trip` | The SWR trip went off and the operator hasn't cleared it |
+| `away` | Nobody has touched this plugin's menu, tab or window in Ragtime for 10 minutes (Budget, below). Answers to the far end still go within the budget |
+| `automatic` | The station is marked automatic, and plugins don't send from one yet |
+| `turned_off` | The operator turned the plugin's sending off in Settings |
+
+A message held for more than 2 minutes is rejected (`held`, retry
+`when_ready`), so a plugin's retry logic never sees a message linger.
+
+## The airtime budget
+
+Ragtime keeps every plugin to a budget, counted in seconds of airtime
+at the gear in use, so a slow gear costs more, as on the air. The plugin
+can't get around it: it is Ragtime that keys. These are the starting
+figures, which the operator may change in Settings > Plugins:
+
+| Limit | Default |
+| --- | --- |
+| Airtime on D2G | 60 s in any 10 minutes |
+| Bursts the operator didn't just ask for (answers, retries, acknowledgements) | 1 every 30 s |
+| Operator present | 10 minutes since the operator last used the plugin's menu, tab or window; after that only answers to what the far end sent, within the limits above |
+| Share of a ragchew while a file moves | at most half |
+| Messages waiting | 8 |
+
+App records share bursts with chat when they can, and an App record
+costs its own bytes and its share of the burst, not a burst of its own.
+`transport`'s `budget` says how many seconds are left. A message over
+the budget waits (`queued`, `why: "budget"`) rather than being
+rejected, unless 8 are waiting.
+
+A plugin with its own acknowledgements and retries (Radio Arcade has
+them) should pace them by `send.state`: send the next try only after
+the last is `transmitted` or `rejected`, and treat `queued` as "still
+trying", never as lost.
+
+## Hearing: `message`
+
+A notification for every App record with this plugin's app number that
+Ragtime hears, on D2G or in a ragchew, whoever it is addressed to:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | `"broadcast"` or `"session"` |
+| `from` | string | The sender's callsign, from the record's header |
+| `to` | string, optional | The station it names, if any |
+| `for_me` | boolean | True when it names this station or names none |
+| `data` | string | The bytes, base64 |
+| `notice` | string, optional | Its notice |
+| `start` | boolean | Its sender asked for the plugin to be started |
+| `time` | number | When the sender made it (the header's time) |
+| `heard` | number | When Ragtime heard it |
+| `snr` | number, optional | The burst's S/N in dB (D2G, from a host that reports it), or the partner's last (ragchew) |
+| `locator` | string, optional | The sender's locator, if Ragtime knows it |
+
+Ragtime never reads or changes the bytes. It hands over each record once:
+the same record heard twice on D2G (the same sender, sequence number,
+time and bytes) is handed over the first time only.
+
+## The link: `transport` and `limits`
+
+`transport` is a notification Ragtime sends after `hello` and whenever
+any of it changes. The request `transport.get` (no params) answers with
+the same object at any time.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `host` | string | `"up"` (connected to data2g-host, the D2G group open) or `"down"` |
+| `broadcast.ready` | boolean | A message sent on D2G now would go in the next burst |
+| `broadcast.held` | string, optional | Why it wouldn't: one of the `held` reasons, or `host_down`, or `session` (a ragchew holds the D2G group until it ends) |
+| `broadcast.mode` | string, optional | The Data2G mode bursts go in now, as the host's `MODES` names it |
+| `session.up` | boolean | A ragchew is up |
+| `session.partner` | string, optional | Its partner |
+| `session.ready` | boolean | A message sent in it now would go |
+| `session.held` | string, optional | Why it wouldn't |
+| `budget.seconds_left` | number | Airtime this plugin may still use on D2G in the window |
+| `budget.window_s` | number | The window, in seconds |
+
+`limits` is a notification with a new `max_data`, as `hello`'s result
+gives it, when it changes.
+
+## This station: `station`
+
+A notification when the operator changes this station's callsign or
+locator: `call` and `locator`, as in `hello`'s result.
+
+## Ragchews: `session` and `session.request_call`
+
+A ragchew is Ragtime's, and only the operator opens or closes one. A
+plugin hears about them, and can ask the operator for one.
+
+`session` is a notification when a ragchew starts or ends:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `state` | string | `"started"` or `"ended"` |
+| `partner` | string | The other station |
+| `has_app` | boolean, optional | On `started`, once the partner's Hello has come: whether it lists this plugin's app number (PROTOCOL.md, "Hello"). Sent again with `state: "started"` when the Hello comes |
+| `reason` | string, optional | On `ended`: `left` (this operator left), `left_there` (the partner left), `link_lost`, `busy`, `not_listening`, `refused`, `idle` |
+| `undelivered` | array, optional | On `ended`: the ids of this plugin's messages that were `transmitted` but never `delivered` |
+
+`session.request_call` asks the operator to call a station for a
+ragchew. Params: `call`, and `why`, a short line Ragtime shows in its
+prompt ("for a game of tic-tac-toe"). Ragtime shows its own Call prompt,
+with Cancel the default, as a double-click on a callsign does. The result
+is `{"asked": true}`, or `{"asked": false, "reason": ...}` when it can't
+ask (`busy`: a ragchew is up already; `host_down`; `bad_call`). What the
+operator chose shows only as a `session` notification, if the ragchew
+starts.
+
+A plugin can't leave a ragchew or keep one open.
+
+## The callsign menu: `menu.set`, `menu.set_for`, `menu.invoked`
+
+Each plugin has one submenu, under its name, on every callsign's
+right-click menu in Ragtime: the station list, Recent work, chat lines,
+roll-call Hands. Ragtime builds the menu at once, without asking the
+plugin, from the items the plugin set before:
+
+- `menu.set` (request): `items`, the items every station gets.
+- `menu.set_for` (request): `call` and `items`, extra items for one
+  station only, under the shared ones. An empty list removes them.
+
+Each answers `{}`. An item is an object:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The plugin's name for it, at most 32 characters |
+| `label` | string | What the menu says, plain text, at most 48 characters |
+| `needs` | string, optional | `"broadcast"`, `"session"` (only with the ragchew's partner, and only when the partner's Hello lists the app) or `"any"` (the default). Ragtime greys an item it can't honour |
+| `check` | boolean, optional | A tick box, ticked or not |
+| `items` | array, optional | A submenu, one level deep, of items without `items` |
+
+At most 12 items at the top of a plugin's submenu and 12 in each
+submenu, and items for at most 32 stations.
+
+A click sends `menu.invoked` (notification): `item` (its `id`), `call`
+(the station whose menu it was) and `from` (`stations`, `recent`,
+`chat`, `hands`, or `other`). It counts as the operator using the
+plugin (Budget).
+
+A plugin that stops answering keeps its last menu, greyed, until it
+answers again.
+
+## Notes in chat: `chat.note`
+
+A request that puts a line in the Broadcast or Session tab on this
+station only, never sent: `tab` (`"broadcast"` or `"session"`), `text`
+(at most 200 characters), and `call`, optional, the station it is about.
+It shows under the plugin's name: "K7ABC played the centre · Tic-tac-toe".
+Answers `{}`. At most one note every 2 seconds; more are dropped.
+
+## The plugin's own window: `window.raise`
+
+The operator may want the plugin's window from Ragtime. Ragtime sends
+`window.raise` (notification) when the operator picks Show window on
+the plugin's submenu. The plugin raises its window, if it has one. It
+counts as the operator using the plugin.
+
+A plugin may also call `operator.active` (request, no params, answers
+`{}`) whenever the operator uses its own window, so the budget's
+"operator present" rule knows the operator is there.
+
+## Keeping in touch and stopping
+
+- `ping` (request, either way, no params, answers `{}`). Ragtime pings
+  every 30 s; a plugin that hasn't answered in 10 s is shown as not
+  answering, its menu greyed, until it answers.
+- `shutdown` (request, Ragtime to the plugin, no params). The plugin
+  answers `{}`, then exits. Ragtime closes the plugin's stdin after the
+  answer, and ends the process if it is still there 3 s later. A plugin
+  whose stdin closes without a `shutdown` exits too.
+
+## Errors
+
+JSON-RPC's own codes for malformed messages, and a few of Ragtime's:
+
+| Code | Meaning |
+| --- | --- |
+| `-32700` | Not JSON |
+| `-32600` | Not a JSON-RPC request |
+| `-32601` | No such method |
+| `-32602` | Bad params: a missing field, a wrong type, `data` that isn't base64 |
+| `-32002` | `hello` hasn't been answered yet |
+| `-32003` | An API version Ragtime doesn't speak |
+| `-32004` | An app number the manifest doesn't name |
+
+A plugin that writes something other than JSON-RPC to stdout gets one
+`-32700` notice in its log and the line is dropped; ten in a minute and
+Ragtime stops the plugin and says why in Settings.
+
+## Installing
+
+A plugin is a folder holding a `plugin.json`, in Ragtime's plugins
+folder: `plugins/<id>/` under Ragtime's data folder
+(`~/.local/share/ragtime` on Linux, `%APPDATA%\Ragtime` on Windows,
+`~/Library/Application Support/Ragtime` on a Mac), or beside a settings
+file given with `--config FILE`, as `FILE.plugins/<id>/`. Ragtime lists
+each one in Settings > Plugins. A new one starts switched off.
+
+    {
+      "id": "tictactoe",
+      "name": "Tic-tac-toe",
+      "version": "1.0.0",
+      "api": 1,
+      "app": 4,
+      "run": ["/home/op/.local/bin/python3", "-m", "tictactoe.ragtime"],
+      "start": "when_needed",
+      "uses": ["broadcast", "session", "menu"],
+      "url": "https://example.org/tictactoe"
+    }
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The folder's name: lower-case letters, digits and `-`, at most 32 |
+| `name`, `version` | For people |
+| `api` | The API version it speaks: 1 |
+| `app` | Its app number (PROTOCOL.md, "App numbers") |
+| `run` | The program and its arguments. A relative path is the plugin's folder's. The program runs with the plugin's folder as its working directory |
+| `start` | `"with_ragtime"`, or `"when_needed"`: when its submenu is used, or a message for it asks for a start |
+| `uses` | What it does, shown in Settings: `broadcast`, `session`, `menu` |
+| `url` | Where people can get it, shown with notices on a Ragtime without it |
+
+An installer (pip, pipx, uv) puts the program where it likes; the
+plugin then writes its own folder and `plugin.json` with the path to its
+own interpreter, so Ragtime never has to find "a Python".
+
+For working on a plugin, `ragtime --plugin FOLDER` runs the plugin in
+that folder as if installed and switched on, for that run only.
+
+Ragtime gives the plugin these in its environment: `RAGTIME_PLUGIN_API`
+(`1`), `RAGTIME_PLUGIN_DIR` (its folder) and `RAGTIME_DATA_DIR` (a
+folder of its own for files it keeps, created for it).
+
+## What a plugin can't do
+
+These live in Ragtime's code, where a plugin can't reach them:
+
+- Talk to data2g-host, the rig, PTT or the sound card, change the gear,
+  the width, the transmit level or the filter, or send a station ID or
+  CW ID. Every App record carries the sender's callsign in its header,
+  and every D2G burst carries it in its control codewords (Part 97,
+  97.119), so a plugin sends no station-ID packets.
+- Open, keep or close a ragchew.
+- Hide what it sends. Its bytes are plain, and go into Ragtime's flight
+  recorder with all host traffic. A game whose point is hiding
+  information from the other player (a hand of cards) doesn't belong on
+  the air (97.113(a)(4)).
+- Send from a station marked automatic.
+
+A plugin is still a program the operator chose to run, with the
+operator's rights on the computer. Ragtime keeps it off the radio, not
+out of the operator's files.
+
+## Trying a plugin with no radio
+
+The bench, `ragtime_fake_air` (CLAUDE.md, "The bench"), runs two fake
+data2g-hosts on one shared air. Point a Ragtime at each, with a settings
+file of its own, and give each the plugin:
+
+    build/tests/ragtime_fake_air &
+    build/app/ragtime --config a.conf --plugin plugins/python/tictactoe &
+    build/app/ragtime --config b.conf --plugin plugins/python/tictactoe &
+
+Set B's host to the second fake host (KISS 8110, commands 8310) in its
+Settings. The two exchange App records on D2G and in ragchews as they
+would on the air, with `--loss PCT` to lose some. With
+`--app-bot tictactoe` the bench adds a bot station that plays
+tic-tac-toe against anyone who invites it.
+
+A plugin's own tests need no Ragtime at all: the Python package's
+`FakeRagtime` plays Ragtime's end of the wire, and two of them paired
+pass each one's sends to the other.
+
+## Coming later
+
+These are planned as additions to version 1, so a plugin written now
+keeps working: plugin tabs (simple HTML pages after Files), layers on
+Globus, Hands (roll calls for an app, with Ragtime timing the window),
+and the four pieces the whiteboard plugin needs (a canvas in a tab,
+sealed sends, files for plugins, a pick on the globe).
