@@ -80,7 +80,7 @@ length.
 
 | Type | Name | Body | Is an item? |
 | --- | --- | --- | --- |
-| `0x01` | Hello | version, flags, takes, [locator, [software]] | no |
+| `0x01` | Hello | version, flags, takes, [locator, [software, [apps]]] | no |
 | `0x02` | Status | state, [partner] | no |
 | `0x03` | RollCall | round, delay, channels, count, in | no |
 | `0x10` | Text | flags, [to], text | **yes** |
@@ -100,6 +100,7 @@ length.
 | `0x43` | RepairRequest | to, seal, seal digest, flags, items, items wanted, files | no |
 | `0x44` | ItemParity | seal, count, items, index, bytes | no |
 | `0x45` | SealRound | seal, delay, channels, flags | no |
+| `0x50` | App | app, flags, [to], [notice], data | no |
 
 `0x41` was Ragtime 0.1's RepairRequest, which listed the pieces missing.
 It is retired: a newer station skips it as a type it doesn't know, and
@@ -119,6 +120,7 @@ frame as a check-in.
 | takes | 1 | The records the sender takes. Bit 0: Text and Ack. Bit 1: Status. Bit 2: session files (FileOffer to FileCancel). Bit 3: broadcast files (FileAnnounce, FilePiece). Bit 4: Seal, RepairRequest, RepairRefused and ItemParity. Bit 5: Ping and Pong (0.2.0 on). Bit 6: Reaction (0.2.0 on). Version 0 sends `0x7F`, and sent `0x1F` before 0.2.0 |
 | locator | 4, optional | Maidenhead, packed (Fields); 0 for none |
 | software | 1 + n, optional | A short string, at most 64 bytes, such as `Ragtime 0.1.0` |
+| apps | 1 + 2n, optional | The plugins running here: a count, at most 16, then each one's app number (2 bytes; Apps, below). Sent only when there is one, with software before it (empty if need be) |
 
 A station never offers a file to one whose Hello lacks bit 2 of takes;
 the file ends Not taken.
@@ -1319,6 +1321,58 @@ whole clip again once repair fills the holes.
 A receiver from 0.2 or before reads a voice message as a plain `.sot`
 file.
 
+## Apps
+
+Plugins (docs/PLUGINS.md) send their own bytes in App records. Ragtime
+never reads those bytes; it routes them by app number to the plugin, on
+D2G or in a ragchew, and shows their notices to people.
+
+**App** (`0x50`):
+
+| Field | Bytes | Meaning |
+| --- | --- | --- |
+| app | 2 | Which plugin (App numbers, below). Never 0 |
+| flags | 1 | Bit 0: a to follows. Bit 1: a notice follows. Bit 2: start wanted, a receiver with the plugin but not running starts it for this record. Other bits 0, and a receiver ignores any it doesn't know |
+| to | 2 to 8, when flagged | The station it is for, packed |
+| notice | 1 + n, when flagged | A short string, at most 48 bytes, shown to people: "invites K7ABC to tic-tac-toe" |
+| data | the rest | The plugin's bytes, any length from 0 |
+
+An App record is not an item: it carries the newest item's number, is
+never sealed and never repaired. A plugin that needs its bytes to arrive
+does its own acknowledgements and retries, or uses a ragchew, whose
+stream is reliable.
+
+- **On D2G** App records go in Ragtime's bursts through the same queue,
+  gear and channel access as chat, packed into frames beside other
+  records. A to is a label, as on an addressed Text: every station
+  hears the record. A record never spans two frames, so data, to and
+  notice must fit the frame (docs/PLUGINS.md, "The largest message").
+- **In a ragchew** they go into the stream to the partner, ahead of file
+  data as Texts do. A to, if any, is the partner.
+- **A notice** shows as a line in the Broadcast or Session tab on every
+  Ragtime that hears it, with the plugin or without: "AG7EW invites K7ABC
+  to tic-tac-toe · Tic-tac-toe". A Ragtime without the plugin names it
+  from the table below and drops the data.
+- **Heard twice:** an App record with the same sender, seq, time and
+  body as one already heard is passed to its plugin once.
+- **Hello's apps** list the plugins running at the sender, so a ragchew
+  partner knows which plugins it can play with.
+
+### App numbers
+
+Permanent and never reused. A new plugin asks for a number by a pull
+request to this table.
+
+| App | Name | Where |
+| --- | --- | --- |
+| 0 | never sent | |
+| 1 | Radio Arcade | https://github.com/tcarwash/radio_arcade |
+| 2 | Pixel QSO | https://github.com/tcarwash/pixelqso |
+| 3 | Telautograph (the whiteboard, planned) | this repository |
+| 4 | Tic-tac-toe (the example plugin) | this repository, `plugins/python/tictactoe/` |
+| `0xF000` to `0xFFFE` | for trying things out, never in a released plugin | |
+| `0xFFFF` | never sent | |
+
 ## Growing the protocol
 
 - A receiver skips a record of a type it doesn't know, by its length, and
@@ -1327,8 +1381,8 @@ file.
   fixed layout (Hello, Status, Ack, Ping, Pong, Reaction, FileOffer, FileAnswer,
   FileSaved, FileCancel, FileAnnounce, Seal, RepairRefused), so new
   fields go on the end.
-  Text, FileData, FilePiece, RepairRequest and ItemParity run to the end
-  of the record and can't grow that way.
+  Text, FileData, FilePiece, RepairRequest, ItemParity and App run to
+  the end of the record and can't grow that way.
 - A new text table takes a new coding number in Text's flags.
 - A change an old receiver would misread takes a new version: `0xA1`,
   and Hello's version 1.

@@ -27,7 +27,10 @@ from "ragchew". Three ideas frame everything:
 Read `README.md` first: it is what Ragtime does, for its users.
 `docs/PROTOCOL.md` is what goes on the air (records, frames, sessions,
 text coding, seals, roll calls, pictures and voice).
-`docs/GEARBOX.md` covers the gearshift. `docs/DATA2G.md` is what data2g-host does at the edges Ragtime
+`docs/GEARBOX.md` covers the gearshift. `docs/PLUGINS.md` is the plugin
+API (plugins as child processes speaking JSON-RPC on stdio, their App
+records `0x50` on the air), built a step at a time on the
+`dev/extensibility` branch. `docs/DATA2G.md` is what data2g-host does at the edges Ragtime
 touches. `docs/FLIGHT_RECORDER.md` is the host-link recorder, the report
 and `--replay`. `docs/HOW_SEALS_WORK.md` is the plain-words primer on seals and
 repair (its figures are SVGs in `docs/images/how-seals-work/`); change it
