@@ -155,6 +155,7 @@ struct Change
     Retry retry = Retry::No;                // Rejected
     double afterS = 0.0;                    // Queued for the budget, or Rejected with Retry::After
     uint32_t time = 0;                      // Transmitted: Unix seconds
+    uint32_t made = 0;                      // Transmitted: the record's header time, 0 if unknown
 };
 
 class Outbox
@@ -186,7 +187,7 @@ public:
     // The messages that may go now, oldest first on each path. Each stays
     // here, queued, until transmitted() or failed().
     std::vector<Release> release(const Conditions& now, uint64_t nowMs);
-    void transmitted(uint64_t id, uint32_t timeS);
+    void transmitted(uint64_t id, uint32_t timeS, uint32_t madeS = 0);
     void delivered(uint64_t id);
     // The app couldn't send it after all: NotSent (the host dropped it, or
     // two minutes passed), SessionEnded, HostDown. Its airtime is given back.

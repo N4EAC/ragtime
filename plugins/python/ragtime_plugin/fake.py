@@ -74,6 +74,7 @@ class Sent:
         self.start = start
         self.state = "accepted"
         self.time = None
+        self.made = None
 
     def __repr__(self):
         return "Sent(%d, %s to %s, %r, %s)" % (self.id, self.path, self.to, self.data, self.state)
@@ -378,7 +379,8 @@ class FakeRagtime:
             did = True
             s.state = "transmitted"
             s.time = self.clock.wall()
-            self.notify("send.state", {"id": s.id, "state": "transmitted", "time": s.time})
+            s.made = s.time
+            self.notify("send.state", {"id": s.id, "state": "transmitted", "time": s.time, "made": s.made})
             if self.peer is not None:
                 self.peer._heard_from(self, s)
             if s.path == "session":
@@ -390,7 +392,7 @@ class FakeRagtime:
         if s.path == "session" and self.partner != other.call:
             return
         self.hear(s.data, other.call, to=s.to, path=s.path, notice=s.notice, start=s.start,
-                  locator=other.locator)
+                  locator=other.locator, time=s.made)
 
     def hear(self, data, sender, to=None, path="broadcast", notice=None, start=False, snr=None,
              locator=None, time=None):

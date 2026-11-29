@@ -20,6 +20,7 @@ TOOLS = (("pen", "Pen"), ("line", "Line"), ("arrow", "Arrow"), ("box", "Box"), (
          ("text", "Text"), ("pin", "Pin"), ("erase", "Erase"), ("move", "Move"))
 SHAPES = {"line": coding.LINE, "arrow": coding.ARROW, "box": coding.BOX, "ellipse": coding.ELLIPSE}
 ACTIVE_EVERY_S = 60                 # tell Ragtime the operator is here at most this often
+FRAME_MS = 40                       # while marks heard are drawn out
 
 
 class Gui:
@@ -75,6 +76,23 @@ def _tint(colour):
     return "#%02x%02x%02x" % tuple((v + 255) // 2 for v in (r, g, b))
 
 
+def _part(points, f):
+    """The first fraction f of a path, by its length."""
+    if f >= 1 or len(points) < 2:
+        return list(points)
+    legs = [((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 for (x0, y0), (x1, y1) in zip(points, points[1:])]
+    left = sum(legs) * f
+    out = [points[0]]
+    for (x0, y0), (x1, y1), leg in zip(points, points[1:], legs):
+        if leg >= left:
+            t = left / leg if leg else 1.0
+            out.append((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
+            return out
+        out.append((x1, y1))
+        left -= leg
+    return out
+
+
 def _raise(top):
     top.deiconify()
     top.lift()
@@ -82,6 +100,10 @@ def _raise(top):
         top.focus_force()
     except tk.TclError:
         pass
+
+
+_WHY = {"channel": "the next burst", "budget": "airtime budget", "held": "sending held",
+        "session": "after a file", "accepted": "handed to Ragtime", "sending": "handed to Ragtime"}
 
 
 class BoardList:
@@ -104,7 +126,8 @@ class BoardList:
         self.box.delete(0, "end")
         for b in self.boards:
             waiting = len(self.gui.app.waiting(b))
-            line = "%s  ·  %s  ·  %d drew" % (b.title, b.owner, len(b.authors()))
+            line = "%s  ·  %s  ·  %s  ·  %d drew" % (b.title, b.owner, "D2G" if b.home == "net" else "ragchew",
+                                                       len(b.authors()))
             if waiting:
                 line += "  ·  %d waiting" % waiting
             if b.closed:
@@ -139,10 +162,22 @@ class NewBoard:
         self.locator = tk.Entry(f, width=8)
         self.locator.insert(0, app.plugin.locator or "")
         self.locator.grid(row=1, column=1, sticky="w")
-        tk.Label(f, text="Kept on this station for now: boards don't go on the air yet.",
-                 fg="#555555").grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.call = call if call and call != app.me else ""
+        self.home = tk.StringVar(value="ragchew" if self.call and app.partner == self.call else "net")
+        tk.Radiobutton(f, text="On D2G, where anyone may join", value="net", variable=self.home).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        if self.call:
+            tk.Radiobutton(f, text="Only in a ragchew with %s" % self.call, value="ragchew",
+                           variable=self.home).grid(row=3, column=0, columnspan=2, sticky="w")
+            self.invite = tk.BooleanVar(value=True)
+            tk.Checkbutton(f, text="Show it to %s" % self.call, variable=self.invite).grid(
+                row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        else:
+            self.invite = tk.BooleanVar(value=False)
+        tk.Label(f, text="A ragchew board goes only to the station you show it to, in a ragchew.",
+                 fg="#555555").grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
         row = tk.Frame(f)
-        row.grid(row=3, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        row.grid(row=6, column=0, columnspan=2, sticky="e", pady=(10, 0))
         tk.Button(row, text="Cancel", command=self.top.destroy).pack(side="right")
         tk.Button(row, text="Open board", command=self.ok, default="active").pack(side="right", padx=6)
         self.top.bind("<Return>", lambda e: self.ok())
@@ -158,7 +193,9 @@ class NewBoard:
                                  parent=self.top)
             return
         try:
-            board = self.gui.app.new_board(title, locator=locator)
+            home = self.home.get()
+            show = self.call if (self.invite.get() or home == "ragchew") else None
+            board = self.gui.app.new_board(title, locator=locator, home=home, show_to=show)
         except RuntimeError as e:
             messagebox.showerror("Telautograph", str(e), parent=self.top)
             return
@@ -179,6 +216,7 @@ class BoardWindow:
         self.items = {}             # canvas tag -> ("ref", Ref) or ("pend", Entry)
         self.drag = None
         self.who = {}
+        self._frame = None
 
         bar = tk.Frame(self.top)
         bar.pack(fill="x", padx=6, pady=4)
@@ -256,17 +294,35 @@ class BoardWindow:
         s = self.scale()
         c.create_rectangle(0, 0, coding.WIDTH * s, coding.HEIGHT * s, fill="white", outline="#bbbbbb", tags="frame")
         hidden = self.app.hidden_here(b)
+        arriving = self.app.drawing_out(b)
         for n, (d, waiting) in enumerate(self.app.shown(b)):
             if d.ref.author in hidden:
                 continue
+            f = 1.0 if waiting else arriving.get(d.ref, 1.0)
+            if f <= 0:
+                continue
             tag = "e%d" % n
-            self.draw(d.entry, d.points, tag, pending=waiting)
+            self.draw(d.entry, d.points, tag, pending=waiting, part=f)
             self.items[tag] = ("pend", d.entry) if waiting else ("ref", d.ref)
         self.update_side()
+        if arriving and self._frame is None:
+            self._frame = self.top.after(FRAME_MS, self._next_frame)
 
-    def draw(self, e, points, tag, pending):
+    def _next_frame(self):
+        self._frame = None
+        self.redraw()
+
+    def draw(self, e, points, tag, pending, part=1.0):
         c = self.canvas
         s = self.scale()
+        if part < 1.0 and e.kind in (coding.STROKE, coding.SHAPE):
+            if e.kind == coding.STROKE or e.shape in (coding.LINE, coding.ARROW):
+                points = _part(points, part)
+                if e.kind == coding.SHAPE and len(points) < 2:
+                    return
+            else:
+                (x0, y0), (x1, y1) = points
+                points = [(x0, y0), (x0 + (x1 - x0) * part, y0 + (y1 - y0) * part)]
         xy = self.to_screen(points)
         colour = _tint(COLOURS[e.colour]) if pending else COLOURS[e.colour]
         w = max(1.0, WIDTHS[e.width] * s)
@@ -322,10 +378,16 @@ class BoardWindow:
         parts = []
         if waiting:
             parts.append("Waiting: %d, about %d bytes (goes after %d s quiet, or Send now)"
-                         % (len(waiting), self.app.waiting_bytes(b), int(self._quiet_s())))
+                         % (len(waiting), self.app.waiting_bytes(b), int(self.app.quiet_s(b))))
         else:
             parts.append("Nothing waiting")
-        parts.append("kept on this station: boards don't go on the air yet")
+        going = self.app.going(b)
+        if going:
+            whys = sorted({why for _, why in going})
+            parts.append("%d on the way (%s)" % (len(going), ", ".join(_WHY.get(w, w) for w in whys)))
+        elif b.unsent and b.home == "ragchew":
+            parts.append("%d to go when shown in a ragchew" % len(b.unsent))
+        parts.append(self.app.where(b))
         if b.locator:
             parts.append("pinned at %s" % b.locator)
         if b.closed:
@@ -343,10 +405,6 @@ class BoardWindow:
                       command=lambda: self.app.set_locked(b, not b.locked))
         m.add_command(label="Pin on Globus...", state=state, command=self.place)
         m.add_command(label="Close the board", state=state, command=self.close_board)
-
-    def _quiet_s(self):
-        from .app import QUIET_S
-        return QUIET_S
 
     # --- The mouse --------------------------------------------------------
 
@@ -495,5 +553,7 @@ class BoardWindow:
 
     def close(self):
         self.app.send_now(self.board)
+        if self._frame is not None:
+            self.top.after_cancel(self._frame)
         self.top.destroy()
         self.gui.closed(self)

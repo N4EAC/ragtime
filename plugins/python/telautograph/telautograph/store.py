@@ -1,6 +1,15 @@
 """Boards on disk, in the plugin's data folder: one file per board, each
-line a batch as it came (who sent it, when, and its bytes in base64),
-so a board read back is worked out exactly as it was."""
+line a JSON object, appended and never rewritten.
+
+- {"board": [owner, number]}: the file's first line.
+- {"from": author, "time": t, "data": base64}: a batch as it came, or as
+  we made it; "unsent": true when it is ours and hasn't gone yet.
+- {"settled": [author, number], "time": t}: a batch of ours went, and
+  this is the time its record carried, the one that orders it.
+- {"home": "net" or "ragchew"}, {"hint": title}: where the board lives,
+  and its title from an invitation.
+
+A board read back is worked out exactly as it was."""
 
 import base64
 import json
@@ -23,13 +32,30 @@ class Store:
         if folder:
             os.makedirs(folder, exist_ok=True)
 
-    def append(self, board, author, time, data):
-        """One batch, at the end of its board's file."""
+    def _write(self, board, obj):
         if not self.folder:
             return
-        line = json.dumps({"from": author, "time": int(time), "data": base64.b64encode(data).decode("ascii")})
-        with open(board_path(self.folder, board.owner, board.number), "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        path = board_path(self.folder, board.owner, board.number)
+        lines = []
+        if not os.path.exists(path):
+            lines.append(json.dumps({"board": [board.owner, board.number]}))
+        lines.append(json.dumps(obj))
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def append(self, board, author, time, data, unsent=False):
+        """One batch, at the end of its board's file."""
+        rec = {"from": author, "time": int(time), "data": base64.b64encode(data).decode("ascii")}
+        if unsent:
+            rec["unsent"] = True
+        self._write(board, rec)
+
+    def settle(self, board, author, number, time):
+        self._write(board, {"settled": [author, number], "time": int(time)})
+
+    def note(self, board, **fields):
+        """home= or hint=: what the board's file keeps beside its batches."""
+        self._write(board, fields)
 
     def load_all(self):
         """Every board in the folder."""
@@ -45,11 +71,31 @@ class Store:
         return boards
 
     def load(self, path):
+        """The board in a file, with `unsent`, the (author, number) of
+        batches of ours that never went."""
         board = None
+        home = hint = None
+        unsent = set()
+        settled = []
         with open(path, encoding="utf-8") as f:
             for line in f:
                 try:
                     rec = json.loads(line)
+                    if "board" in rec:
+                        owner, number = rec["board"]
+                        if board is None:
+                            board = Board(str(owner), int(number))
+                        continue
+                    if "settled" in rec:
+                        author, number = rec["settled"]
+                        settled.append((str(author), int(number), int(rec["time"])))
+                        continue
+                    if "home" in rec:
+                        home = rec["home"]
+                        continue
+                    if "hint" in rec:
+                        hint = rec["hint"]
+                        continue
                     data = base64.b64decode(rec["data"])
                     batch = coding.decode(data)
                 except (ValueError, KeyError, TypeError):
@@ -58,5 +104,16 @@ class Store:
                     continue
                 if board is None:
                     board = Board(batch.owner, batch.board)
-                board.add(rec["from"], rec["time"], batch)
+                if board.add(rec["from"], rec["time"], batch, data) and rec.get("unsent"):
+                    unsent.add((rec["from"], batch.batch))
+        if board is None:
+            return None
+        for author, number, time in settled:
+            board.retime(author, number, time)
+            unsent.discard((author, number))
+        if home in ("net", "ragchew"):
+            board.home = home
+        if hint:
+            board.hint = str(hint)
+        board.unsent = unsent
         return board

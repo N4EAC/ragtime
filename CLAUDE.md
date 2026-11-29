@@ -488,8 +488,10 @@ into the APK, so rebuild it after changing them.
   child process against `plugin::Link` (`tests/PluginPythonTest.cpp`).
   Telautograph, the whiteboard (`plugins/python/telautograph/`, app 3,
   tkinter, its README has its bytes), is the first real plugin and the
-  API's testbed (Jeff, 2026-11-29); so far its boards are kept on the
-  station only, with nothing on the air. Tic-tac-toe is only the
+  API's testbed (Jeff, 2026-11-29). Its boards go on D2G or in
+  ragchews, unsealed, with a catch-up of summaries and copies in a
+  ragchew; a batch is ordered by its record's header time, which
+  `send.state` gives the sender as `made`. Tic-tac-toe is only the
   bench's game.
 - Data2G PR #98 (merged 2026-10-23) gives SNRs: on `BCAST HEARD` and
   `MISSED`, and `SN` for the session partner. Ragtime shows them in the
@@ -697,7 +699,10 @@ message with one (`RAGTIME_SOTTO` names the `libsotto.so` to play them);
 of their bulletin, so it plays while it arrives (slowly with `--rate
 150`). `--app-bot tictactoe` has the first bot that takes sessions play the
 bench's tic-tac-toe (app 4, `tests/TicTacToe.h`) with anyone
-who invites it, on D2G or in a ragchew. A call
+who invites it, on D2G or in a ragchew; `--app-bot telautograph` has
+it draw a little on Telautograph boards shown to it, and open one of
+its own on D2G (`tests/TelautographBot.h`, its bytes checked against
+the plugin's in `ragtime_telautograph_bot_test`). A call
 from host A or B is answered on its second try, and each host says
 `BUSY ON` and `BUSY OFF` around the others' group bursts. The hosts report SNRs,
 each bot at its own strength; `--no-snr` plays a host from before Data2G

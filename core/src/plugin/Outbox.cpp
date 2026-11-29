@@ -372,7 +372,7 @@ std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs)
     return out;
 }
 
-void Outbox::transmitted(uint64_t id, uint32_t timeS)
+void Outbox::transmitted(uint64_t id, uint32_t timeS, uint32_t madeS)
 {
     Entry* e = find(id);
     if (e == nullptr || e->state != SendState::Queued) return;
@@ -381,6 +381,7 @@ void Outbox::transmitted(uint64_t id, uint32_t timeS)
     c.id = id;
     c.state = SendState::Transmitted;
     c.time = timeS;
+    c.made = madeS;
     changes_.push_back(c);
     dropSettled();
 }

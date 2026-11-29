@@ -132,7 +132,7 @@ forward through these and never back:
 | --- | --- |
 | `accepted` | Ragtime took it: it fits, its path and `to` make sense, and the plugin may send. Only in `send`'s result |
 | `queued` | It waits its turn. `why` says for what: `channel` (the next burst, or the host is busy with another station), `budget` (the plugin's airtime budget, below; `after_s` says when there is room), `session` (the ragchew's stream is busy with a file; the message goes in ahead of more file bytes) or `held` (sending is held: `held` says why). It may come again with another `why` |
-| `transmitted` | It went on the air. On D2G: data2g-host has sent the burst carrying it (the burst's ACKMODE answer, PROTOCOL.md "Broadcast"). In a ragchew: the host has read it from the stream, so it will go in the next burst. `time` says when |
+| `transmitted` | It went on the air. On D2G: data2g-host has sent the burst carrying it (the burst's ACKMODE answer, PROTOCOL.md "Broadcast"). In a ragchew: the host has read it from the stream, so it will go in the next burst. `time` says when, and `made` is the time in the record's header, which the far end's `message` gives as `time`: a plugin that orders things by when they were sent uses it, so every station agrees |
 | `delivered` | In a ragchew only: the far end's host has acknowledged it (data2g-host's `BUFFER` count, PROTOCOL.md "Sessions"). Nothing on D2G is ever delivered: nobody acknowledges a broadcast |
 | `rejected` | It will never go. `reason` says why, `retry` what to do |
 
@@ -481,7 +481,7 @@ The handlers, each a decorator (several may share one event):
 `send(data, path="broadcast", to=None, notice=None, start=False,
 on_state=None)` returns an `Outgoing`, whose `state` follows the
 message ("sending" until Ragtime answers, then the states above), with
-`why`, `held`, `reason`, `retry`, `after_s` and `time` as the last
+`why`, `held`, `reason`, `retry`, `after_s`, `time` and `made` as the last
 `send.state` gave them, `gone` once it is on the air, `lost` when a
 ragchew ended with it undelivered, and `done` when nothing more will
 happen to it. `on_state(outgoing)` is called at each change. `room(path,
@@ -570,7 +570,8 @@ Set B's host to the second fake host (KISS 8110, commands 8310) in its
 Settings. The two exchange App records on D2G and in ragchews as they
 would on the air, with `--loss PCT` to lose some. With
 `--app-bot tictactoe` the bench adds a bot station that plays
-tic-tac-toe (above) against anyone who invites it.
+tic-tac-toe (above) against anyone who invites it, and with
+`--app-bot telautograph` one that draws on Telautograph's boards.
 
 ## Coming later
 

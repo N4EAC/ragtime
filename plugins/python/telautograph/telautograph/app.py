@@ -1,23 +1,59 @@
 """Telautograph's own logic, apart from any window: the boards it keeps,
-what the operator drew and hasn't sent, batching, and the menu Ragtime
-shows. The window (window.py) draws this and calls into it; the tests
-drive it with no window at all.
+what the operator drew and hasn't sent, batching, what goes on the air
+and what is heard, and the menu Ragtime shows. The window (window.py)
+draws this and calls into it; the tests drive it with no window at all.
 
-Nothing goes on the air yet: a batch is kept on this station's disk,
-and the board's line says so. Sending boards on D2G and in ragchews is
-the next step; what goes then is exactly these batches.
+A board lives on D2G ("net": its batches are broadcast, and anyone who
+hears them may draw) or in ragchews ("ragchew": its batches go only to
+the partner of a ragchew it has been shown in). Showing a board in a
+ragchew swaps summaries of what each side holds, and each side then
+sends what the other lacks, so the two end with the same board.
 """
 
 import time as _time
 
 from . import coding
+from .air import Air, Job
 from .coding import Entry, Ref
 from .model import Board
 from .simplify import simplify, split
 
 QUIET_S = 20.0              # what the operator drew goes after this long without drawing
+QUIET_SESSION_S = 5.0       # on a board shown in the ragchew up now
 DEFAULT_ROOM = 225          # bytes in one batch until Ragtime says (never less on D2G)
-MENU_BOARDS = 12            # boards on the Open board submenu
+MAX_BATCH = 255             # a batch fits one D2G record, wherever it goes first
+MENU_BOARDS = 12            # boards on each submenu
+MENU_STATIONS = 32          # stations with a Boards from submenu
+NOTICE_BYTES = 48
+
+# Far stations see each mark drawn out, one after another.
+DRAW_S_PER_UNIT = 0.0025    # a stroke takes this long per canvas unit of its length
+DRAW_MIN_S = 0.25
+DRAW_MAX_S = 1.5
+DRAW_AHEAD_S = 8.0          # marks heard past this much drawing waiting show at once
+
+
+class Arrival:
+    __slots__ = ("ref", "start", "length")
+
+    def __init__(self, ref, start, length):
+        self.ref, self.start, self.length = ref, start, length
+
+    @property
+    def end(self):
+        return self.start + self.length
+
+
+def _notice(words, title):
+    """A notice of at most NOTICE_BYTES, the title cut to fit."""
+    title = title.replace("\n", " ")
+    while True:
+        text = "%s %s" % (words, title)
+        if len(text.encode("utf-8")) <= NOTICE_BYTES:
+            return text
+        if len(title) <= 1:
+            return words[:NOTICE_BYTES]
+        title = title[:-2] + "…"
 
 
 class Telautograph:
@@ -30,6 +66,13 @@ class Telautograph:
         self._timers = {}
         self.views = []                 # objects with board_changed(board) and others
         self.local_hidden = {}          # (owner, number) -> set of authors hidden here only
+        self.air = Air(plugin)
+        self.joined = set()             # boards shown in the ragchew up now
+        self._have_sent = set()         # boards we sent our summary of in it
+        self.to_show = {}               # call -> [board key]: to show once a ragchew with it starts
+        self.arrivals = {}              # board key -> [Arrival]
+        self._menu_for = set()
+        self._on_way = set()            # (board key, number): batches of ours handed to the air
         for board in store.load_all():
             self.boards[board.key] = board
 
@@ -37,6 +80,9 @@ class Telautograph:
         plugin.on_menu(self._menu)
         plugin.on_window_raise(lambda: self._show(None))
         plugin.on_station(lambda call, locator: self.update_menu())
+        plugin.on_message(self._heard)
+        plugin.on_session(self._session)
+        plugin.on_transport(self.air.ready)
         plugin.on_shutdown(self.send_all)
 
     # --- Who we are -------------------------------------------------------
@@ -45,13 +91,23 @@ class Telautograph:
     def me(self):
         return self.plugin.call or ""
 
+    @property
+    def partner(self):
+        return self.plugin.partner
+
     def room(self):
-        return self.plugin.max_data.get("broadcast") or DEFAULT_ROOM
+        return min(MAX_BATCH, self.plugin.max_data.get("broadcast") or DEFAULT_ROOM)
 
     # --- The menu ---------------------------------------------------------
 
     def _ready(self):
         self.update_menu()
+        # Batches of ours that never went (Ragtime closed first) go now.
+        for board in self.boards.values():
+            if board.home == "net":
+                for author, number in sorted(board.unsent, key=lambda k: k[1]):
+                    if author == self.me:
+                        self._put_on_air(board, number)
 
     def recent_boards(self):
         def last(board):
@@ -64,12 +120,31 @@ class Telautograph:
         if not self.plugin.ready:
             return
         items = [{"id": "new", "label": "New board..."}]
-        recent = self.recent_boards()[:MENU_BOARDS]
+        recent = self.recent_boards()
         if recent:
             items.append({"id": "open", "label": "Open board", "items": [
-                {"id": "open:%s:%d" % b.key, "label": _label(b.title)} for b in recent]})
+                {"id": "open:%s:%d" % b.key, "label": _label(b.title)} for b in recent[:MENU_BOARDS]]})
+        mine = [b for b in recent if b.owner == self.me and not b.closed]
+        if mine:
+            items.append({"id": "show", "label": "Show this station my board", "items": [
+                {"id": "show:%d" % b.number, "label": _label(b.title)} for b in mine[:MENU_BOARDS]]})
         items.append({"id": "boards", "label": "All boards..."})
         self.plugin.set_menu(items)
+
+        # Boards from K7ABC: on each owner's own menu.
+        owners = []
+        for b in recent:
+            if b.owner != self.me and b.owner not in owners:
+                owners.append(b.owner)
+        owners = owners[:MENU_STATIONS]
+        for owner in owners:
+            theirs = [b for b in recent if b.owner == owner]
+            self.plugin.set_menu_for(owner, [{
+                "id": "from", "label": _label("Boards from %s (%d)" % (owner, len(theirs))),
+                "items": [{"id": "open:%s:%d" % b.key, "label": _label(b.title)} for b in theirs[:MENU_BOARDS]]}])
+        for gone in self._menu_for - set(owners):
+            self.plugin.set_menu_for(gone, [])
+        self._menu_for = set(owners)
 
     def _menu(self, item, call, source):
         if item == "new":
@@ -82,6 +157,13 @@ class Telautograph:
                 self._show(self.boards.get((owner, int(number))))
             except ValueError:
                 pass
+        elif item.startswith("show:"):
+            try:
+                board = self.boards.get((self.me, int(item.split(":")[1])))
+            except ValueError:
+                board = None
+            if board is not None and call:
+                self.show_to(board, call)
 
     def _show(self, board):
         for v in self.views:
@@ -93,17 +175,33 @@ class Telautograph:
 
     # --- Boards -----------------------------------------------------------
 
-    def new_board(self, title, locator="", sealed=False):
-        """A board of ours: its Open entry goes at once."""
+    def new_board(self, title, locator="", sealed=False, home="net", show_to=None):
+        """A board of ours: its Open entry goes at once (on D2G), or when
+        it is first shown in a ragchew. `show_to` invites a station."""
         if not self.me:
             raise RuntimeError("no callsign set in Ragtime")
         taken = {n for (o, n) in self.boards if o == self.me}
         number = next(n for n in range(1, 65536) if n not in taken)
         board = Board(self.me, number)
+        board.home = home
         self.boards[board.key] = board
+        self.store.note(board, home=home)
         self.pending[board.key] = [Entry(coding.OPEN, text=title[:40], locator=locator, sealed=sealed)]
         self.send_now(board)
+        if show_to and show_to != self.me:
+            self.show_to(board, show_to)
         self.update_menu()
+        return board
+
+    def board(self, owner, number, home="net"):
+        """The board (owner, number), made empty if we don't know it."""
+        key = (owner, number)
+        board = self.boards.get(key)
+        if board is None:
+            board = Board(owner, number)
+            board.home = home
+            self.boards[key] = board
+            self.store.note(board, home=home)
         return board
 
     def changed(self, board):
@@ -119,8 +217,8 @@ class Telautograph:
         return not board.closed and (not board.locked or board.owner == self.me)
 
     def add(self, board, entry):
-        """Something the operator drew: it waits, shown dashed, until
-        QUIET_S without drawing or Send now."""
+        """Something the operator drew: it waits, shown pale, until a
+        quiet spell without drawing or Send now."""
         if not self.can_draw(board):
             return False
         self.pending.setdefault(board.key, []).append(entry)
@@ -190,11 +288,14 @@ class Telautograph:
 
     # --- Sending ----------------------------------------------------------
 
+    def quiet_s(self, board):
+        return QUIET_SESSION_S if board.key in self.joined else QUIET_S
+
     def _quiet(self, board):
         t = self._timers.pop(board.key, None)
         if t is not None:
             t.cancel()
-        self._timers[board.key] = self.plugin.after(QUIET_S, self.send_now, board)
+        self._timers[board.key] = self.plugin.after(self.quiet_s(board), self.send_now, board)
 
     def shown(self, board):
         """[(Drawn, waiting)] to draw: the board with what waits applied,
@@ -217,7 +318,8 @@ class Telautograph:
         return sum(len(coding.encode_batch(b)) for b in batches)
 
     def send_now(self, board):
-        """What waits on this board becomes batches, numbered and kept."""
+        """What waits on this board becomes batches, numbered, kept, and
+        sent where the board goes."""
         t = self._timers.pop(board.key, None)
         if t is not None:
             t.cancel()
@@ -228,8 +330,11 @@ class Telautograph:
         batches = coding.pack(board.owner, board.number, board.next_batch(self.me), entries, self.room())
         for b in batches:
             data = coding.encode_batch(b)
-            board.add(self.me, now, b)
-            self.store.append(board, self.me, now, data)
+            board.add(self.me, now, b, data)
+            board.unsent.add((self.me, b.batch))
+            self.store.append(board, self.me, now, data, unsent=True)
+        for b in batches:
+            self._put_on_air(board, b.batch)
         self.changed(board)
         self.update_menu()
         return batches
@@ -240,6 +345,209 @@ class Telautograph:
             if board is not None:
                 self.send_now(board)
 
+    def _put_on_air(self, board, number):
+        """A batch of ours goes: on D2G for a board on the net, into the
+        ragchew for a ragchew board shown there; a ragchew board's waits
+        for the next ragchew it is shown in."""
+        got = board.raw(self.me, number)
+        if got is None:
+            return
+        if board.home == "net":
+            path = "broadcast"
+        elif board.key in self.joined and self.partner:
+            path = "session"
+        else:
+            return
+        if (board.key, number) in self._on_way:
+            return
+        self._on_way.add((board.key, number))
+        self.air.send(Job(path, got[1], board=board,
+                          on_gone=lambda out: self._went(board, number, out),
+                          on_lost=lambda out: self._on_way.discard((board.key, number))))
+
+    def _went(self, board, number, out):
+        """A batch of ours is on the air: the time its record carried
+        orders it, here as everywhere."""
+        self._on_way.discard((board.key, number))
+        made = out.made if out.made is not None else out.time
+        if made is not None:
+            board.retime(self.me, number, made)
+        if (self.me, number) in board.unsent:
+            board.unsent.discard((self.me, number))
+            self.store.settle(board, self.me, number, made if made is not None else self.clock())
+        # A partner in a ragchew may not hear D2G meanwhile: a copy for it.
+        if out.path == "broadcast" and board.key in self.joined and self.partner:
+            self._send_copies(board, [(self.me, number) + board.raw(self.me, number)])
+        self.changed(board)
+
+    def _send_copies(self, board, copies):
+        """[(author, number, time, bytes)] into the ragchew, as Copies."""
+        room = self.plugin.room("session") or DEFAULT_ROOM
+        for c in coding.pack_copies([(a, t, d) for a, n, t, d in copies], room):
+            self.air.send(Job("session", coding.encode_copies(c), board=board))
+
+    def going(self, board):
+        """What of this board is on its way: [(job, why)]."""
+        return self.air.going(board)
+
+    # --- Showing boards ---------------------------------------------------
+
+    def show_to(self, board, call):
+        """Show `call` a board: in the ragchew with it, a summary that
+        starts the catch-up; on D2G, an invitation it sees in its
+        Broadcast tab. A ragchew board asks the operator to call `call`
+        first."""
+        if self.partner == call:
+            self._share(board, call)
+            return "session"
+        if board.home == "ragchew":
+            self.to_show.setdefault(call, [])
+            if board.key not in self.to_show[call]:
+                self.to_show[call].append(board.key)
+            self.plugin.request_call(call, why="to show the board %s" % board.title)
+            return "call"
+        notice = _notice("shows %s the board" % call, board.title)
+        data = coding.encode_invite(coding.Invite(board.owner, board.number, board.title))
+        self.air.send(Job("broadcast", data, board=board, to=call, notice=notice))
+        return "broadcast"
+
+    def _share(self, board, call):
+        notice = _notice("shows %s the board" % call, board.title)
+        self.air.send(Job("session", coding.encode_invite(coding.Invite(board.owner, board.number, board.title)),
+                          board=board, to=call, notice=notice))
+        self.joined.add(board.key)
+        self._send_have(board)
+        self.changed(board)
+
+    def _send_have(self, board):
+        self._have_sent.add(board.key)
+        have = board.have(leave_out=board.unsent)
+        data = coding.encode_have(have)
+        self.air.send(Job("session", data, board=board))
+
+    def _session(self, state, partner, params):
+        if state == "started":
+            for key in self.to_show.pop(partner, []):
+                board = self.boards.get(key)
+                if board is not None:
+                    self._share(board, partner)
+        elif state == "ended":
+            self.air.session_over()
+            joined, self.joined = self.joined, set()
+            self._have_sent = set()
+            for key in joined:
+                board = self.boards.get(key)
+                if board is not None:
+                    self.changed(board)
+
+    # --- Hearing ----------------------------------------------------------
+
+    def _heard(self, m):
+        rec = coding.decode_any(m.data)
+        if rec is None:
+            return
+        time = m.time if m.time is not None else self.clock()
+        home = "ragchew" if m.path == "session" else "net"
+        if isinstance(rec, coding.Batch):
+            board = self.board(rec.owner, rec.board, home)
+            if m.path == "session":
+                self.joined.add(board.key)
+            self._take(board, [(m.sender, time, rec, m.data)])
+        elif isinstance(rec, coding.Copies):
+            taken = {}
+            for author, t, data in rec.copies:
+                b = coding.decode(data)
+                if b is None:
+                    continue
+                board = self.board(b.owner, b.board, home)
+                if m.path == "session":
+                    self.joined.add(board.key)
+                taken.setdefault(board.key, []).append((author, t, b, data))
+            for key, items in taken.items():
+                self._take(self.boards[key], items)
+        elif isinstance(rec, coding.Invite):
+            board = self.board(rec.owner, rec.board, home)
+            if rec.title and not board.opened and board.hint != rec.title:
+                board.hint = rec.title
+                self.store.note(board, hint=rec.title)
+            if m.for_me:
+                tab = "session" if m.path == "session" else "broadcast"
+                self.plugin.note("%s shows you the board %s: it is on %s's menu, Telautograph > Boards from %s."
+                                 % (m.sender, board.title, rec.owner, rec.owner), tab=tab, call=m.sender)
+            self.changed(board)
+            self.update_menu()
+        elif isinstance(rec, coding.Have):
+            if m.path != "session" or m.sender != self.partner:
+                return
+            board = self.board(rec.owner, rec.board, "ragchew")
+            self.joined.add(board.key)
+            lacking = board.lacking(rec)
+            ours = [(a, n) for a, n, t, d in lacking if (a, n) in board.unsent]
+            copies = [c for c in lacking if (c[0], c[1]) not in board.unsent]
+            if copies:
+                self._send_copies(board, copies)
+            for _, n in ours:
+                if board.home != "net":
+                    self._put_on_air(board, n)
+            if board.key not in self._have_sent:
+                self._send_have(board)
+            self.changed(board)
+            self.update_menu()
+
+    def _take(self, board, items):
+        """Batches heard [(author, time, Batch, bytes)]: kept, and drawn out."""
+        new = []
+        for author, time, b, data in items:
+            data = data if data is not None else coding.encode_batch(b)
+            if board.add(author, time, b, data):
+                self.store.append(board, author, time, data)
+                new.extend(Ref(author, b.batch, i) for i in range(len(b.entries)))
+        if not new:
+            return
+        self._arrive(board, new)
+        self.changed(board)
+        self.update_menu()
+
+    # --- Drawing out what arrives ------------------------------------------
+
+    def _arrive(self, board, refs):
+        now = self.clock()
+        queue = [a for a in self.arrivals.get(board.key, []) if a.end > now]
+        start = max(now, queue[-1].end if queue else now)
+        for ref in refs:
+            d = board.find(ref)
+            if d is None:
+                continue
+            if start - now > DRAW_AHEAD_S:
+                break
+            length = _draw_time(d.points) if d.entry.kind == coding.STROKE else DRAW_MIN_S
+            queue.append(Arrival(ref, start, length))
+            start += length
+        self.arrivals[board.key] = queue
+
+    def drawing_out(self, board):
+        """{Ref: how much of it to draw, 0 to 1} for marks still arriving;
+        empty when none are."""
+        now = self.clock()
+        queue = [a for a in self.arrivals.get(board.key, []) if a.end > now]
+        if queue:
+            self.arrivals[board.key] = queue
+        else:
+            self.arrivals.pop(board.key, None)
+        return {a.ref: max(0.0, min(1.0, (now - a.start) / a.length)) for a in queue}
+
+    # --- What the window says -----------------------------------------------
+
+    def where(self, board):
+        """Where the board's marks go, in words."""
+        if board.key in self.joined and self.partner:
+            if board.home == "net":
+                return "on D2G, and in the ragchew with %s" % self.partner
+            return "in the ragchew with %s" % self.partner
+        if board.home == "net":
+            return "on D2G"
+        return "a ragchew board: it goes when you show it in a ragchew"
+
     def ref_of(self, board, entry):
         """The Ref of an entry of ours already sent, by identity."""
         for d in board.live():
@@ -248,8 +556,13 @@ class Telautograph:
         return None
 
 
+def _draw_time(points):
+    length = sum(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 for (x0, y0), (x1, y1) in zip(points, points[1:]))
+    return max(DRAW_MIN_S, min(DRAW_MAX_S, length * DRAW_S_PER_UNIT))
+
+
 def _label(title):
     return title if len(title) <= 48 else title[:47] + "…"
 
 
-__all__ = ["Telautograph", "QUIET_S", "Ref"]
+__all__ = ["Telautograph", "QUIET_S", "QUIET_SESSION_S", "Ref"]
