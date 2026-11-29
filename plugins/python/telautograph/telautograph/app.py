@@ -7,7 +7,10 @@ A board lives on D2G ("net": its batches are broadcast, and anyone who
 hears them may draw) or in ragchews ("ragchew": its batches go only to
 the partner of a ragchew it has been shown in). Showing a board in a
 ragchew swaps summaries of what each side holds, and each side then
-sends what the other lacks, so the two end with the same board.
+sends what the other lacks, so the two end with the same board. A
+station that tunes in late to a board on D2G asks its owner for it with
+the same kind of summary (a Request), and the owner, once its operator
+says so, sends what it lacks again as copies, sealed on a sealed board.
 """
 
 import time as _time
@@ -25,6 +28,7 @@ MAX_BATCH = 255             # a batch fits one D2G record, wherever it goes firs
 MENU_BOARDS = 12            # boards on each submenu
 MENU_STATIONS = 32          # stations with a Boards from submenu
 NOTICE_BYTES = 48
+REQUEST_GAP_S = 120.0       # a board is asked for at most once in this long
 
 # Far stations see each mark drawn out, one after another.
 DRAW_S_PER_UNIT = 0.0025    # a stroke takes this long per canvas unit of its length
@@ -75,6 +79,9 @@ class Telautograph:
         self._on_way = set()            # (board key, number): batches of ours handed to the air
         self.sealed_ours = {}           # board key -> {number}: batches of ours whose seal has gone
         self.awaiting_seal = {}         # board key -> {number}: sent sealed, the seal still to go
+        self.asked = {}                 # board key -> when we last asked its owner for it
+        self.requests = {}              # board key -> {call: Request}: asks for a board of ours, unanswered
+        self._resending = set()         # (board key, author, number): copies on their way for a request
         for board in store.load_all():
             self.boards[board.key] = board
 
@@ -99,6 +106,15 @@ class Telautograph:
 
     def room(self):
         return min(MAX_BATCH, self.plugin.max_data.get("broadcast") or DEFAULT_ROOM)
+
+    def batch_room(self, board):
+        """Bytes in one of our batches on this board. On D2G a batch leaves
+        room for a copy's few bytes around it, so the owner can send it
+        again to a station that asks for the board."""
+        room = self.room()
+        if board.home == "net" and self.me:
+            room -= coding.copy_bytes(self.me, b"") + 2
+        return room
 
     # --- The menu ---------------------------------------------------------
 
@@ -141,9 +157,14 @@ class Telautograph:
         owners = owners[:MENU_STATIONS]
         for owner in owners:
             theirs = [b for b in recent if b.owner == owner]
-            self.plugin.set_menu_for(owner, [{
+            items = [{
                 "id": "from", "label": _label("Boards from %s (%d)" % (owner, len(theirs))),
-                "items": [{"id": "open:%s:%d" % b.key, "label": _label(b.title)} for b in theirs[:MENU_BOARDS]]}])
+                "items": [{"id": "open:%s:%d" % b.key, "label": _label(b.title)} for b in theirs[:MENU_BOARDS]]}]
+            askable = [b for b in theirs if self.can_request(b)]
+            if askable:
+                items.append({"id": "ask", "label": _label("Request a board from %s" % owner), "items": [
+                    {"id": "ask:%s:%d" % b.key, "label": _label(b.title)} for b in askable[:MENU_BOARDS]]})
+            self.plugin.set_menu_for(owner, items)
         for gone in self._menu_for - set(owners):
             self.plugin.set_menu_for(gone, [])
         self._menu_for = set(owners)
@@ -159,6 +180,15 @@ class Telautograph:
                 self._show(self.boards.get((owner, int(number))))
             except ValueError:
                 pass
+        elif item.startswith("ask:"):
+            try:
+                _, owner, number = item.split(":")
+                board = self.boards.get((owner, int(number)))
+            except ValueError:
+                board = None
+            if board is not None:
+                self.request(board)
+                self._show(board)
         elif item.startswith("show:"):
             try:
                 board = self.boards.get((self.me, int(item.split(":")[1])))
@@ -314,7 +344,7 @@ class Telautograph:
         if not entries:
             return 0
         try:
-            batches = coding.pack(board.owner, board.number, 1, entries, self.room())
+            batches = coding.pack(board.owner, board.number, 1, entries, self.batch_room(board))
         except ValueError:
             return 0
         return sum(len(coding.encode_batch(b)) for b in batches)
@@ -329,7 +359,7 @@ class Telautograph:
         if not entries:
             return []
         now = self.clock()
-        batches = coding.pack(board.owner, board.number, board.next_batch(self.me), entries, self.room())
+        batches = coding.pack(board.owner, board.number, board.next_batch(self.me), entries, self.batch_room(board))
         for b in batches:
             data = coding.encode_batch(b)
             board.add(self.me, now, b, data)
@@ -455,6 +485,115 @@ class Telautograph:
                 if board is not None:
                     self.changed(board)
 
+    # --- Asking for a board, and answering --------------------------------
+
+    def can_request(self, board):
+        """A board of another station's we may ask it for: on D2G, or one
+        we could catch up on in a ragchew with its owner."""
+        if board.owner == self.me or not self.me:
+            return False
+        return board.home == "net" or self.partner == board.owner
+
+    def missing(self, board):
+        """Whether the board is known to lack something: its Open entry
+        unheard, or a gap in an author's batches. A batch after the last
+        one heard can't be known of."""
+        if not board.opened:
+            return True
+        for author in {a for a, _ in board.have().authors.items()}:
+            held, top = board.heard_of(author)
+            if held < top:
+                return True
+        return False
+
+    def request_wait_s(self, board):
+        """Seconds until the board may be asked for again; 0 now."""
+        last = self.asked.get(board.key)
+        if last is None:
+            return 0.0
+        return max(0.0, last + REQUEST_GAP_S - self.clock())
+
+    def request(self, board):
+        """Asks the owner for the board: in a ragchew with it, the
+        catch-up a shown board has; on D2G, a Request with a summary of
+        what we hold, which its owner answers with what we lack. Returns
+        where it went ("session", "broadcast"), or why not ("wait", "no")."""
+        if not self.can_request(board):
+            return "no"
+        if self.partner == board.owner:
+            self.joined.add(board.key)
+            self._send_have(board)
+            self.changed(board)
+            return "session"
+        if self.request_wait_s(board) > 0:
+            return "wait"
+        self.asked[board.key] = self.clock()
+        have = board.have(leave_out=board.unsent)
+        data = coding.encode_request(coding.Request(board.owner, board.number, have.authors), self.room())
+        notice = _notice("asks %s for the board" % board.owner, board.title)
+        self.air.send(Job("broadcast", data, board=board, to=board.owner, notice=notice))
+        self.changed(board)
+        return "broadcast"
+
+    def to_resend(self, board, request):
+        """[(author, number, time, bytes)] a Request lacks that we can send
+        again: not ours still unsent, not on their way already, and each
+        fitting one copy."""
+        room = self.room()
+        return [c for c in board.lacking(request)
+                if (c[0], c[1]) not in board.unsent
+                and (board.key, c[0], c[1]) not in self._resending
+                and coding.copy_bytes(c[0], c[3]) + 2 <= room]
+
+    def asks(self, board):
+        """[(call, batches, bytes)]: the unanswered asks for a board of ours."""
+        out = []
+        for call, request in self.requests.get(board.key, {}).items():
+            copies = self.to_resend(board, request)
+            out.append((call, len(copies), sum(coding.copy_bytes(a, d) for a, n, t, d in copies)))
+        return out
+
+    def answer_request(self, board, call, send=True):
+        """The operator's answer to `call` asking for a board of ours: what
+        it lacks goes again on D2G as copies (sealed on a sealed board),
+        or nothing. Returns how many batches go."""
+        asks = self.requests.get(board.key, {})
+        request = asks.pop(call, None)
+        if not asks:
+            self.requests.pop(board.key, None)
+        if not send or request is None:
+            self.changed(board)
+            return 0
+        copies = self.to_resend(board, request)
+        records = coding.pack_copies([(a, t, d) for a, n, t, d in copies], self.room())
+        sealed = self.seals(board)
+        notice = _notice("sends %s the board" % call, board.title)
+        for i, c in enumerate(records):
+            keys = set()
+            for author, _, data in c.copies:
+                b = coding.decode(data)
+                if b is not None:
+                    keys.add((board.key, author, b.batch))
+            self._resending |= keys
+            done = (lambda out, keys=keys: self._resending.difference_update(keys))
+            self.air.send(Job("broadcast", coding.encode_copies(c), board=board, to=call,
+                              notice=notice if i == 0 else None, sealed=sealed, on_gone=done, on_lost=done))
+        self.changed(board)
+        return len(copies)
+
+    def _asked(self, board, call, request):
+        """A station asks for a board of ours: kept for the operator to
+        answer, unless there is nothing to send."""
+        self.requests.setdefault(board.key, {})[call] = request
+        if not self.to_resend(board, request):
+            self.answer_request(board, call, send=False)
+            return
+        for v in self.views:
+            ask = getattr(v, "request_heard", None)
+            if ask is not None:
+                ask(board, call)
+        self.changed(board)
+
     # --- Hearing ----------------------------------------------------------
 
     def _heard(self, m):
@@ -473,6 +612,12 @@ class Telautograph:
                 board.sealed_heard = True
                 self.store.note(board, sealed=True)
             self._take(board, [(m.sender, time, rec, m.data)])
+        elif isinstance(rec, coding.Request):
+            if m.path != "broadcast" or rec.owner != self.me or not m.for_me:
+                return
+            board = self.boards.get((rec.owner, rec.board))
+            if board is not None and board.home == "net":
+                self._asked(board, m.sender, rec)
         elif isinstance(rec, coding.Copies):
             taken = {}
             for author, t, data in rec.copies:
@@ -482,6 +627,9 @@ class Telautograph:
                 board = self.board(b.owner, b.board, home)
                 if m.path == "session":
                     self.joined.add(board.key)
+                if m.sealed and not board.sealed_heard:
+                    board.sealed_heard = True
+                    self.store.note(board, sealed=True)
                 taken.setdefault(board.key, []).append((author, t, b, data))
             for key, items in taken.items():
                 self._take(self.boards[key], items)
@@ -578,6 +726,19 @@ class Telautograph:
             return "%d of yours waiting for their seal" % n
         return "yours sealed" if self.sealed_ours.get(board.key) else ""
 
+    def request_words(self, board):
+        """Asks for the board, ours or theirs, in words: "" for none."""
+        if board.owner == self.me:
+            asks = sorted(self.requests.get(board.key, {}))
+            return "%s asks for it (Board > Answer)" % ", ".join(asks) if asks else ""
+        if not self.can_request(board):
+            return ""
+        if self.request_wait_s(board) > 0:
+            return "asked %s for it" % board.owner
+        if self.missing(board):
+            return "some of it missing: Board > Request this board"
+        return ""
+
     def ref_of(self, board, entry):
         """The Ref of an entry of ours already sent, by identity."""
         for d in board.live():
@@ -595,4 +756,4 @@ def _label(title):
     return title if len(title) <= 48 else title[:47] + "…"
 
 
-__all__ = ["Telautograph", "QUIET_S", "QUIET_SESSION_S", "Ref"]
+__all__ = ["Telautograph", "QUIET_S", "QUIET_SESSION_S", "REQUEST_GAP_S", "Ref"]

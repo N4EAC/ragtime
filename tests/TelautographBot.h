@@ -31,6 +31,7 @@ enum Type : uint8_t
     INVITE = 2,
     HAVE = 3,
     COPIES = 4,
+    REQUEST = 5,
 };
 
 enum Kind : uint8_t
@@ -205,7 +206,7 @@ inline bool readHead(const std::vector<uint8_t>& d, Head& h, size_t& at)
     if (d.empty()) return false;
     h.type = d[at++];
     if (h.type == COPIES) return true;
-    if (h.type != BATCH && h.type != INVITE && h.type != HAVE) return false;
+    if (h.type != BATCH && h.type != INVITE && h.type != HAVE && h.type != REQUEST) return false;
     if (!readCall(d, at, h.owner) || at + 2 > d.size()) return false;
     h.board = (uint16_t)((d[at] << 8) | d[at + 1]);
     at += 2;
@@ -304,7 +305,7 @@ struct Held
         return out;
     }
 
-    // A far end's summary (after its head): what it holds.
+    // A far end's summary or request (after its head): what it holds.
     static bool readHave(const std::vector<uint8_t>& d, size_t at, std::set<std::pair<std::string, uint16_t>>& held)
     {
         if (at >= d.size()) return false;

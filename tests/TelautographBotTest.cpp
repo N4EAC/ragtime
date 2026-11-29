@@ -63,6 +63,13 @@ int main()
     CHECK(Held::readHave(have, at, theirs));
     CHECK(theirs == (std::set<std::pair<std::string, uint16_t>>{{"AG7EW", 2}, {"W1AW", 3}}));
 
+    // A request is a summary with type 5, read the same way.
+    std::vector<uint8_t> request = have;
+    request[0] = REQUEST;
+    CHECK(readHead(request, h, at) && h.type == REQUEST && h.owner == "W1AW" && h.board == 2);
+    std::set<std::pair<std::string, uint16_t>> asked;
+    CHECK(Held::readHave(request, at, asked) && asked == theirs);
+
     // What a far end holding only AG7EW's lacks: W1AW's batch, as a copy.
     std::vector<std::vector<uint8_t>> copies = held.copiesFor({{"AG7EW", 2}}, 2000);
     CHECK_EQ(copies.size(), (size_t)1);

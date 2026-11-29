@@ -21,6 +21,7 @@ BATCH = 1           # the record types
 INVITE = 2
 HAVE = 3
 COPIES = 4
+REQUEST = 5
 
 # Entry kinds.
 END = 0
@@ -405,6 +406,17 @@ class Have:
         return "Have(%s/%d, %s)" % (self.owner, self.board, {a: t for a, (t, _) in self.authors.items()})
 
 
+class Request(Have):
+    """A late joiner asking the owner for a board on D2G: what it holds,
+    as a summary does, so the owner sends only what it lacks."""
+
+    def __eq__(self, other):
+        return isinstance(other, Request) and vars(self) == vars(other)
+
+    def __repr__(self):
+        return "Request(%s/%d, %s)" % (self.owner, self.board, {a: t for a, (t, _) in self.authors.items()})
+
+
 class Copies:
     """Batches passed on: [(author, time, batch bytes)]."""
 
@@ -444,7 +456,8 @@ def encode_invite(i):
 def encode_have(h):
     if len(h.authors) > MAX_HAVE_AUTHORS:
         raise ValueError("at most %d authors in a summary" % MAX_HAVE_AUTHORS)
-    out = bytearray([HAVE]) + pack_call(h.owner) + _u16(h.board) + bytes([len(h.authors)])
+    kind = REQUEST if isinstance(h, Request) else HAVE
+    out = bytearray([kind]) + pack_call(h.owner) + _u16(h.board) + bytes([len(h.authors)])
     for author in sorted(h.authors):
         top, held = h.authors[author]
         out += pack_call(author) + _u16(top)
@@ -454,6 +467,19 @@ def encode_have(h):
                 bits[(n - 1) // 8] |= 0x80 >> ((n - 1) % 8)
         out += bits
     return bytes(out)
+
+
+def encode_request(r, room):
+    """A Request in at most `room` bytes: when what it holds won't fit,
+    the authors it holds least of are left out, and the owner sends all
+    of theirs."""
+    authors = dict(r.authors)
+    while True:
+        data = encode_have(Request(r.owner, r.board, authors))
+        if len(data) <= room or not authors:
+            return data
+        least = min(authors, key=lambda a: (len(authors[a][1]), a))
+        del authors[least]
 
 
 def have_bytes(authors):
@@ -500,8 +526,8 @@ def _reader(data):
 
 
 def decode_any(data):
-    """Any record this version reads: a Batch, Invite, Have or Copies, or
-    None."""
+    """Any record this version reads: a Batch, Invite, Have, Copies or
+    Request, or None."""
     if not data:
         return None
     kind = data[0]
@@ -513,10 +539,10 @@ def decode_any(data):
             owner = read_call(r)
             board = r.get(16)
             return Invite(owner, board, hamtext.decode(r.get_bytes(r.get(8))))
-        if kind == HAVE:
+        if kind in (HAVE, REQUEST):
             owner = read_call(r)
             board = r.get(16)
-            h = Have(owner, board)
+            h = (Request if kind == REQUEST else Have)(owner, board)
             for _ in range(r.get(8)):
                 author = read_call(r)
                 top = r.get(16)

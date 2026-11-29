@@ -17,9 +17,9 @@ sys.path.insert(0, os.path.dirname(PLUGIN))     # plugins/python: ragtime_plugin
 
 from ragtime_plugin import FakeRagtime, Plugin, advance, pair, pump, start_session  # noqa: E402
 from telautograph import coding, hamtext, hamtext_table  # noqa: E402
-from telautograph.app import QUIET_S, QUIET_SESSION_S, Telautograph  # noqa: E402
+from telautograph.app import QUIET_S, QUIET_SESSION_S, REQUEST_GAP_S, Telautograph  # noqa: E402
 from telautograph.bits import pack_call, pack_locator, unpack_locator  # noqa: E402
-from telautograph.coding import Batch, Copies, Entry, Have, Invite, Ref  # noqa: E402
+from telautograph.coding import Batch, Copies, Entry, Have, Invite, Ref, Request  # noqa: E402
 from telautograph.model import Board  # noqa: E402
 from telautograph.simplify import simplify, split  # noqa: E402
 from telautograph.store import Store  # noqa: E402
@@ -254,6 +254,7 @@ class View:
         self.shown = []
         self.asked = []
         self.changes = 0
+        self.requests = []
 
     def show(self, board):
         self.shown.append(board)
@@ -263,6 +264,9 @@ class View:
 
     def board_changed(self, board):
         self.changes += 1
+
+    def request_heard(self, board, call):
+        self.requests.append((board.key, call))
 
 
 class Plugged(unittest.TestCase):
@@ -383,6 +387,21 @@ class OtherRecords(unittest.TestCase):
                          "03077a22d8000301" + "077a22d8000a" + "e080")
         self.assertEqual(coding.encode_copies(Copies([("W1AW", 0x6b0c7a28, b"\x01\x02")])).hex(),
                          "0401" + pack_call("W1AW").hex() + "6b0c7a28" + "02" + "0102")
+        # A request is a summary with type 5.
+        r = Request("AG7EW", 3, {"AG7EW": (10, {1, 2, 3, 9, 10})})
+        self.assertEqual(coding.encode_have(r).hex(), "05077a22d8000301" + "077a22d8000a" + "e080")
+        self.assertEqual(coding.decode_any(coding.encode_have(r)), r)
+        self.assertNotEqual(coding.decode_any(coding.encode_have(r)), Have("AG7EW", 3, r.authors))
+
+    def test_a_request_too_big_leaves_out_the_least_held(self):
+        authors = {"K%dABC" % i: (600, set(range(1, 601))) for i in range(3)}
+        authors["W1AW"] = (2, {2})
+        data = coding.encode_request(Request("AG7EW", 1, authors), 225)
+        self.assertLessEqual(len(data), 225)
+        back = coding.decode_any(data)
+        self.assertIsInstance(back, Request)
+        self.assertNotIn("W1AW", back.authors)      # the fewest held went first
+        self.assertEqual(len(back.authors), 2)
 
     def test_the_bench_bots_bytes(self):
         # Made by the bench's bot (tests/TelautographBot.h), checked there
@@ -658,6 +677,122 @@ class OnTheAir(unittest.TestCase):
         pump(a.fake)
         self.assertEqual(board.unsent, set())
         self.assertFalse(a.fake.sent[-1].sealed)
+
+
+    def test_a_late_joiner_asks_for_the_board(self):
+        a, b = self.a, self.b
+        # K7ABC misses the Open and the first stroke.
+        a.fake.lose_next(2)
+        board = a.app.new_board("Late net")
+        pump(a.fake)
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        a.app.stroke(board, [(300, 300), (310, 330)], 1, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        theirs = b.board(board.key)
+        self.assertFalse(theirs.opened)
+        self.assertTrue(b.app.missing(theirs))
+        self.assertIn("Request this board", b.app.request_words(theirs))
+        ask = b.fake.menu_for["AG7EW"][1]
+        self.assertEqual(ask["items"], [{"id": "ask:AG7EW:1", "label": theirs.title}])
+
+        # Asked from AG7EW's menu: a Request to AG7EW, with a notice.
+        b.fake.invoke_menu("ask:AG7EW:1", "AG7EW")
+        pump(b.fake)
+        sent = b.fake.sent[-1]
+        self.assertEqual((sent.path, sent.to, sent.notice), ("broadcast", "AG7EW", "asks AG7EW for the board Board AG7EW/1"))
+        self.assertIsInstance(coding.decode_any(sent.data), Request)
+        self.assertEqual(b.app.request(theirs), "wait")
+        self.assertEqual(b.app.request_words(theirs), "asked AG7EW for it")
+
+        # AG7EW's operator is asked, and says yes: what K7ABC lacks goes
+        # again as copies, and both show the same board.
+        self.assertEqual(a.view.requests, [(board.key, "K7ABC")])
+        self.assertEqual([(c, n) for c, n, _ in a.app.asks(board)], [("K7ABC", 2)])
+        self.assertIn("K7ABC asks for it", a.app.request_words(board))
+        self.assertEqual(a.app.answer_request(board, "K7ABC"), 2)
+        pump(a.fake)
+        copies = a.fake.sent[-1]
+        self.assertEqual((copies.path, copies.to, copies.notice, copies.sealed),
+                         ("broadcast", "K7ABC", "sends K7ABC the board Late net", False))
+        self.assertIsInstance(coding.decode_any(copies.data), Copies)
+        self.assertTrue(theirs.opened)
+        self.assertEqual(order(theirs), order(board))
+        self.assertFalse(b.app.missing(theirs))
+        self.assertEqual(a.app.asks(board), [])
+        self.assertEqual(a.app.request_words(board), "")
+
+        # Asked again after the wait, holding it all: nothing to answer.
+        advance(REQUEST_GAP_S + 1, b.fake)
+        self.assertEqual(b.app.request(theirs), "broadcast")
+        pump(b.fake)
+        self.assertEqual(a.view.requests, [(board.key, "K7ABC")])
+        self.assertEqual(a.app.asks(board), [])
+
+    def test_a_request_for_a_sealed_board(self):
+        a, b = self.a, self.b
+        a.fake.lose_next()
+        board = a.app.new_board("Sealed net", sealed=True)
+        pump(a.fake)
+        a.app.stroke(board, [(10, 10), (20, 20)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        theirs = b.board(board.key)
+        b.app.request(theirs)
+        pump(b.fake)
+        # Sent before the seal mends it: sealed copies, as the board's
+        # batches go.
+        self.assertEqual(a.app.answer_request(board, "K7ABC"), 1)
+        pump(a.fake)
+        self.assertTrue(a.fake.sent[-1].sealed)
+        self.assertTrue(theirs.opened)
+
+    def test_not_now(self):
+        a, b = self.a, self.b
+        a.fake.lose_next()
+        board = a.app.new_board("Busy net")
+        pump(a.fake)
+        theirs = b.board(board.key) or b.app.board("AG7EW", board.number)
+        b.app.request(theirs)
+        pump(b.fake)
+        n = len(a.fake.sent)
+        self.assertEqual(a.app.answer_request(board, "K7ABC", send=False), 0)
+        self.assertEqual(len(a.fake.sent), n)
+        self.assertEqual(a.app.asks(board), [])
+        self.assertFalse(theirs.opened)
+
+    def test_a_ragchew_request_is_the_catch_up(self):
+        a, b = self.a, self.b
+        a.fake.lose_next()
+        board = a.app.new_board("Chew")
+        pump(a.fake)
+        a.app.stroke(board, [(10, 10), (20, 20)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        theirs = b.board(board.key)
+        start_session(b.fake, a.fake)
+        pump(b.fake)
+        self.assertEqual(b.app.request(theirs), "session")
+        advance(1, b.fake)
+        # No prompt: the summary in the ragchew brings what K7ABC lacks.
+        self.assertEqual(a.view.requests, [])
+        self.assertTrue(theirs.opened)
+        self.assertEqual(order(theirs), order(board))
+
+    def test_batches_on_d2g_fit_a_copy(self):
+        a = self.a
+        board = a.app.new_board("Full")
+        pump(a.fake)
+        for i in range(40):
+            a.app.stroke(board, [(10 + i * 20, 10 + (j * 37) % 700) for j in range(30)], i % 8, 1)
+        batches = a.app.send_now(board)
+        room = a.app.room()
+        for b in batches:
+            data = coding.encode_batch(b)
+            self.assertLessEqual(coding.copy_bytes("AG7EW", data) + 2, room)
+        self.assertTrue(any(coding.copy_bytes("AG7EW", coding.encode_batch(b)) + 2 > room - 12 for b in batches))
 
 
 if __name__ == "__main__":
