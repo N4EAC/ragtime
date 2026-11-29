@@ -73,6 +73,8 @@ class Telautograph:
         self.arrivals = {}              # board key -> [Arrival]
         self._menu_for = set()
         self._on_way = set()            # (board key, number): batches of ours handed to the air
+        self.sealed_ours = {}           # board key -> {number}: batches of ours whose seal has gone
+        self.awaiting_seal = {}         # board key -> {number}: sent sealed, the seal still to go
         for board in store.load_all():
             self.boards[board.key] = board
 
@@ -361,14 +363,27 @@ class Telautograph:
         if (board.key, number) in self._on_way:
             return
         self._on_way.add((board.key, number))
-        self.air.send(Job(path, got[1], board=board,
-                          on_gone=lambda out: self._went(board, number, out),
-                          on_lost=lambda out: self._on_way.discard((board.key, number))))
+        sealed = path == "broadcast" and self.seals(board)
+        self.air.send(Job(path, got[1], board=board, sealed=sealed,
+                          on_gone=lambda out: self._went(board, number, out, sealed),
+                          on_lost=lambda out: self._on_way.discard((board.key, number)),
+                          on_sealed=lambda out: self._sealed(board, number)))
 
-    def _went(self, board, number, out):
+    def seals(self, board):
+        """Its batches go sealed: a sealed board, and Ragtime lets us seal."""
+        return board.sealed and bool(self.plugin.seals)
+
+    def _sealed(self, board, number):
+        self.awaiting_seal.get(board.key, set()).discard(number)
+        self.sealed_ours.setdefault(board.key, set()).add(number)
+        self.changed(board)
+
+    def _went(self, board, number, out, sealed=False):
         """A batch of ours is on the air: the time its record carried
         orders it, here as everywhere."""
         self._on_way.discard((board.key, number))
+        if sealed and out.sealed:
+            self.awaiting_seal.setdefault(board.key, set()).add(number)
         made = out.made if out.made is not None else out.time
         if made is not None:
             board.retime(self.me, number, made)
@@ -452,6 +467,11 @@ class Telautograph:
             board = self.board(rec.owner, rec.board, home)
             if m.path == "session":
                 self.joined.add(board.key)
+            if m.sealed and not board.sealed_heard:
+                # A sealed board, though its Open entry may be lost: what
+                # we draw on it goes sealed too.
+                board.sealed_heard = True
+                self.store.note(board, sealed=True)
             self._take(board, [(m.sender, time, rec, m.data)])
         elif isinstance(rec, coding.Copies):
             taken = {}
@@ -545,8 +565,18 @@ class Telautograph:
                 return "on D2G, and in the ragchew with %s" % self.partner
             return "in the ragchew with %s" % self.partner
         if board.home == "net":
-            return "on D2G"
+            if board.sealed and not self.plugin.seals:
+                return "on D2G, unsealed (May seal is off in Ragtime's Settings > Plugins)"
+            return "on D2G, sealed" if board.sealed else "on D2G"
         return "a ragchew board: it goes when you show it in a ragchew"
+
+    def seal_words(self, board):
+        """How the seals over our batches stand: "" when there is nothing
+        to say."""
+        n = len(self.awaiting_seal.get(board.key, ()))
+        if n:
+            return "%d of yours waiting for their seal" % n
+        return "yours sealed" if self.sealed_ours.get(board.key) else ""
 
     def ref_of(self, board, entry):
         """The Ref of an entry of ours already sent, by identity."""

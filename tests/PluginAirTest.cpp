@@ -12,6 +12,7 @@
 
 #include "Check.h"
 #include "ragtime/broadcast/BroadcastChat.h"
+#include "ragtime/broadcast/Seals.h"
 #include "ragtime/json/Json.h"
 #include "ragtime/link/Data2GLink.h"
 #include "ragtime/link/HostLink.h"
@@ -95,6 +96,7 @@ Conditions up(bool session = false)
 }
 
 // The plugin says hello and the operator uses it, so it may send.
+// (Its answer to hello is the first line it got.)
 void start(Link& link, uint16_t app, uint64_t nowMs, bool session = false)
 {
     link.setStation({"AG7EW", "CN85pm"});
@@ -156,9 +158,10 @@ void testAppsOnTheGroup()
     std::vector<Notice> notices;
     std::vector<std::string> labels;
     Switchboard::Air air;
-    air.broadcast = [&](const std::vector<protocol::App>& apps, const std::string& label, uint64_t nowMs) {
+    air.broadcast = [&](const std::vector<protocol::App>& apps, const std::string& label, uint64_t nowMs,
+                        std::vector<uint32_t>& seqs) {
         labels.push_back(label);
-        return chat.sendApps(apps, "", nowMs, label);
+        return chat.sendApps(apps, "", nowMs, label, &seqs);
     };
     air.notice = [&](Path path, const std::string& from, const std::string& to, const std::string& text,
                      const std::string& name, bool ours) { notices.push_back({path, from, to, text, name, ours}); };
@@ -483,6 +486,172 @@ void testNotesOnTheGroup()
     CHECK_EQ(chat.sendApps({}, "", T0, ""), (uint64_t)0);
 }
 
+
+
+// Sealed sends (docs/PLUGINS.md, "Sealed sends"): a plugin whose manifest
+// asks for seals sends one sealed; it goes as an item, its seal lists it
+// (zeros in the list, its digest on the end), and the plugin hears
+// `sealed` once that seal has gone. Without the manifest's word or the
+// operator's, a sealed send is refused.
+void testSealedSends()
+{
+    uint64_t now = T0;
+    HostLink host({"AG7EW", true, false});
+    host.commandUp(now);
+    std::string open = "OK\rOK\rWRONG\rOK\rOK\rBCAST PORT 2\rOK\r";
+    host.commandBytes(open.data(), open.size(), now);
+    host.takeKissOutput();
+    broadcast::BroadcastChat chat(host);
+    broadcast::BroadcastChat::Settings s;
+    s.callsign = "AG7EW";
+    s.apps = {3};
+    chat.setSettings(s, 0);
+    broadcast::Seals seals(host, chat);
+    seals.setChain("AG7EW", broadcast::Seals::Chain());
+    chat.onItems([&](const std::vector<protocol::Record>& items, uint64_t burst, const std::string& mode,
+                     uint64_t at) { seals.going(items, burst, mode, at); });
+
+    Switchboard::Air air;
+    air.broadcast = [&](const std::vector<protocol::App>& apps, const std::string& label, uint64_t nowMs,
+                        std::vector<uint32_t>& seqs) { return chat.sendApps(apps, "", nowMs, label, &seqs); };
+    air.sealed = [&](uint32_t seq) {
+        broadcast::Seals::Mark m = seals.ourMark(seq).mark;
+        return m == broadcast::Seals::Mark::Sealed || m == broadcast::Seals::Mark::Held
+               || m == broadcast::Seals::Mark::Repairing;
+    };
+    Switchboard board(air);
+    board.setCallsign("AG7EW");
+    auto settle = [&](uint64_t at) {
+        for (const HostLink::Event& e : host.takeEvents())
+        {
+            chat.onEvent(e, at);
+            seals.onEvent(e, at);
+            if (e.type == HostLink::Event::Type::Burst
+                && (e.burstState == HostLink::BurstState::Sent || e.burstState == HostLink::BurstState::NotSent))
+                board.burstSettled(e.id, e.burstState == HostLink::BurstState::Sent, (uint32_t)(at / 1000), at);
+        }
+    };
+    auto ackAll = [&](const Kiss& k, uint64_t at) {
+        for (uint16_t tag : k.tags)
+        {
+            std::vector<uint8_t> ack = link::kissEncodeAckMode(2, tag, {});
+            host.kissBytes(ack.data(), ack.size(), at);
+        }
+        settle(at);
+    };
+
+    Manifest m = manifest(3, "Telautograph");
+    m.seals = true;
+    Plugin p;
+    Link link(m, p.callbacks());
+    link.setSeals(true);
+    board.add(&link);
+    start(link, 3, now);
+    link.outbox().setAirtime([](size_t) { return 2.0; });
+    CHECK(!p.got.empty() && p.got[0].objectAt("result") && *p.got[0].objectAt("result")->boolAt("seals"));
+
+    link.onLine(R"({"jsonrpc":"2.0","id":2,"method":"send","params":{"path":"broadcast","data":"AQID","sealed":true}})",
+                now);
+    board.pump(now);
+    Kiss k = kissOut(host);
+    protocol::Record sent;
+    bool found = false;
+    for (const auto& f : k.frames)
+    {
+        for (const protocol::Record& r : f)
+        {
+            const protocol::App* a = r.as<protocol::App>();
+            if (a == nullptr) continue;
+            CHECK(a->sealed);
+            sent = r;
+            found = true;
+        }
+    }
+    CHECK(found);
+    // An item: the first number, where an App record unsealed takes the
+    // newest item's (0 here).
+    CHECK_EQ(sent.header.seq, (uint32_t)1);
+    CHECK(protocol::isItem(sent));
+    ackAll(k, now + 2000);
+    std::vector<std::string> states = p.states(1);
+    CHECK(!states.empty() && states.back() == "transmitted");
+
+    // A minute's quiet: the seal goes, listing it.
+    for (uint64_t t = now + 3000; t < now + 3000 + broadcast::Seals::QUIET_MS + 5000; t += 1000)
+    {
+        host.tick(t);
+        seals.tick(t);
+        settle(t);
+    }
+    uint64_t later = now + 3000 + broadcast::Seals::QUIET_MS + 5000;
+    k = kissOut(host);
+    const protocol::Seal* seal = nullptr;
+    protocol::Record sealRecord;
+    for (const auto& f : k.frames)
+    {
+        for (const protocol::Record& r : f)
+        {
+            if (r.as<protocol::Seal>() != nullptr) sealRecord = r;
+        }
+    }
+    seal = sealRecord.as<protocol::Seal>();
+    CHECK(seal != nullptr);
+    if (seal != nullptr)
+    {
+        CHECK_EQ(seal->firstItem, (uint32_t)1);
+        CHECK(seal->items.size() == 1 && seal->items[0] == protocol::Digest{});
+        CHECK(seal->apps.size() == 1 && seal->apps[0].index == 0 && seal->apps[0].app == 3
+              && seal->apps[0].digest == protocol::recordDigest(sent));
+        CHECK(protocol::listedDigest(*seal, 0) == protocol::recordDigest(sent));
+    }
+    board.pump(later);
+    states = p.states(1);
+    CHECK(!states.empty() && states.back() == "transmitted");      // the seal not yet gone
+    ackAll(k, later + 2000);
+    board.pump(later + 2000);
+    states = p.states(1);
+    CHECK(!states.empty() && states.back() == "sealed");
+
+    // The operator says no: limits says so, and a sealed send is refused.
+    link.setSeals(false);
+    const json::Value* limits = p.all("limits").empty() ? nullptr : p.all("limits").back();
+    CHECK(limits != nullptr && limits->boolAt("seals") && !*limits->boolAt("seals"));
+    link.onLine(R"({"jsonrpc":"2.0","id":3,"method":"send","params":{"path":"broadcast","data":"AQID","sealed":true}})",
+                later + 3000);
+    const json::Value* answer = nullptr;
+    for (const json::Value& v : p.got)
+    {
+        if (v.numberAt("id") && *v.numberAt("id") == 3) answer = v.objectAt("result");
+    }
+    CHECK(answer != nullptr && *answer->stringAt("state") == "rejected" && *answer->stringAt("reason") == "no_seals"
+          && *answer->stringAt("retry") == "no");
+
+    // A manifest that doesn't ask for seals never gets them.
+    Plugin q;
+    Link plain(manifest(4, "Tic-tac-toe"), q.callbacks());
+    plain.setSeals(true);
+    CHECK(!plain.seals());
+    start(plain, 4, now);
+    CHECK(!q.got.empty() && q.got[0].objectAt("result") && !*q.got[0].objectAt("result")->boolAt("seals"));
+
+    // Heard sealed, and mended: the message says both.
+    protocol::Numbering theirs("K7ABC");
+    protocol::App app;
+    app.app = 3;
+    app.sealed = true;
+    app.data = {7};
+    protocol::Record r = theirs.record(app, (uint32_t)(now / 1000));
+    CHECK_EQ(r.header.seq, (uint32_t)1);
+    board.heard(Path::Broadcast, r, (uint32_t)(now / 1000), std::nullopt, "", now, true);
+    std::vector<const json::Value*> heard = p.all("message");
+    CHECK_EQ(heard.size(), (size_t)1);
+    if (heard.size() == 1)
+    {
+        CHECK(heard[0]->boolAt("sealed") && *heard[0]->boolAt("sealed"));
+        CHECK(heard[0]->boolAt("repaired") && *heard[0]->boolAt("repaired"));
+    }
+}
+
 } // namespace
 
 int main()
@@ -491,5 +660,6 @@ int main()
     testHearingApps();
     testAppsInARagchew();
     testNotesOnTheGroup();
+    testSealedSends();
     return ragtime_test::finish();
 }

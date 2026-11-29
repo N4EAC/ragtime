@@ -1047,18 +1047,28 @@ bool BroadcastChat::resend(uint64_t id, const std::string& mode, uint64_t nowMs)
 }
 
 uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
-                                 const std::string& label)
+                                 const std::string& label, std::vector<uint32_t>* seqs)
 {
+    if (seqs != nullptr) seqs->assign(apps.size(), 0);
     if (settings_.callsign.empty() || apps.empty()) return 0;
     uint32_t time = seconds(nowMs);
     std::vector<protocol::Record> records;
     bool hello = helloDue(nowMs);
     if (hello) records.push_back(helloRecord(time));
+    std::vector<protocol::Record> items;
     size_t coded = 0;
-    for (const protocol::App& app : apps)
+    for (size_t i = 0; i < apps.size(); i++)
     {
-        protocol::Record r = numbering_.record(app, time);
+        // Only one that will code takes a number: a sealed one takes an
+        // item's, and a seal would list a number that never went.
+        protocol::Record r;
+        r.body = apps[i];
+        r.header.callsign = settings_.callsign;
+        r.header.time = time;
         if (protocol::encodeRecord(r).empty()) continue;
+        r = numbering_.record(apps[i], time);
+        if (seqs != nullptr) (*seqs)[i] = r.header.seq;
+        if (protocol::isItem(r)) items.push_back(r);
         records.push_back(std::move(r));
         coded++;
     }
@@ -1072,6 +1082,7 @@ uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const s
         helloMs_ = nowMs;
         helloBurst_ = burst;
     }
+    if (onItems_ && burst != 0 && !items.empty()) onItems_(items, burst, mode, nowMs);
     return burst;
 }
 

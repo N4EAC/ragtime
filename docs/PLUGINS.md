@@ -78,6 +78,7 @@ Result:
 | `call` | string | This station's callsign; empty when the operator hasn't set one (nothing can be sent then) |
 | `locator` | string | This station's Maidenhead locator, 4 or 6 characters, or empty |
 | `max_data` | object | `broadcast` and `session`: the most bytes of `data` one `send` may carry on each path (below) |
+| `seals` | boolean | Whether it may send sealed (Sealed sends, below): its manifest asks for seals and the operator lets it |
 
 An `api` Ragtime doesn't speak gets error `-32003`, and Ragtime says so
 in Settings > Plugins. An `app` other than the manifest's gets `-32004`.
@@ -111,6 +112,7 @@ Params:
 | `data` | string | The plugin's bytes, base64. May be empty when there is a notice |
 | `notice` | string, optional | Words Ragtime shows people in the Broadcast or Session tab, on every Ragtime that hears it, whether it has the plugin or not: "invites K7ABC to tic-tac-toe". At most 48 bytes of UTF-8 |
 | `start` | boolean, optional | Ask a Ragtime that has this plugin, but not running, to start it for this message (it holds the message for up to 2 minutes while it starts). Default false |
+| `sealed` | boolean, optional | On D2G, seal it: stations that miss it ask for it again, as for a sealed chat line (Sealed sends, below). Ignored in a ragchew, whose stream is reliable. Default false |
 
 The result says Ragtime took it, or why not:
 
@@ -133,6 +135,7 @@ forward through these and never back:
 | `accepted` | Ragtime took it: it fits, its path and `to` make sense, and the plugin may send. Only in `send`'s result |
 | `queued` | It waits its turn. `why` says for what: `channel` (the next burst, or the host is busy with another station), `budget` (the plugin's airtime budget, below; `after_s` says when there is room), `session` (the ragchew's stream is busy with a file; the message goes in ahead of more file bytes) or `held` (sending is held: `held` says why). It may come again with another `why` |
 | `transmitted` | It went on the air. On D2G: data2g-host has sent the burst carrying it (the burst's ACKMODE answer, PROTOCOL.md "Broadcast"). In a ragchew: the host has read it from the stream, so it will go in the next burst. `time` says when, and `made` is the time in the record's header, which the far end's `message` gives as `time`: a plugin that orders things by when they were sent uses it, so every station agrees |
+| `sealed` | Sent sealed, on D2G only: the seal listing it has gone, so a station that missed it can ask for it. It comes after `transmitted`, a minute or so later, and not at all if the seal never goes |
 | `delivered` | In a ragchew only: the far end's host has acknowledged it (data2g-host's `BUFFER` count, PROTOCOL.md "Sessions"). Nothing on D2G is ever delivered: nobody acknowledges a broadcast |
 | `rejected` | It will never go. `reason` says why, `retry` what to do |
 
@@ -145,7 +148,7 @@ lost with the ragchew; the `session` event that ends it says so.
 
 | `retry` | Meaning |
 | --- | --- |
-| `"no"` | Not as it is: the message itself is wrong (`too_big`, `bad_to`, `bad_notice`, `bad_app`) |
+| `"no"` | Not as it is: the message itself is wrong (`too_big`, `bad_to`, `bad_notice`, `bad_app`, `no_seals`) |
 | `"after"` | Wait `after_s` seconds, then try (`budget`, `queue_full`) |
 | `"when_ready"` | Wait for a `transport` notification that says the path is ready, then try (`host_down`, `no_session`, `session_ended`, `held`, `not_sent`) |
 
@@ -165,6 +168,7 @@ lost with the ragchew; the `session` event that ends it says so.
 | `held` | Sending is held; `held` (below) says why |
 | `not_sent` | data2g-host didn't send it: it dropped the frame, or the burst waited 2 minutes |
 | `stopped` | The plugin is being turned off |
+| `no_seals` | Sent sealed, and this plugin may not seal: its manifest doesn't ask for seals, or the operator unticked May seal. Send it unsealed, or not at all |
 
 ### Why sending is held
 
@@ -211,6 +215,35 @@ them) should pace them by `send.state`: send the next try only after
 the last is `transmitted` or `rejected`, and treat `queued` as "still
 trying", never as lost.
 
+## Sealed sends
+
+A message sent on D2G with `sealed: true` is sealed and repaired as a
+sealed chat line is (PROTOCOL.md, "Seals and repair"): Ragtime numbers it
+as an item, lists it in its next seal, and a station running the same
+plugin that missed it asks for it, and gets it again or rebuilt from
+parity. The plugin hears `send.state` `sealed` once that seal has gone,
+and the far end hears the mended message as a `message` with
+`repaired: true`. A station without the plugin never asks for it, and a
+Ragtime from before sealed App records never asks either.
+
+Seals cost airtime, and never little: a seal is a burst of its own
+(about 12 bytes for each item it lists, more for a sealed message: 27),
+and each repair round is more. So:
+
+- Only a plugin whose manifest says `"seals": true` may seal, and the
+  operator can untick May seal for it in Settings > Plugins. `hello`'s
+  result and `limits` say whether it may; a sealed send that may not is
+  rejected (`no_seals`).
+- A seal goes a minute after this station's last item (chat, files or
+  sealed messages), so a plugin that seals should batch: one message
+  holding many changes is one item in the seal, not many.
+- Repairs come out of the operator's repair settings (floor, gear, the
+  per-round cap), not out of the plugin's budget; the message's own
+  airtime counts against the budget as any message's does.
+- Sealing is for state that must be whole (a board's marks, a game's
+  moves, a poll's votes). A chat-like plugin should leave it off, as
+  chat seals are off by default.
+
 ## Hearing: `message`
 
 A notification for every App record with this plugin's app number that
@@ -225,6 +258,8 @@ Ragtime hears, on D2G or in a ragchew, whoever it is addressed to:
 | `data` | string | The bytes, base64 |
 | `notice` | string, optional | Its notice |
 | `start` | boolean | Its sender asked for the plugin to be started |
+| `sealed` | boolean, optional | True when its sender sealed it |
+| `repaired` | boolean, optional | True when it came from the seal's repairs (rebuilt from parity) rather than as it was sent |
 | `time` | number | When the sender made it (the header's time) |
 | `heard` | number | When Ragtime heard it |
 | `snr` | number, optional | The burst's S/N in dB (D2G, from a host that reports it), or the partner's last (ragchew) |
@@ -253,8 +288,8 @@ the same object at any time.
 | `budget.seconds_left` | number | Airtime this plugin may still use on D2G in the window |
 | `budget.window_s` | number | The window, in seconds |
 
-`limits` is a notification with a new `max_data`, as `hello`'s result
-gives it, when it changes.
+`limits` is a notification with a new `max_data` and `seals`, as
+`hello`'s result gives them, when either changes.
 
 ## This station: `station`
 
@@ -397,6 +432,7 @@ each one in Settings > Plugins. A new one starts switched off.
 | `start` | `"with_ragtime"`, or `"when_needed"`: when its submenu is used, or a message for it asks for a start |
 | `uses` | What it does, shown in Settings: `broadcast`, `session`, `menu` |
 | `url` | Where people can get it, shown with notices on a Ragtime without it |
+| `seals` | `true` if it sends some messages sealed (Sealed sends). Optional, default `false`: a sealed send from a plugin without it is refused |
 
 An installer (pip, pipx, uv) puts the program where it likes; the
 plugin then writes its own folder and `plugin.json` with the path to its
@@ -437,7 +473,8 @@ plugin needs nothing installed beside it. It isn't on PyPI: copy the
 folder beside the plugin, or put `plugins/python` on `PYTHONPATH`.
 
 - `Plugin` says hello, answers pings and `shutdown`, keeps what Ragtime
-  last said (`call`, `locator`, `max_data`, `transport`, `partner`), and
+  last said (`call`, `locator`, `max_data`, `seals`, `transport`,
+  `partner`), and
   turns each notification into a call to the plugin's handlers.
 - `FakeRagtime` is Ragtime's end in memory, for the plugin's own tests:
   no Ragtime, no radio and no process.
@@ -469,22 +506,23 @@ The handlers, each a decorator (several may share one event):
 | Handler | Called with | When |
 | --- | --- | --- |
 | `on_ready` | | `hello` is answered: the plugin may send |
-| `on_message` | a `Message`: `path`, `sender`, `to`, `for_me`, `data` (bytes), `notice`, `start`, `time`, `heard`, `snr`, `locator` | `message` |
+| `on_message` | a `Message`: `path`, `sender`, `to`, `for_me`, `data` (bytes), `notice`, `start`, `sealed`, `repaired`, `time`, `heard`, `snr`, `locator` | `message` |
 | `on_transport` | a `Transport`: `host_up`, `broadcast_ready`, `broadcast_held`, `mode`, `session_up`, `partner`, `session_ready`, `session_held`, `seconds_left`, `window_s`, and `ready(path)`, `held(path)` | `transport` |
 | `on_session` | `state`, `partner`, the params | `session` |
 | `on_menu` | `item`, `call`, `source` | `menu.invoked` |
 | `on_window_raise` | | `window.raise` |
 | `on_station` | `call`, `locator` | `station` |
-| `on_limits` | the new `max_data` | `limits` |
+| `on_limits` | the new `max_data` (and `seals` has been set) | `limits` |
 | `on_shutdown` | | `shutdown`, or stdin closed |
 
 `send(data, path="broadcast", to=None, notice=None, start=False,
-on_state=None)` returns an `Outgoing`, whose `state` follows the
+on_state=None, sealed=False)` returns an `Outgoing`, whose `state` follows the
 message ("sending" until Ragtime answers, then the states above), with
 `why`, `held`, `reason`, `retry`, `after_s`, `time` and `made` as the last
 `send.state` gave them, `gone` once it is on the air, `lost` when a
 ragchew ended with it undelivered, and `done` when nothing more will
-happen to it. `on_state(outgoing)` is called at each change. `room(path,
+happen to it (for a sealed one, once it is `sealed`). `on_state(outgoing)`
+is called at each change. `room(path,
 notice)` says how many bytes of data fit with a notice. The other
 requests are `set_menu(items)`, `set_menu_for(call, items)`,
 `note(text, tab, call)`, `request_call(call, why, on_result)`,
@@ -509,12 +547,15 @@ Settings > Plugins.
 
 `FakeRagtime(call, locator)` answers as Ragtime would, rejections and
 errors included. It takes the plugin's sends, moves them through
-`queued` and `transmitted` (and `delivered` in a ragchew), and keeps
+`queued` and `transmitted` (and `delivered` in a ragchew, `sealed` a
+minute after a sealed one, or at `seal()`), and keeps
 what the plugin did in `sent`, `notes`, `menu`, `menu_for`,
 `call_requests` and `errors`. The test plays the operator and the air
 with `invoke_menu`, `raise_window`, `hear`, `start_session`,
 `end_session`, `hold` and `release`, `set_host`, `reject_next`,
-`set_station`, `set_room`, `ping` and `shutdown`. Nothing moves by
+`set_station`, `set_room`, `set_seals`, `lose_next` (the pair misses
+the next messages; a sealed one reaches it repaired at its seal), `ping`
+and `shutdown`. `FakeRagtime(seals=True)` lets the plugin seal. Nothing moves by
 itself: `pump()` lets both ends handle what waits, and `advance(seconds)`
 moves the fake's clock, which the plugin's timers run on. `pair(a, b)`
 joins two fakes as two stations: what one transmits, the other hears.
@@ -578,6 +619,6 @@ tic-tac-toe (above) against anyone who invites it, and with
 These are planned as additions to version 1, so a plugin written now
 keeps working: plugin tabs (simple HTML pages after Files), layers on
 Globus, Hands (roll calls for an app, with Ragtime timing the window),
-and the three pieces the whiteboard plugin needs (sealed sends, a file
-kind for whiteboard snapshots, a pick on the globe). A plugin that draws
+and the two pieces the whiteboard plugin still needs (a file kind for
+whiteboard snapshots, a pick on the globe). A plugin that draws
 draws in a window of its own; Ragtime gives it no canvas.

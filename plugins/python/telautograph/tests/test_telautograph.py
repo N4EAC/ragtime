@@ -421,8 +421,8 @@ class OtherRecords(unittest.TestCase):
 class Station:
     """One station: a FakeRagtime, the plugin and Telautograph."""
 
-    def __init__(self, call, folder):
-        self.fake = FakeRagtime(call=call, app=3)
+    def __init__(self, call, folder, seals=True):
+        self.fake = FakeRagtime(call=call, app=3, seals=seals)
         self.plugin = Plugin(app=3, name="Telautograph", version="0.1")
         self.app = Telautograph(self.plugin, Store(folder), clock=Clock(self.fake))
         self.view = View()
@@ -599,6 +599,65 @@ class OnTheAir(unittest.TestCase):
         b.fake.clock.now += 2
         self.assertEqual(b.app.drawing_out(theirs), {})
         self.assertEqual(a.app.drawing_out(board), {})      # ours aren't
+
+    def test_a_sealed_board(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Field Day", sealed=True)
+        pump(a.fake)
+        self.assertTrue(board.sealed)
+        self.assertTrue(all(s.sealed for s in a.fake.sent))
+        self.assertIn("sealed", a.app.where(board))
+        # A stroke K7ABC misses: mended at the seal, a minute on.
+        a.fake.lose_next()
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        theirs = b.board(board.key)
+        self.assertEqual(theirs.heard_of("AG7EW"), (1, 1))
+        self.assertEqual(a.app.seal_words(board), "2 of yours waiting for their seal")
+        advance(a.fake.SEAL_AFTER_S + 1, a.fake)
+        self.assertEqual(a.app.seal_words(board), "yours sealed")
+        self.assertEqual(order(theirs), order(board))
+        self.assertEqual(len(theirs.live()), 1)
+        # What K7ABC draws on it goes sealed too.
+        b.app.stroke(theirs, [(300, 300), (310, 320)], 0, 0)
+        b.app.send_now(theirs)
+        pump(b.fake)
+        self.assertTrue(b.fake.sent[-1].sealed)
+
+    def test_sealed_with_its_open_lost(self):
+        a, b = self.a, self.b
+        a.fake.lose_next()
+        board = a.app.new_board("Lost open", sealed=True)
+        pump(a.fake)
+        a.app.stroke(board, [(10, 10), (20, 20)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        # Before the seal mends the Open, a sealed batch says what it is.
+        theirs = b.board(board.key)
+        self.assertFalse(theirs.opened)
+        self.assertTrue(theirs.sealed)
+        self.assertTrue(Store(self.dirs[1]).load_all()[0].sealed)
+        advance(a.fake.SEAL_AFTER_S + 1, a.fake)
+        self.assertTrue(theirs.opened)
+
+    def test_no_seals_from_ragtime(self):
+        a = self.a
+        a.fake.set_seals(False)
+        pump(a.fake)
+        board = a.app.new_board("Plain", sealed=True)
+        pump(a.fake)
+        self.assertFalse(a.fake.sent[-1].sealed)
+        self.assertIn("unsealed", a.app.where(board))
+        # Turned off after it was asked: sent again unsealed.
+        a.fake.set_seals(True)
+        pump(a.fake)
+        a.fake.seals = False
+        a.app.stroke(board, [(10, 10), (20, 20)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        self.assertEqual(board.unsent, set())
+        self.assertFalse(a.fake.sent[-1].sealed)
 
 
 if __name__ == "__main__":

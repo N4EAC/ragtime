@@ -387,11 +387,13 @@ public:
                   uint64_t nowMs);
 
     // Plugins' App records (docs/PLUGINS.md) for the group, in one burst,
-    // after a Hello when one is due. Each is numbered here. Returns the
-    // burst, whose Sent or NotSent settles them; 0 with no callsign set or
-    // nothing that could be coded.
+    // after a Hello when one is due. Each is numbered here: a sealed one as
+    // an item, handed to onItems with the burst so it is sealed. Returns
+    // the burst, whose Sent or NotSent settles them; 0 with no callsign set
+    // or nothing that could be coded. seqs, when given, gets each one's
+    // number in order (0 for one that couldn't be coded).
     uint64_t sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
-                      const std::string& label);
+                      const std::string& label, std::vector<uint32_t>* seqs = nullptr);
     // A plugin's line in the tab (Kind::Note): a notice, ours or heard, or
     // a chat.note. Returns its row.
     uint64_t addNote(const std::string& from, const std::string& to, const std::string& text,

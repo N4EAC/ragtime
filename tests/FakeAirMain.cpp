@@ -579,6 +579,7 @@ struct Bot
         int marks = 0;
         uint64_t lastMarkMs = 0;
         uint16_t nextOwn = 1;
+        bool sealed = false;            // a batch on it came sealed: ours go sealed too
     };
 
     Bot(FakeAir& air, const Profile& p, int airtimeMs, uint64_t startMs, std::mt19937& random)
@@ -750,6 +751,8 @@ struct Bot
         session::SessionChat::Settings ss = session.settings();
         ss.apps.push_back(app);
         session.setSettings(ss);
+        // Its sealed records are mended here.
+        seals.setAppsWanted(s.apps);
     }
 
     // --app-bot tictactoe: plays the invited's X, and answers each move.
@@ -789,6 +792,7 @@ struct Bot
         if (h.type == telautograph::BATCH)
         {
             b.held.add(from, time, app.data);
+            if (app.sealed) b.sealed = true;
             // What the station that showed us the board draws: a tick.
             std::optional<std::pair<int, int>> p = telautograph::firstPoint(app.data);
             if (p && b.inviter == from && b.marks < 8 && now >= b.lastMarkMs + 45000)
@@ -797,7 +801,7 @@ struct Bot
                 telautograph::tick(out, p->first, p->second, 3);
                 b.marks++;
                 b.lastMarkMs = now;
-                draw(inSession, from, out, "", now + 4000);
+                draw(inSession, from, out, "", now + 4000, b.sealed);
             }
         }
         else if (h.type == telautograph::INVITE && (app.to == profile.call || (inSession && app.to.empty())))
@@ -810,7 +814,7 @@ struct Bot
             int x = 120 + (int)(random() % 760), y = 120 + (int)(random() % 500);
             telautograph::face(out, x, y, 2);
             out.text(2, 0, {x - 50, y + 50}, std::string("73 de ") + profile.call);
-            draw(inSession, from, out, "", now + 5000);
+            draw(inSession, from, out, "", now + 5000, b.sealed);
         }
         else if (h.type == telautograph::HAVE && inSession)
         {
@@ -852,18 +856,21 @@ struct Bot
     }
 
     void draw(bool inSession, const std::string& to, const telautograph::Batch& batch, const std::string& notice,
-              uint64_t atMs)
+              uint64_t atMs, bool sealed = false)
     {
-        boardRecord(inSession, to, batch.bytes(), atMs, notice);
+        boardRecord(inSession, to, batch.bytes(), atMs, notice, sealed);
     }
 
+    // On D2G a batch on a sealed board goes sealed (docs/PLUGINS.md,
+    // "Sealed sends"); in a ragchew nothing is.
     void boardRecord(bool inSession, const std::string& to, std::vector<uint8_t> data, uint64_t atMs,
-                     const std::string& notice = "")
+                     const std::string& notice = "", bool sealed = false)
     {
         Answer a;
         a.session = inSession;
         a.app.app = telautograph::APP;
         a.app.to = inSession ? to : "";
+        a.app.sealed = sealed && !inSession;
         a.app.notice = notice;
         a.app.data = std::move(data);
         a.atMs = atMs;
@@ -1038,7 +1045,8 @@ struct Bot
                     replyTo = r.header.callsign;
                     replyMs = now + 4000;
                 }
-                if (const protocol::App* app = r.as<protocol::App>(); app != nullptr && i < heardFirst)
+                // An App record mended from a seal's repairs counts as heard.
+                if (const protocol::App* app = r.as<protocol::App>(); app != nullptr && (i < heardFirst || app->sealed))
                 {
                     heardGame(false, r.header.callsign, *app, now);
                     heardBoard(false, r.header.callsign, r.header.time, *app, now);

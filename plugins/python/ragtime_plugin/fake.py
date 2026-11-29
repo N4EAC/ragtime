@@ -65,16 +65,18 @@ class FakeClock:
 class Sent:
     """A message the plugin sent, as the fake took it."""
 
-    def __init__(self, mid, path, to, data, notice, start):
+    def __init__(self, mid, path, to, data, notice, start, sealed=False):
         self.id = mid
         self.path = path
         self.to = to
         self.data = data
         self.notice = notice
         self.start = start
+        self.sealed = sealed
         self.state = "accepted"
         self.time = None
         self.made = None
+        self.lost = False       # the paired fake didn't hear it (lose_next)
 
     def __repr__(self):
         return "Sent(%d, %s to %s, %r, %s)" % (self.id, self.path, self.to, self.data, self.state)
@@ -87,12 +89,17 @@ class FakeRagtime:
     number the plugin's manifest would name; a hello with another is
     refused, as Ragtime refuses it. `auto=True` (the default) transmits
     what waits on each `pump()`; `auto=False` leaves that to
-    `transmit()`."""
+    `transmit()`. `seals=True` lets the plugin send sealed, as a manifest
+    with "seals": true and the operator's May seal would: a sealed
+    message's seal goes `SEAL_AFTER_S` after it, or at `seal()`, and a
+    paired fake that lost it (`lose_next`) then hears it mended."""
+
+    SEAL_AFTER_S = 60
 
     VERSION = "0.0-fake"
 
     def __init__(self, call="AG7EW", locator="CN85pm", app=None, clock=None, auto=True,
-                 room_broadcast=229, room_session=4096):
+                 room_broadcast=229, room_session=4096, seals=False):
         self.call = call
         self.locator = locator
         self.app = app
@@ -114,6 +121,8 @@ class FakeRagtime:
         self.partner_has_app = None
         self.seconds_left = 60.0
         self.window_s = 600
+        self.seals = seals
+        self._lose = 0
 
         # What the plugin did.
         self.sent = []          # every Sent, in order
@@ -196,6 +205,8 @@ class FakeRagtime:
                 did = True
         if self.auto and self.transmit():
             did = True
+        if self.auto and self._seal_due():
+            did = True
         return did
 
     # --- Lines from the plugin --------------------------------------------
@@ -251,6 +262,7 @@ class FakeRagtime:
             "call": self.call,
             "locator": self.locator,
             "max_data": self.limits(),
+            "seals": bool(self.seals),
         })
         self.notify("transport", self.transport())
 
@@ -269,8 +281,11 @@ class FakeRagtime:
         to = p.get("to", "")
         notice = p.get("notice", "")
         start = p.get("start", False)
-        if not isinstance(to, str) or not isinstance(notice, str) or not isinstance(start, bool):
-            return self._refuse(rid, "send", INVALID_PARAMS, "to, notice, start")
+        sealed = p.get("sealed", False)
+        if not isinstance(to, str) or not isinstance(notice, str) or not isinstance(start, bool) \
+                or not isinstance(sealed, bool):
+            return self._refuse(rid, "send", INVALID_PARAMS, "to, notice, start, sealed")
+        sealed = sealed and path == "broadcast"
         mid = self._next_id
         self._next_id += 1
 
@@ -294,6 +309,8 @@ class FakeRagtime:
                 return reject("no_session", "when_ready")
             if to and to != self.partner:
                 return reject("bad_to", "no")
+        if sealed and not self.seals:
+            return reject("no_seals", "no")
         if self._waiting() >= 8:
             return reject("queue_full", "after", 5.0)
         if self._reject_next is not None:
@@ -301,7 +318,7 @@ class FakeRagtime:
             self._reject_next = None
             return reject(reason, retry, after_s)
 
-        s = Sent(mid, path, to or None, data, notice or None, start)
+        s = Sent(mid, path, to or None, data, notice or None, start, sealed)
         self.sent.append(s)
         self._answer(rid, {"id": mid, "state": "accepted"})
         self._queue(s)
@@ -381,21 +398,51 @@ class FakeRagtime:
             s.time = self.clock.wall()
             s.made = s.time
             self.notify("send.state", {"id": s.id, "state": "transmitted", "time": s.time, "made": s.made})
-            if self.peer is not None:
+            if self._lose > 0 and s.path == "broadcast":
+                self._lose -= 1
+                s.lost = True
+            elif self.peer is not None:
                 self.peer._heard_from(self, s)
             if s.path == "session":
                 s.state = "delivered"
                 self.notify("send.state", {"id": s.id, "state": "delivered"})
         return did
 
-    def _heard_from(self, other, s):
+    def lose_next(self, n=1):
+        """The next `n` messages on D2G go on the air but the paired fake
+        doesn't hear them (a sealed one comes to it mended at its seal)."""
+        self._lose += n
+
+    def seal(self):
+        """The seal over every sealed message transmitted goes now: each is
+        `sealed`, and one the pair lost comes to it, repaired. True if any
+        was."""
+        did = False
+        for s in self.sent:
+            if not s.sealed or s.state != "transmitted":
+                continue
+            did = True
+            s.state = "sealed"
+            self.notify("send.state", {"id": s.id, "state": "sealed"})
+            if s.lost and self.peer is not None:
+                s.lost = False
+                self.peer._heard_from(self, s, repaired=True)
+        return did
+
+    def _seal_due(self):
+        now = self.clock.wall()
+        if any(s.sealed and s.state == "transmitted" and now - s.time >= self.SEAL_AFTER_S for s in self.sent):
+            return self.seal()
+        return False
+
+    def _heard_from(self, other, s, repaired=False):
         if s.path == "session" and self.partner != other.call:
             return
         self.hear(s.data, other.call, to=s.to, path=s.path, notice=s.notice, start=s.start,
-                  locator=other.locator, time=s.made)
+                  locator=other.locator, time=s.made, sealed=s.sealed, repaired=repaired)
 
     def hear(self, data, sender, to=None, path="broadcast", notice=None, start=False, snr=None,
-             locator=None, time=None):
+             locator=None, time=None, sealed=False, repaired=False):
         """Another station's App record for this plugin, heard."""
         p = {
             "path": path,
@@ -414,6 +461,10 @@ class FakeRagtime:
             p["snr"] = snr
         if locator:
             p["locator"] = locator
+        if sealed:
+            p["sealed"] = True
+        if repaired:
+            p["repaired"] = True
         self.notify("message", p)
 
     # --- The operator and the link ----------------------------------------
@@ -481,7 +532,12 @@ class FakeRagtime:
             self.room["broadcast"] = broadcast
         if session is not None:
             self.room["session"] = session
-        self.notify("limits", {"max_data": self.limits()})
+        self.notify("limits", {"max_data": self.limits(), "seals": bool(self.seals)})
+
+    def set_seals(self, may):
+        """The operator ticks or unticks May seal."""
+        self.seals = bool(may)
+        self.notify("limits", {"max_data": self.limits(), "seals": self.seals})
 
     def start_session(self, partner, has_app=None):
         """A ragchew with `partner` starts. With `has_app` given, the

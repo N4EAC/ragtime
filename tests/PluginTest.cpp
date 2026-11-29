@@ -1,6 +1,7 @@
 // Plugins' core (docs/PLUGINS.md): JSON, base64, the App record, the room
 // a message has, manifests, menus, the outbox with its send states and
 // budget, and the JSON-RPC link, played against a pretend plugin.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -16,6 +17,7 @@
 #include "ragtime/plugin/Room.h"
 #include "ragtime/plugin/Rpc.h"
 #include "ragtime/protocol/Records.h"
+#include "ragtime/protocol/Stream.h"
 
 using namespace ragtime;
 using namespace ragtime::plugin;
@@ -70,6 +72,75 @@ void testBase64()
     for (int i = 0; i < 256; i++) all.push_back((uint8_t)i);
     CHECK(base64Decode(base64Encode(all), out));
     CHECK(out == all);
+}
+
+// A sealed App record (docs/PROTOCOL.md, "Apps" and "Seal"): flag bit 3,
+// an item's number, and a seal that lists it with zeros and gives its
+// digest on the end, which an older receiver skips.
+void testSealedAppRecord()
+{
+    protocol::Numbering mine("AG7EW");
+    protocol::Text t;
+    t.text = "hi";
+    CHECK_EQ(mine.record(t, 1795905000).header.seq, (uint32_t)1);
+    protocol::App app;
+    app.app = 3;
+    app.data = {5, 6};
+    protocol::Record plain = mine.record(app, 1795905000);
+    CHECK_EQ(plain.header.seq, (uint32_t)1);     // the newest item's
+    CHECK(!protocol::isItem(plain));
+    app.sealed = true;
+    protocol::Record sealed = mine.record(app, 1795905000);
+    CHECK_EQ(sealed.header.seq, (uint32_t)2);    // an item's own
+    CHECK(protocol::isItem(sealed));
+    std::vector<uint8_t> bytes = protocol::encodeRecord(sealed);
+    // type, length, callsign 4, seq 3, time 4, then app and flags.
+    CHECK(bytes.size() == 1 + 1 + 4 + 3 + 4 + 2 + 1 + 2 && bytes[13] == 0x00 && bytes[14] == 0x03
+          && bytes[15] == 0x08);
+    std::vector<protocol::Record> back;
+    CHECK(protocol::decodeFrame(protocol::encodeFrame({sealed}), back));
+    CHECK(back.size() == 1 && back[0].as<protocol::App>() && back[0].as<protocol::App>()->sealed
+          && protocol::isItem(back[0]));
+
+    // The seal: a Text and the App record, the App's digest on the end.
+    protocol::Seal seal;
+    seal.number = 1;
+    seal.firstItem = 1;
+    protocol::Digest d1{}, d2 = protocol::recordDigest(sealed);
+    d1[0] = 0xAA;
+    seal.items = {d1, protocol::Digest{}};
+    seal.apps.push_back({1, 3, d2});
+    protocol::Record r = mine.record(seal, 1795905010);
+    std::vector<uint8_t> coded = protocol::encodeRecord(r);
+    protocol::Seal bare = seal;
+    bare.apps.clear();
+    protocol::Record old = r;
+    old.body = bare;
+    std::vector<uint8_t> oldCoded = protocol::encodeRecord(old);
+    // The same bytes as a seal without it, then count, index, app, digest.
+    CHECK_EQ(coded.size(), oldCoded.size() + 1 + 1 + 2 + 12);
+    CHECK(std::equal(oldCoded.begin() + 2, oldCoded.end(), coded.begin() + 2));
+    back.clear();
+    CHECK(protocol::decodeFrame(protocol::encodeFrame({r}), back));
+    const protocol::Seal* got = back.size() == 1 ? back[0].as<protocol::Seal>() : nullptr;
+    CHECK(got != nullptr);
+    if (got != nullptr)
+    {
+        CHECK(got->items.size() == 2 && got->items[1] == protocol::Digest{});
+        CHECK(got->apps.size() == 1 && got->apps[0].index == 1 && got->apps[0].app == 3 && got->apps[0].digest == d2);
+        CHECK(protocol::listedDigest(*got, 0) == d1);
+        CHECK(protocol::listedDigest(*got, 1) == d2);
+        CHECK(!protocol::sealedAppAt(*got, 0));
+        CHECK(protocol::sealedAppAt(*got, 1) && *protocol::sealedAppAt(*got, 1) == 3);
+    }
+    // One with no App records codes as seals always have.
+    back.clear();
+    CHECK(protocol::decodeFrame(protocol::encodeFrame({old}), back));
+    CHECK(back.size() == 1 && back[0].as<protocol::Seal>() && back[0].as<protocol::Seal>()->apps.empty());
+    // An index past the list is never sent.
+    seal.apps[0].index = 2;
+    r.body = seal;
+    CHECK(protocol::encodeRecord(r).empty());
 }
 
 void testAppRecord()
@@ -831,6 +902,7 @@ int main()
     testJson();
     testBase64();
     testAppRecord();
+    testSealedAppRecord();
     testRoom();
     testManifest();
     testMenu();

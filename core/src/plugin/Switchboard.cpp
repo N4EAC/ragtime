@@ -48,6 +48,8 @@ void Switchboard::remove(Link* link)
     }
     for (auto it = session_.begin(); it != session_.end();)
         it = it->second.link == link ? session_.erase(it) : std::next(it);
+    sealing_.erase(std::remove_if(sealing_.begin(), sealing_.end(), [link](const Sealing& s) { return s.out.link == link; }),
+                   sealing_.end());
 }
 
 std::string Switchboard::nameFor(uint16_t app) const
@@ -78,6 +80,24 @@ void Switchboard::pump(uint64_t nowMs)
             ++it;
     }
 
+    // Sealed messages whose seal has gone, or that waited too long for it.
+    for (auto it = sealing_.begin(); it != sealing_.end();)
+    {
+        if (air_.sealed && air_.sealed(it->out.seq))
+        {
+            it->out.link->sealed(it->out.id);
+            it = sealing_.erase(it);
+        }
+        else if (nowMs >= it->untilMs)
+        {
+            it = sealing_.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
     std::vector<protocol::App> apps;
     std::vector<Out> outs;
     std::vector<std::string> names;
@@ -90,6 +110,7 @@ void Switchboard::pump(uint64_t nowMs)
             app.to = r.send.to;
             app.notice = r.send.notice;
             app.start = r.send.start;
+            app.sealed = r.send.sealed && r.send.path == Path::Broadcast;
             app.data = std::move(r.send.data);
             if (r.send.path == Path::Session)
             {
@@ -116,11 +137,16 @@ void Switchboard::pump(uint64_t nowMs)
 
     std::string label;
     for (const std::string& n : names) label += (label.empty() ? "" : ", ") + n;
-    uint64_t burst = air_.broadcast ? air_.broadcast(apps, label, nowMs) : 0;
+    std::vector<uint32_t> seqs;
+    uint64_t burst = air_.broadcast ? air_.broadcast(apps, label, nowMs, seqs) : 0;
     if (burst == 0)
     {
         for (const Out& o : outs) o.link->failed(o.id, Reason::NotSent, nowMs);
         return;
+    }
+    for (size_t i = 0; i < outs.size() && i < seqs.size(); i++)
+    {
+        if (apps[i].sealed) outs[i].seq = seqs[i];
     }
     auto& carried = bursts_[burst];
     carried.insert(carried.end(), outs.begin(), outs.end());
@@ -135,7 +161,10 @@ void Switchboard::burstSettled(uint64_t burst, bool sent, uint32_t timeS, uint64
     for (const Out& o : outs)
     {
         if (sent)
+        {
             o.link->transmitted(o.id, timeS, o.madeS);
+            if (o.seq != 0) sealing_.push_back({o, nowMs + SEAL_WATCH_MS});
+        }
         else
             o.link->failed(o.id, Reason::NotSent, nowMs);
     }
@@ -175,7 +204,7 @@ bool Switchboard::noticeSeen(const protocol::Record& record, Path path)
 }
 
 void Switchboard::heard(Path path, const protocol::Record& record, uint32_t heardS, std::optional<double> snr,
-                        const std::string& locator, uint64_t nowMs)
+                        const std::string& locator, uint64_t nowMs, bool repaired)
 {
     const protocol::App* app = record.as<protocol::App>();
     if (app == nullptr || app->app == protocol::APP_NONE || app->app == protocol::APP_RESERVED) return;
@@ -191,6 +220,7 @@ void Switchboard::heard(Path path, const protocol::Record& record, uint32_t hear
     h.heardS = heardS;
     h.snr = snr;
     h.locator = locator;
+    h.repaired = repaired;
 
     bool started = false;
     for (Link* link : links_)

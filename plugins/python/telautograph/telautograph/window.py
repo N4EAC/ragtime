@@ -176,14 +176,33 @@ class NewBoard:
             self.invite = tk.BooleanVar(value=False)
         tk.Label(f, text="A ragchew board goes only to the station you show it to, in a ragchew.",
                  fg="#555555").grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        # Seals cost airtime: off unless asked for, and only on D2G.
+        self.sealed = tk.BooleanVar(value=False)
+        may = bool(app.plugin.seals)
+        self.seal_box = tk.Checkbutton(f, text="Seal this board", variable=self.sealed,
+                                       state="normal" if may else "disabled")
+        self.seal_box.grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        why = ("On D2G, stations that miss marks ask for them again. Each seal is a burst of its own: "
+               "about one more for every batch, 5 to 10 s at the slow gears." if may else
+               "Sealing is off for Telautograph in Ragtime's Settings > Plugins (May seal).")
+        tk.Label(f, text=why, fg="#555555", wraplength=380, justify="left").grid(
+            row=7, column=0, columnspan=2, sticky="w")
+        self.home.trace_add("write", lambda *a: self._home_changed())
+        self._home_changed()
         row = tk.Frame(f)
-        row.grid(row=6, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        row.grid(row=8, column=0, columnspan=2, sticky="e", pady=(10, 0))
         tk.Button(row, text="Cancel", command=self.top.destroy).pack(side="right")
         tk.Button(row, text="Open board", command=self.ok, default="active").pack(side="right", padx=6)
         self.top.bind("<Return>", lambda e: self.ok())
         self.top.bind("<Escape>", lambda e: self.top.destroy())
         _raise(self.top)
         self.title.focus_set()
+
+    def _home_changed(self):
+        on_net = self.home.get() == "net" and bool(self.gui.app.plugin.seals)
+        self.seal_box["state"] = "normal" if on_net else "disabled"
+        if not on_net:
+            self.sealed.set(False)
 
     def ok(self):
         title = self.title.get().strip() or "Board"
@@ -195,7 +214,8 @@ class NewBoard:
         try:
             home = self.home.get()
             show = self.call if (self.invite.get() or home == "ragchew") else None
-            board = self.gui.app.new_board(title, locator=locator, home=home, show_to=show)
+            board = self.gui.app.new_board(title, locator=locator, sealed=self.sealed.get() and home == "net",
+                                           home=home, show_to=show)
         except RuntimeError as e:
             messagebox.showerror("Telautograph", str(e), parent=self.top)
             return
@@ -388,6 +408,9 @@ class BoardWindow:
         elif b.unsent and b.home == "ragchew":
             parts.append("%d to go when shown in a ragchew" % len(b.unsent))
         parts.append(self.app.where(b))
+        seals = self.app.seal_words(b)
+        if seals:
+            parts.append(seals)
         if b.locator:
             parts.append("pinned at %s" % b.locator)
         if b.closed:

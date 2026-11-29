@@ -1177,6 +1177,10 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
                 seals_.onRecord(r, now);
                 broadcastFiles_.onRecord(r, now);
                 if (addressedToUs(r)) logWorked(r.header.callsign, now);
+                // A plugin's sealed record, mended.
+                if (plugins_ && r.as<protocol::App>() != nullptr)
+                    plugins_->heard(plugin::Path::Broadcast, r, std::nullopt, locatorOf(r.header.callsign), now,
+                                    true);
             }
         }
     }
@@ -5004,10 +5008,16 @@ void MainFrame::setupPlugins()
             refreshMessages();
         }
     };
-    h.air.broadcast = [this](const std::vector<protocol::App>& apps, const std::string& label, uint64_t now) {
-        uint64_t burst = chat_.sendApps(apps, broadcastMode(), now, label);
+    h.air.broadcast = [this](const std::vector<protocol::App>& apps, const std::string& label, uint64_t now,
+                             std::vector<uint32_t>& seqs) {
+        uint64_t burst = chat_.sendApps(apps, broadcastMode(), now, label, &seqs);
         if (burst != 0) host_->flush();
         return burst;
+    };
+    h.air.sealed = [this](uint32_t seq) {
+        using Mark = broadcast::Seals::Mark;
+        Mark m = seals_.ourMark(seq).mark;
+        return m == Mark::Sealed || m == Mark::Repairing || m == Mark::Held;
     };
     h.air.session = [this](const protocol::App& app, uint64_t now) {
         uint64_t id = session_.sendApp(app, now);
@@ -5038,6 +5048,8 @@ void MainFrame::pluginAppsChanged()
 {
     if (!plugins_) return;
     std::vector<uint16_t> apps = plugins_->runningApps();
+    // Their sealed records are mended here; other apps' are passed over.
+    seals_.setAppsWanted(apps);
     broadcast::BroadcastChat::Settings s = chat_.settings();
     if (s.apps != apps)
     {

@@ -233,7 +233,16 @@ since its last seal.
 | previous | 12 | The previous seal's record digest; zeros before the first |
 | first item | 3 | The first item's sequence number |
 | count | 1 | Items listed, at most 255 |
-| digests | 12 each | The record digest of first item, first item + 1, and so on |
+| digests | 12 each | The record digest of first item, first item + 1, and so on; zeros for an item that never went, and for a sealed App record (below) |
+| apps | 1, when any follow | Sealed App records among the items: how many, then for each its place (1 byte, counted from 0 at first item), its app number (2) and its record digest (12) |
+
+A sealed App record (docs/PLUGINS.md, "Sealed sends") is listed with
+zeros in the digests and its own digest under apps. A receiver from
+before sealed App records reads the seal's fields and skips the rest, so
+to it the item never went and it never asks for one; a receiver that
+knows them takes the digest from apps, and asks for the record only when
+it runs that app's plugin. A seal with no sealed App record has no apps
+field, byte for byte as before.
 
 A file is listed once, by its FileAnnounce's digest, which covers its
 size, piece size and whole-file digest. There is no digest per piece:
@@ -331,8 +340,9 @@ s1 × 24 + s2 for a six-character one. 0 means none.
 A station numbers its own records, separately for its broadcasts and for
 each session:
 
-- An **item** (Text, FileOffer, FileAnnounce) takes the next number. The
-  first is 1; after `0xFFFFFF` it starts again at 1. 0 means no item yet.
+- An **item** (Text, FileOffer, FileAnnounce, and an App record sent
+  sealed) takes the next number. The first is 1; after `0xFFFFFF` it
+  starts again at 1. 0 means no item yet.
 - A **part of an item** (FileData, FilePiece) carries its item's number.
 - **Anything else** (Hello, Status, Ack, Reaction, the file answers, Seal,
   RepairRequest) carries the newest item's number, so a listener can see
@@ -761,7 +771,8 @@ the host's `MODES` lists them.
 - It seals its FileAnnounces, and its Texts only when the operator
   asks for it (Ragtime's "Seal my broadcast messages", off by default,
   because a seal costs a transmission of its own). Other records are
-  never sealed.
+  never sealed, except App records a plugin sends sealed (docs/PLUGINS.md,
+  "Sealed sends"), which are sealed whatever the chat setting.
 - It seals the items it has broadcast and not yet sealed: when nothing
   of its own is on the way and either the last item went 60 s ago or a
   file's first pass has just ended, and in any case once the oldest
@@ -879,7 +890,8 @@ the host's `MODES` lists them.
 - It keeps what it heard of each station (items, seals, and which files
   it heard pieces of) for 2 hours.
 - On a seal it works out what it lacks: items it never heard or heard
-  differently, how many pieces it lacks of files it is receiving (less
+  differently (a sealed App record only when it runs that app's
+  plugin), how many pieces it lacks of files it is receiving (less
   the parity pieces it holds), and a seal it missed (each seal names the
   previous one; the request then has the missed seal's number, a zero
   digest and flag bit 0). For each it asks a want sized for its loss
@@ -1332,15 +1344,21 @@ D2G or in a ragchew, and shows their notices to people.
 | Field | Bytes | Meaning |
 | --- | --- | --- |
 | app | 2 | Which plugin (App numbers, below). Never 0 |
-| flags | 1 | Bit 0: a to follows. Bit 1: a notice follows. Bit 2: start wanted, a receiver with the plugin but not running starts it for this record. Other bits 0, and a receiver ignores any it doesn't know |
+| flags | 1 | Bit 0: a to follows. Bit 1: a notice follows. Bit 2: start wanted, a receiver with the plugin but not running starts it for this record. Bit 3: sealed (below). Other bits 0, and a receiver ignores any it doesn't know |
 | to | 2 to 8, when flagged | The station it is for, packed |
 | notice | 1 + n, when flagged | A short string, at most 48 bytes, shown to people: "invites K7ABC to tic-tac-toe" |
 | data | the rest | The plugin's bytes, any length from 0 |
 
 An App record is not an item: it carries the newest item's number, is
-never sealed and never repaired. A plugin that needs its bytes to arrive
-does its own acknowledgements and retries, or uses a ragchew, whose
-stream is reliable.
+never sealed and never repaired, unless it is sent **sealed** (bit 3,
+on D2G only). A sealed one is an item: it takes the next item number,
+the next seal lists it (with zeros, and its digest under the seal's
+apps), and a station running its plugin that lacks it asks for it as for
+a sealed Text, and gets it again or rebuilt from ItemParity. A station
+without the plugin passes it over. A plugin that needs its bytes to
+arrive seals them, does its own acknowledgements and retries, or uses a
+ragchew, whose stream is reliable. A sealed App record's bit is in its
+flags, so in its record digest.
 
 - **On D2G** App records go in Ragtime's bursts through the same queue,
   gear and channel access as chat, packed into frames beside other
