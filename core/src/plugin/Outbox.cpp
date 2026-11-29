@@ -219,9 +219,13 @@ void Outbox::queue(Entry& e, QueuedWhy why, Hold held, double afterS, uint64_t n
     e.state = SendState::Queued;
     e.why = why;
     e.held = held;
-    // A budget wait is told again only when its time moves by a second or more.
-    if (same && (why != QueuedWhy::Budget || std::fabs(afterS - e.afterS) < 1.0)) return;
+    // A budget wait is told again only when the time it ends moves by a
+    // second or more, not as the clock counts it down.
+    uint64_t dueMs = nowMs + (uint64_t)std::max(0.0, afterS * 1000.0);
+    uint64_t moved = dueMs > e.budgetDueMs ? dueMs - e.budgetDueMs : e.budgetDueMs - dueMs;
+    if (same && (why != QueuedWhy::Budget || moved < 1000)) return;
     e.afterS = afterS;
+    e.budgetDueMs = dueMs;
     e.reported = true;
     Change c;
     c.id = e.id;

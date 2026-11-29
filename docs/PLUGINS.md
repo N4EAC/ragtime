@@ -7,8 +7,8 @@ sent it, with who sent them and how the sending went. The plugin never
 talks to data2g-host, the rig or anything else on the air.
 
 Python is the first-class language (the `ragtime_plugin` package in
-`plugins/python/`), but the wire below is all there is, so a plugin in
-any language can speak it directly.
+`plugins/python/`, "The Python package" below), but the wire below is
+all there is, so a plugin in any language can speak it directly.
 
 This page is the contract. API version 1 is what it describes, and it
 stays as written: later versions add methods and optional fields, and
@@ -131,7 +131,7 @@ forward through these and never back:
 | State | Meaning |
 | --- | --- |
 | `accepted` | Ragtime took it: it fits, its path and `to` make sense, and the plugin may send. Only in `send`'s result |
-| `queued` | It waits its turn. `why` says for what: `channel` (the next burst, or the host is busy with another station), `budget` (the plugin's airtime budget, below; `after_s` says when there is room), `session` (the ragchew's stream is busy with a file; the message goes in ahead of more file bytes) or `held` (sending is held: `reason` says why). It may come again with another `why` |
+| `queued` | It waits its turn. `why` says for what: `channel` (the next burst, or the host is busy with another station), `budget` (the plugin's airtime budget, below; `after_s` says when there is room), `session` (the ragchew's stream is busy with a file; the message goes in ahead of more file bytes) or `held` (sending is held: `held` says why). It may come again with another `why` |
 | `transmitted` | It went on the air. On D2G: data2g-host has sent the burst carrying it (the burst's ACKMODE answer, PROTOCOL.md "Broadcast"). In a ragchew: the host has read it from the stream, so it will go in the next burst. `time` says when |
 | `delivered` | In a ragchew only: the far end's host has acknowledged it (data2g-host's `BUFFER` count, PROTOCOL.md "Sessions"). Nothing on D2G is ever delivered: nobody acknowledges a broadcast |
 | `rejected` | It will never go. `reason` says why, `retry` what to do |
@@ -376,15 +376,15 @@ file given with `--config FILE`, as `FILE.plugins/<id>/`. Ragtime lists
 each one in Settings > Plugins. A new one starts switched off.
 
     {
-      "id": "tictactoe",
-      "name": "Tic-tac-toe",
+      "id": "pixel-pad",
+      "name": "Pixel pad",
       "version": "1.0.0",
       "api": 1,
-      "app": 4,
-      "run": ["/home/op/.local/bin/python3", "-m", "tictactoe.ragtime"],
+      "app": 61441,
+      "run": ["/home/op/.local/bin/python3", "-m", "pixel_pad.ragtime"],
       "start": "when_needed",
       "uses": ["broadcast", "session", "menu"],
-      "url": "https://example.org/tictactoe"
+      "url": "https://example.org/pixel-pad"
     }
 
 | Field | Meaning |
@@ -429,12 +429,117 @@ A plugin is still a program the operator chose to run, with the
 operator's rights on the computer. Ragtime keeps it off the radio, not
 out of the operator's files.
 
-## The example: tic-tac-toe
+## The Python package
 
-Tic-tac-toe (app 4) is the example plugin, and the bench's bot plays it
-(`tests/TicTacToe.h`). Its bytes are its own business, as any plugin's
-are, but they show what fits HF. Each message is one App record whose
-`data` is:
+`plugins/python/ragtime_plugin/` is a plugin's end of this wire in
+Python, with the standard library only (Python 3.8 or later), so a
+plugin needs nothing installed beside it. It isn't on PyPI: copy the
+folder beside the plugin, or put `plugins/python` on `PYTHONPATH`.
+
+- `Plugin` says hello, answers pings and `shutdown`, keeps what Ragtime
+  last said (`call`, `locator`, `max_data`, `transport`, `partner`), and
+  turns each notification into a call to the plugin's handlers.
+- `FakeRagtime` is Ragtime's end in memory, for the plugin's own tests:
+  no Ragtime, no radio and no process.
+
+A whole plugin, the Hello example (`plugins/python/examples/hello/`,
+app `0xF000`), is a template to start from:
+
+    from ragtime_plugin import Plugin, menu_item
+
+    plugin = Plugin(app=0xF000, name="Hello", version="1.0.0", max_data=32)
+
+    @plugin.on_ready
+    def ready():
+        plugin.set_menu([menu_item("hello", "Say hello")])
+
+    @plugin.on_menu
+    def picked(item, call, source):
+        plugin.send(b"\x01", to=call, notice="says hello")
+
+    @plugin.on_message
+    def heard(message):
+        if message.for_me and message.data == b"\x01":
+            plugin.note("%s says hello" % message.sender, tab=message.path, call=message.sender)
+
+    raise SystemExit(plugin.run())
+
+The handlers, each a decorator (several may share one event):
+
+| Handler | Called with | When |
+| --- | --- | --- |
+| `on_ready` | | `hello` is answered: the plugin may send |
+| `on_message` | a `Message`: `path`, `sender`, `to`, `for_me`, `data` (bytes), `notice`, `start`, `time`, `heard`, `snr`, `locator` | `message` |
+| `on_transport` | a `Transport`: `host_up`, `broadcast_ready`, `broadcast_held`, `mode`, `session_up`, `partner`, `session_ready`, `session_held`, `seconds_left`, `window_s`, and `ready(path)`, `held(path)` | `transport` |
+| `on_session` | `state`, `partner`, the params | `session` |
+| `on_menu` | `item`, `call`, `source` | `menu.invoked` |
+| `on_window_raise` | | `window.raise` |
+| `on_station` | `call`, `locator` | `station` |
+| `on_limits` | the new `max_data` | `limits` |
+| `on_shutdown` | | `shutdown`, or stdin closed |
+
+`send(data, path="broadcast", to=None, notice=None, start=False,
+on_state=None)` returns an `Outgoing`, whose `state` follows the
+message ("sending" until Ragtime answers, then the states above), with
+`why`, `held`, `reason`, `retry`, `after_s` and `time` as the last
+`send.state` gave them, `gone` once it is on the air, `lost` when a
+ragchew ended with it undelivered, and `done` when nothing more will
+happen to it. `on_state(outgoing)` is called at each change. `room(path,
+notice)` says how many bytes of data fit with a notice. The other
+requests are `set_menu(items)`, `set_menu_for(call, items)`,
+`note(text, tab, call)`, `request_call(call, why, on_result)`,
+`operator_active()`, `get_transport(on_result)`, and `request(method,
+params, on_result, on_error)` for anything else.
+
+Everything runs on one thread, the one in `run()`: handlers, timers and
+calls into the plugin. `after(seconds, fn)` runs `fn` later (and
+`cancel()`s), and `call_soon(fn)` hands work over from another thread.
+A plugin with a window of its own runs it from the GUI's loop instead:
+`poll()` handles what has come, and `attach_tk(root)` does that from a
+tkinter window's `mainloop()`, closing the window when Ragtime stops the
+plugin. A handler that raises is logged and the plugin carries on.
+
+stdout is the wire, so once the plugin has started anything printed
+goes to stderr, its log, instead: `print()` and `log()` both show in
+Settings > Plugins.
+
+### Testing a plugin
+
+`FakeRagtime(call, locator)` answers as Ragtime would, rejections and
+errors included. It takes the plugin's sends, moves them through
+`queued` and `transmitted` (and `delivered` in a ragchew), and keeps
+what the plugin did in `sent`, `notes`, `menu`, `menu_for`,
+`call_requests` and `errors`. The test plays the operator and the air
+with `invoke_menu`, `raise_window`, `hear`, `start_session`,
+`end_session`, `hold` and `release`, `set_host`, `reject_next`,
+`set_station`, `set_room`, `ping` and `shutdown`. Nothing moves by
+itself: `pump()` lets both ends handle what waits, and `advance(seconds)`
+moves the fake's clock, which the plugin's timers run on. `pair(a, b)`
+joins two fakes as two stations: what one transmits, the other hears.
+
+    from ragtime_plugin import FakeRagtime, pair, pump
+    import hello
+
+    a, b = FakeRagtime(call="AG7EW"), FakeRagtime(call="K7ABC")
+    a.attach(hello.make_plugin())
+    b.attach(hello.make_plugin())
+    pair(a, b)
+    pump(a)
+    a.invoke_menu("hello", "K7ABC")
+    pump(a)
+    assert b.notes == [("broadcast", "AG7EW says hello", "AG7EW")]
+
+The package's own tests (`plugins/python/tests/`, run by ctest) also
+run Hello as a child process over a real stdin and stdout, and
+`tests/PluginPythonTest.cpp` runs it against Ragtime's own end of the
+wire, `plugin::Link`.
+
+## The bench's game: tic-tac-toe
+
+Tic-tac-toe (app 4) is the game the bench's bot plays
+(`tests/TicTacToe.h`), and a worked example of bytes that fit HF. No
+plugin for it comes with Ragtime: a plugin of anyone's that speaks these
+bytes can play the bot. Each message is one App record whose `data` is:
 
 | Bytes | Message |
 | --- | --- |
@@ -456,18 +561,14 @@ data2g-hosts on one shared air. Point a Ragtime at each, with a settings
 file of its own, and give each the plugin:
 
     build/tests/ragtime_fake_air &
-    build/app/ragtime --config a.conf --plugin plugins/python/tictactoe &
-    build/app/ragtime --config b.conf --plugin plugins/python/tictactoe &
+    build/app/ragtime --config a.conf --plugin plugins/python/examples/hello &
+    build/app/ragtime --config b.conf --plugin plugins/python/examples/hello &
 
 Set B's host to the second fake host (KISS 8110, commands 8310) in its
 Settings. The two exchange App records on D2G and in ragchews as they
 would on the air, with `--loss PCT` to lose some. With
 `--app-bot tictactoe` the bench adds a bot station that plays
-tic-tac-toe against anyone who invites it.
-
-A plugin's own tests need no Ragtime at all: the Python package's
-`FakeRagtime` plays Ragtime's end of the wire, and two of them paired
-pass each one's sends to the other.
+tic-tac-toe (above) against anyone who invites it.
 
 ## Coming later
 

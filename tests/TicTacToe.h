@@ -1,7 +1,6 @@
-// Tic-tac-toe as the example plugin plays it (app 4, docs/PLUGINS.md,
-// "The example: tic-tac-toe"), for the bench's bot and its test. The
-// plugin itself is Python (plugins/python/tictactoe); this is the same
-// game in the same bytes.
+// Tic-tac-toe, the bench's game (app 4, docs/PLUGINS.md, "The bench's
+// game: tic-tac-toe"), for the bench's bot and its test: a plugin of
+// anyone's that speaks these bytes can play the bot.
 //
 // Each App record's data is one message:
 //   1 game-hi game-lo                 an invitation; the invited plays X

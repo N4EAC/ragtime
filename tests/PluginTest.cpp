@@ -463,6 +463,10 @@ void testOutboxBudget()
     // Room again when the first falls out of the window.
     CHECK(ch.size() == 3 && std::fabs(ch[2].afterS - 600.0) < 1.0);
     CHECK(std::fabs(box.secondsLeft(1000) - 2.0) < 1e-9);
+    // The wait counting down as the clock runs is not news: no new line
+    // for it each second.
+    for (uint64_t ms = 2000; ms < 60000; ms += 1000) CHECK(box.release(c, ms).empty());
+    CHECK(box.takeChanges().empty());
     CHECK(box.release(c, 1000 + limits.windowMs - 1).empty());
     out = box.release(c, 1000 + limits.windowMs);
     CHECK(out.size() == 1 && out[0].id == third);
