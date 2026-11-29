@@ -1369,8 +1369,8 @@ request to this table.
 | 1 | Radio Arcade | https://github.com/tcarwash/radio_arcade |
 | 2 | Pixel QSO | https://github.com/tcarwash/pixelqso |
 | 3 | Telautograph (the whiteboard, planned) | this repository |
-| 4 | Tic-tac-toe (the example plugin) | this repository, `plugins/python/tictactoe/` |
-| `0xF000` to `0xFFFE` | for trying things out, never in a released plugin | |
+| 4 | Tic-tac-toe (the bench's game, PLUGINS.md "The bench's game") | this repository, `tests/TicTacToe.h` |
+| `0xF000` to `0xFFFE` | for trying things out, never in a released plugin (`0xF000`: the Hello example, `plugins/python/examples/hello/`) | |
 | `0xFFFF` | never sent | |
 
 ## Growing the protocol

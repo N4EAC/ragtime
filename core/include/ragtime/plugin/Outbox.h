@@ -220,6 +220,7 @@ private:
         double cost = 0.0;          // airtime spent on it, D2G
         bool reported = false;      // a Queued change has gone for its current why/held
         double afterS = 0.0;
+        uint64_t budgetDueMs = 0;   // when the budget wait last told ends
     };
 
     double costOf(const Send& send) const;
