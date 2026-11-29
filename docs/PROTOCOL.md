@@ -56,6 +56,46 @@ The top nibble of `0xA0` says Ragtime, and the bottom one the protocol
 version, so a version 1 frame opens with `0xA1`. A receiver drops a frame
 whose first byte it doesn't know.
 
+### Plain KISS
+
+A KISS modem that isn't Data2G (Mercury, say) answers `BCAST OPEN` with
+`WRONG`: it has no groups, no ACKMODE and no `MODES` list, and its
+frames are its own size (Mercury's are its listen mode's frame less 3
+bytes; in DATAC3, 123). The station then broadcasts on the modem's KISS
+port 0 itself, and sends no KISS commands there: Mercury takes command
+`0x02` (KISS P) for VARA's raw data and transmits it.
+
+Each broadcast frame (above, up to 255 bytes) goes as 1 to 15 KISS data
+frames (`0x00`, port 0), **segments**, each at most the modem's frame
+size as the operator sets it (Settings > Station, 120 bytes by default):
+
+| Bytes | Field | Meaning |
+| --- | --- | --- |
+| 0-1 | `R` `T` (`0x52 0x54`) | Ragtime's marker: other traffic on port 0 (Reticulum, VARA beacons) is ignored |
+| 2 | frame number | counts up for each frame the station sends, wrapping at 256 |
+| 3 | index, count | high nibble: this segment, from 0; low nibble: how many, 1 to 15 |
+| 4- | data | the frame's next bytes, then, ending the last segment, the CRC |
+
+The data of all the segments in order is the frame and its CRC-16
+(CCITT-FALSE: polynomial `0x1021`, initial value `0xFFFF`, high byte
+first), cut into equal pieces of the segment size less 4, the last
+shorter. A receiver puts segments with the same number and count
+together, in any order, for up to a minute, and keeps the frame only if
+its CRC checks: a frame missing a segment is lost, as a D2G frame is with
+any of its codewords, and one made of two stations' segments is thrown
+out. A segment heard twice before its frame is whole starts that frame
+again. The header is never all zero, so no segment is either.
+
+A burst is **Sent** at the first `PTT OFF` after a `PTT ON` that came once
+it was written, or, from a modem that never says PTT, once its airtime
+and 10 s more have passed; **Not sent** as on data2g-host. The station
+lists one mode, `kiss`: a segment's data bytes a codeword and the
+segment's seconds (Settings > Station, 4 s by default) each, so seal
+windows, repairs and file estimates come out in the modem's airtime. It
+never sends `BCAST MODE`, has no gearshift, and has no Hands, so a check-in
+calls no roll call and a seal opens no Hand window. Only stations on the
+same kind of modem hear each other.
+
 ## Records
 
 Every record has the same outline:

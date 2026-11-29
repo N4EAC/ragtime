@@ -17,6 +17,7 @@ add_library(ragtime_core STATIC
     src/files/Sha256.cpp
     src/link/Data2GLink.cpp
     src/link/HostLink.cpp
+    src/link/PlainKiss.cpp
     src/link/Reconnect.cpp
     src/protocol/Fields.cpp
     src/protocol/Hands.cpp

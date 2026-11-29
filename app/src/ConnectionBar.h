@@ -29,6 +29,8 @@ public:
     explicit ConnectionBar(wxWindow* parent);
 
     void setCallsign(const wxString& callsign);
+    // "Group D2G" on data2g-host, "Plain KISS" on a modem with no groups.
+    void setPlainKiss(bool plain);
     void setNarrow(bool narrow);
     void setPaused(bool paused);
     // The dial, "14.105 MHz · 20 m", in red with "Receive only" when
@@ -67,6 +69,7 @@ private:
     bool twoRows_ = false;
 
     wxStaticText* callsign_ = nullptr;
+    wxStaticText* group_ = nullptr;
     bool held_ = false;
     bool alcWarn_ = false;
     bool swrWarn_ = false;

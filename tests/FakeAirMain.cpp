@@ -9,7 +9,7 @@
 //
 //   ragtime_fake_air [--bots N] [--airtime MS] [--call CALL] [--fade] [--rate BPS]
 //                    [--loss PCT] [--files] [--voice] [--voice-file FILE.sot] [--no-snr] [--no-cut]
-//                    [--no-reasons] [--no-hands] [--lose-headers PCT]
+//                    [--no-reasons] [--no-hands] [--lose-headers PCT] [--plain-kiss [BYTES]]
 //                    [--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-yaesu] [--rig-swr X]
 //                     [--rig-noise DB]]
 //   ragtime_fake_air --replay FILE|FOLDER... [--from TIME] [--speed X]
@@ -53,6 +53,12 @@
 // from before it. The bots' check-ins call the roll, and they check in by
 // Hand to every roll call they hear, yours included (docs/PROTOCOL.md,
 // "Roll calls"); two Hands in one channel collide.
+//
+// --plain-kiss plays a KISS modem that isn't Data2G, as Mercury is, on
+// every host (tests/FakeHost.h): no groups, no Hands, no SNRs, its frames
+// BYTES long (126 by default, Mercury's DATAC3), so Ragtime broadcasts
+// plain KISS on port 0 (docs/PROTOCOL.md, "Plain KISS"). The bots' links
+// learn it as Ragtime does.
 //
 // --rig PORT plays a rigctld on that port (pick another than 4532 where a
 // real one runs): it answers "\chk_vfo" with 0, "f" with the dial,
@@ -914,6 +920,7 @@ int main(int argc, char** argv)
     bool cuts = true;
     bool reasons = true;
     bool hands = true;
+    int plainBytes = 0;     // --plain-kiss: a modem with no Data2G groups, frames this long
     int rigPort = 0;
     uint64_t dialHz = 14105000;
     bool dialHop = false;
@@ -953,6 +960,11 @@ int main(int argc, char** argv)
             reasons = false;
         else if (std::strcmp(argv[i], "--no-hands") == 0)
             hands = false;
+        else if (std::strcmp(argv[i], "--plain-kiss") == 0)
+        {
+            plainBytes = 126;
+            if (i + 1 < argc && argv[i + 1][0] != '-') plainBytes = std::max(24, std::atoi(argv[++i]));
+        }
         else if (std::strcmp(argv[i], "--rig") == 0 && i + 1 < argc)
             rigPort = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--dial") == 0 && i + 1 < argc)
@@ -980,7 +992,7 @@ int main(int argc, char** argv)
         {
             std::fprintf(stderr, "usage: ragtime_fake_air [--bots N] [--airtime MS] [--call CALL] [--fade] "
                                  "[--rate BPS] [--loss PCT] [--files] [--voice] [--voice-file FILE.sot] "
-                                 "[--no-snr] [--no-cut] [--no-reasons] [--no-hands] [--lose-headers PCT] "
+                                 "[--no-snr] [--no-cut] [--no-reasons] [--no-hands] [--lose-headers PCT] [--plain-kiss [BYTES]] "
                                  "[--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-yaesu] [--rig-swr X] "
                                  "[--rig-noise DB]]\n"
                                  "       ragtime_fake_air --replay FILE|FOLDER... [--from 2026-10-25T16:20] "
@@ -1025,6 +1037,7 @@ int main(int argc, char** argv)
         h->setHands(hands);
         h->setHandMs((int)(link::HAND_SECONDS * 1000.0));
         h->setSignalDb(5.0, 2.0);
+        if (plainBytes > 0) h->setPlainKiss(plainBytes);
     }
 
     std::mt19937 random(12345);
@@ -1043,6 +1056,7 @@ int main(int argc, char** argv)
         stations.back()->host.setReasons(reasons);
         stations.back()->host.setHands(hands);
         stations.back()->host.setSignalDb(SIGNAL_DB[(size_t)i % (sizeof(SIGNAL_DB) / sizeof(SIGNAL_DB[0]))], 2.0);
+        if (plainBytes > 0) stations.back()->host.setPlainKiss(plainBytes);
     }
     if (share && !stations.empty())
     {

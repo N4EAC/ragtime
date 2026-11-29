@@ -38,6 +38,10 @@ struct StationPrefs
     std::string host = "127.0.0.1";
     int kissPort = 8100;
     int commandPort = 8300;     // the session data port is the next one
+    // A KISS modem that isn't Data2G (plain KISS, link/PlainKiss.h): its
+    // frame size in bytes and the seconds a frame takes on the air.
+    int plainFrameBytes = 120;
+    double plainFrameSeconds = 4.0;
     std::string receivedFolder; // where files saved from a session go
     std::vector<std::string> autoAccept;   // stations whose files are saved without asking
     bool sealChat = false;      // our broadcast chat is sealed too (files always are)

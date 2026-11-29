@@ -21,6 +21,7 @@ target_sources(ragtime_android_client_test PRIVATE ${PROJECT_SOURCE_DIR}/platfor
 target_link_libraries(ragtime_android_client_test PRIVATE ragtime_image)
 target_include_directories(ragtime_android_client_test PRIVATE ${PROJECT_SOURCE_DIR}/platform/android)
 ragtime_test(ragtime_sha256_test Sha256Test.cpp)
+ragtime_test(ragtime_plain_kiss_test PlainKissTest.cpp)
 ragtime_test(ragtime_parity_test ParityTest.cpp)
 ragtime_test(ragtime_ham_text_test HamTextTest.cpp)
 target_compile_definitions(ragtime_ham_text_test PRIVATE RAGTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
