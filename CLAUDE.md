@@ -498,7 +498,11 @@ into the APK, so rebuild it after changing them.
   running that app ask for it (`Seals::setAppsWanted`), and the plugin
   hears `send.state` `sealed` once the seal has gone. The manifest asks
   (`"seals": true`) and Settings > Plugins' May seal lets it;
-  Telautograph's New board has Seal this board. Tic-tac-toe is only the
+  Telautograph's New board has Seal this board. A late joiner asks a
+  board's owner for it (Request this board, Jeff 2026-11-29: records
+  only, no snapshot file kind and nothing in core): a Request (type 5)
+  with a summary of what it holds, and the owner's operator agreeing,
+  the lacking batches go again as copies on D2G. Tic-tac-toe is only the
   bench's game.
 - Data2G PR #98 (merged 2026-10-23) gives SNRs: on `BCAST HEARD` and
   `MISSED`, and `SN` for the session partner. Ragtime shows them in the
@@ -709,7 +713,7 @@ bench's tic-tac-toe (app 4, `tests/TicTacToe.h`) with anyone
 who invites it, on D2G or in a ragchew; `--app-bot telautograph` has
 it draw a little on Telautograph boards shown to it (sealed on a sealed
 board, so `--loss` brings repairs), and open one of
-its own on D2G (`tests/TelautographBot.h`, its bytes checked against
+its own on D2G, sending what a station that asks for it lacks (`tests/TelautographBot.h`, its bytes checked against
 the plugin's in `ragtime_telautograph_bot_test`). A call
 from host A or B is answered on its second try, and each host says
 `BUSY ON` and `BUSY OFF` around the others' group bursts. The hosts report SNRs,

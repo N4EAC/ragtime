@@ -47,6 +47,16 @@ seals it: what a station heard is what it has.
   (the board's marks then go unsealed). The line under the canvas says
   how many of the operator's batches wait for their seal. In a ragchew
   nothing is sealed: the stream is reliable.
+- **Request this board.** A station that tunes in late to a board on
+  D2G, or missed some of it, can ask its owner for it: Request this
+  board in the board's Board menu, or Request a board from K7ABC on the
+  owner's callsign menu, at most once in two minutes. The line under
+  the canvas says when something is known to be missing. The request
+  carries a summary of what the station holds, and the owner's operator
+  is asked (Send it, or Not now; Board > Answer while it waits). Send it
+  puts what the asker lacks on D2G again as copies, sealed on a sealed
+  board, for anyone else who missed it too. Asked in a ragchew with the
+  owner, it is the ragchew's catch-up, with no question.
 - **Drawn out.** Marks heard are drawn out one after another, each
   from its first point to its last, like a pen at the far end.
 - **Drawing.** Each board has a window of its own. The tools are pen,
@@ -66,9 +76,8 @@ seals it: what a station heard is what it has.
 - **Local only.** Who lists everyone who has drawn. Unticking a name
   hides that station's marks on this screen only.
 
-Coming next: snapshots and Request this board, for a station that tunes
-in late; a Boards tab once plugins have tabs; and the Whiteboards layer
-on Globus.
+Coming next: a Boards tab once plugins have tabs, and the Whiteboards
+layer on Globus.
 
 ## Trying it
 
@@ -90,8 +99,8 @@ too, as `ragtime_telautograph_test`.
 ## The bytes
 
 Each App record's data starts with a type byte: 1 a batch, 2 an
-invitation, 3 a summary, 4 copies. A reader skips a type it doesn't
-know.
+invitation, 3 a summary, 4 copies, 5 a request. A reader skips a type
+it doesn't know.
 
 ### Batches
 
@@ -147,6 +156,7 @@ big-endian, and words are a byte count and HamText.
 | 2 | Invitation | owner, board (2 bytes), the board's title (words, at most 64 bytes) |
 | 3 | Summary | owner, board (2 bytes), a count of authors (1 byte), then for each author: the callsign, the highest batch number held (2 bytes), and a bitmap of batches 1 to that number less one, a bit each, most significant first, 1 for held, in whole bytes |
 | 4 | Copies | a count (1 byte), then for each batch: its author's callsign, the time that orders it (4 bytes, Unix seconds), its length (1 byte) and the batch's bytes |
+| 5 | Request | as a summary: owner, board, then what the asker holds |
 
 An invitation goes to one station (the App record's `to`) with a
 notice, "shows K7ABC the board Field Day antenna", which every Ragtime
@@ -155,6 +165,14 @@ partner's summary of a board sends copies of the batches the partner
 lacks, oldest first, and its own summary if it hasn't yet; the partner
 then does the same. Copies carry batches others made, so each names
 its author and its time, which the record's header can't.
+
+A request goes on D2G to the board's owner (the App record's `to`),
+with a notice, "asks K7ABC for the board Field Day antenna". When the
+asker's summary won't fit one record, the authors it holds fewest
+batches of are left out, and the owner sends all of theirs. The owner,
+if its operator agrees, sends the batches the request lacks as copies
+on D2G, to the asker with a notice, "sends W1AW the board Field Day
+antenna", sealed when the board is.
 
 ### What a board shows
 
@@ -165,7 +183,10 @@ copy, the time the copy names), so the author waits to learn that time
 from Ragtime (`send.state`'s `made`) before ordering its own batch by
 it. Two stations holding the same batches show the same board, whatever
 order they heard them in. A batch is at most 255 bytes wherever it goes,
-so any batch fits one D2G record, or one copy. Sealing is Ragtime's
+so any batch fits one D2G record, or one copy in a ragchew. On a D2G
+board a batch also leaves room for the few bytes a copy puts round it
+(its author's callsign, the time, the length and the record's count),
+so the owner can send any of them again as a copy on D2G. Sealing is Ragtime's
 (the App record's sealed bit, PROTOCOL.md "Apps"), never in these bytes:
 a sealed board says so in its Open entry, and the batches on it are the
 same bytes sealed or not.

@@ -59,6 +59,10 @@ class Gui:
     def ask_new_board(self, call):
         NewBoard(self, call)
 
+    def request_heard(self, board, call):
+        """A station asks for a board of ours: the operator answers."""
+        RequestPrompt(self, board, call)
+
     def board_changed(self, board):
         w = self.windows.get(board.key)
         if w is not None:
@@ -221,6 +225,35 @@ class NewBoard:
             return
         self.top.destroy()
         self.gui.show(board)
+
+
+class RequestPrompt:
+    """Another station asks for a board of ours: send it what it lacks,
+    or not."""
+
+    def __init__(self, gui, board, call):
+        self.gui, self.app, self.board, self.call = gui, gui.app, board, call
+        found = [a for a in self.app.asks(board) if a[0] == call]
+        if not found:
+            return
+        _, batches, size = found[0]
+        self.top = tk.Toplevel(gui.root)
+        self.top.title("Telautograph: %s asks for a board" % call)
+        how = "sealed, on D2G" if self.app.seals(board) else "on D2G"
+        tk.Label(self.top, justify="left", wraplength=420, padx=12, pady=10,
+                 text="%s asks for your board %s.\n\nIt lacks %d batch%s, about %d bytes, which go again %s "
+                      "for anyone to hear, out of your airtime budget."
+                      % (call, board.title, batches, "" if batches == 1 else "es", size, how)).pack(anchor="w")
+        row = tk.Frame(self.top)
+        row.pack(fill="x", padx=12, pady=(0, 10))
+        tk.Button(row, text="Not now", command=lambda: self.answer(False)).pack(side="right")
+        tk.Button(row, text="Send it", default="active", command=lambda: self.answer(True)).pack(side="right", padx=6)
+        self.top.protocol("WM_DELETE_WINDOW", self.top.destroy)
+        _raise(self.top)
+
+    def answer(self, send):
+        self.app.answer_request(self.board, self.call, send)
+        self.top.destroy()
 
 
 class BoardWindow:
@@ -411,6 +444,9 @@ class BoardWindow:
         seals = self.app.seal_words(b)
         if seals:
             parts.append(seals)
+        asks = self.app.request_words(b)
+        if asks:
+            parts.append(asks)
         if b.locator:
             parts.append("pinned at %s" % b.locator)
         if b.closed:
@@ -428,6 +464,15 @@ class BoardWindow:
                       command=lambda: self.app.set_locked(b, not b.locked))
         m.add_command(label="Pin on Globus...", state=state, command=self.place)
         m.add_command(label="Close the board", state=state, command=self.close_board)
+        if mine:
+            for call, batches, size in self.app.asks(b):
+                m.add_command(label="Answer %s's request..." % call,
+                              command=lambda c=call: RequestPrompt(self.gui, b, c))
+        else:
+            m.add_separator()
+            ask = "normal" if self.app.can_request(b) and self.app.request_wait_s(b) == 0 else "disabled"
+            m.add_command(label="Request this board from %s" % b.owner, state=ask,
+                          command=lambda: self.app.request(b))
 
     # --- The mouse --------------------------------------------------------
 

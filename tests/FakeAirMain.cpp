@@ -93,7 +93,8 @@
 // owner draws after (at most every 45 s, eight times); in a ragchew it
 // swaps summaries and sends what the other side lacks; and 90 s in it
 // opens a board of its own on D2G and adds a squiggle every 3 minutes, six
-// times. The two can be given together.
+// times, and sends what a station asking for that board lacks (a
+// Request) as copies. The two can be given together.
 //
 // --replay plays a flight recording's host side back on host A's ports,
 // instead of the air and its bots (tests/ReplayHost.h,
@@ -815,6 +816,19 @@ struct Bot
             telautograph::face(out, x, y, 2);
             out.text(2, 0, {x - 50, y + 50}, std::string("73 de ") + profile.call);
             draw(inSession, from, out, "", now + 5000, b.sealed);
+        }
+        else if (h.type == telautograph::REQUEST && !inSession && h.owner == profile.call && app.to == profile.call)
+        {
+            // A late joiner asks for our board: what it lacks, again, as
+            // copies on D2G (an operator would be asked first).
+            std::set<std::pair<std::string, uint16_t>> theirs;
+            if (!telautograph::Held::readHave(app.data, at, theirs)) return;
+            std::string notice = std::string("sends ") + from + " the board " + profile.call + "'s doodles";
+            for (std::vector<uint8_t>& rec : b.held.copiesFor(theirs, 225))
+            {
+                boardRecord(false, from, std::move(rec), now + 3000, notice, b.sealed);
+                notice.clear();
+            }
         }
         else if (h.type == telautograph::HAVE && inSession)
         {

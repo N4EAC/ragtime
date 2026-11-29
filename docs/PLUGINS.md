@@ -619,6 +619,5 @@ tic-tac-toe (above) against anyone who invites it, and with
 These are planned as additions to version 1, so a plugin written now
 keeps working: plugin tabs (simple HTML pages after Files), layers on
 Globus, Hands (roll calls for an app, with Ragtime timing the window),
-and the two pieces the whiteboard plugin still needs (a file kind for
-whiteboard snapshots, a pick on the globe). A plugin that draws
+and the piece the whiteboard plugin still needs, a pick on the globe. A plugin that draws
 draws in a window of its own; Ragtime gives it no canvas.
