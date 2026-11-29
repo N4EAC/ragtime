@@ -1096,6 +1096,9 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
             case Event::Type::Refused:
                 note_ = "data2g-host refused \"" + e.text + "\"";
                 break;
+            case Event::Type::GroupRefused:
+                note_ = "This modem has no D2G broadcast (it refused BCAST OPEN): broadcasts can't go";
+                break;
             case Event::Type::TxPower:
                 autoAlc_.hostLevel(e.value, now);
                 showMeters();
@@ -1251,11 +1254,18 @@ void MainFrame::showConnection()
     {
         state = "Waiting for your callsign";
     }
+    else if (host_ && host_->state() == HostConnection::State::Connected && link_.groupRefused())
+    {
+        state = "Connected, no D2G broadcast";
+        tip = "The modem on these ports answered BCAST OPEN with WRONG: it has no Data2G broadcast "
+              "groups, so nothing broadcast can go. Ragtime's Broadcast tab needs data2g-host; "
+              "a ragchew (Call) may still work over a VARA-style modem's ports.";
+    }
     else if (host_ && host_->state() == HostConnection::State::Connected && !link_.groupOpen())
     {
         state = "Connected, opening D2G";
     }
-    if (host_ && !host_->lastError().empty()) tip = utf8(host_->lastError());
+    if (tip.empty() && host_ && !host_->lastError().empty()) tip = utf8(host_->lastError());
     if (tip.empty()) tip = "Ragtime talks to a data2g-host you run; it never starts one. Settings > Station";
     hostTip_ = tip;
     wxString text = "data2g-host " + utf8(prefs_.host + ":" + std::to_string(prefs_.commandPort)) + utf8(DOT) + state;
@@ -2585,6 +2595,7 @@ bool MainFrame::sendTyped(const std::string& typed)
 
 std::string MainFrame::whyNoPing(const std::string& call) const
 {
+    if (!prefs_.callsign.empty() && link_.groupRefused()) return "this modem has no D2G broadcast";
     if (prefs_.callsign.empty() || !link_.groupOpen()) return "not on D2G";
     if (held_) return "receive only";
     // A session holds the group, ours or theirs.

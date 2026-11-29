@@ -68,12 +68,55 @@ void HostLink::commandUp(uint64_t nowMs)
     sendLine(settings_.narrow ? "BW500" : "BW2300", OK, nowMs);
     sendLine(std::string("BCAST OPEN ") + GROUP + " FROM " + call, BCAST_PORT, nowMs);
     sendLine("MODES", MODES, nowMs);
-    std::vector<uint8_t> persist = kissEncodeCommand(0, KISS_PERSIST, KISS_P);
-    kissOut_.insert(kissOut_.end(), persist.begin(), persist.end());
-    // Each heard burst's Hand reference ahead of its frames (Data2G PR
-    // #146); a host from before it reads no command it knows.
-    std::vector<uint8_t> refs = kissEncodeRefs(true);
-    kissOut_.insert(kissOut_.end(), refs.begin(), refs.end());
+    // KISS P and REFS ON wait for the group (groupOpened): another
+    // program on these ports may not read them as data2g-host does.
+}
+
+void HostLink::groupOpened(int port)
+{
+    // Only data2g-host gives a BCAST PORT, so only it is sent KISS
+    // commands. A KISS modem that isn't Data2G may take KISS command 0x02
+    // for data, as Mercury does (VARA's raw data), and key the radio
+    // with it.
+    if (groupPort_ < 0)
+    {
+        std::vector<uint8_t> persist = kissEncodeCommand(0, KISS_PERSIST, KISS_P);
+        kissOut_.insert(kissOut_.end(), persist.begin(), persist.end());
+        // Each heard burst's Hand reference ahead of its frames (Data2G PR
+        // #146); a host from before it reads no command it knows.
+        std::vector<uint8_t> refs = kissEncodeRefs(true);
+        kissOut_.insert(kissOut_.end(), refs.begin(), refs.end());
+    }
+    groupPort_ = port;
+    groupRefused_ = false;
+    Event e;
+    e.type = Event::Type::GroupOpen;
+    e.number = port;
+    emit(e);
+}
+
+void HostLink::groupRefusedByHost()
+{
+    // A modem with no Data2G groups (Mercury, say) answers BCAST OPEN with
+    // WRONG. Nothing can be broadcast through it: what waits goes Not sent
+    // now, and so does whatever is broadcast after, rather than waiting
+    // for a port that never comes.
+    if (groupRefused_) return;
+    groupRefused_ = true;
+    Event e;
+    e.type = Event::Type::GroupRefused;
+    emit(e);
+    dropRefused();
+}
+
+void HostLink::dropRefused()
+{
+    if (!groupRefused_ || groupPort_ >= 0) return;
+    while (!bursts_.empty() && bursts_.front().state == BurstState::Queued)
+    {
+        setBurst(bursts_.front(), BurstState::NotSent);
+        bursts_.pop_front();
+    }
 }
 
 void HostLink::commandDown(uint64_t nowMs)
@@ -99,6 +142,7 @@ void HostLink::commandDown(uint64_t nowMs)
         e.type = Event::Type::GroupClosed;
         emit(e);
     }
+    groupRefused_ = false;
     groupMode_.clear();
     // The host may have been keyed: whatever keys with it (the TX lamp,
     // Ragtime keying the rig) hears that it no longer is.
@@ -358,7 +402,11 @@ void HostLink::onLine(const std::string& line, uint64_t nowMs)
                 e.type = Event::Type::Refused;
                 e.text = a.command;
                 emit(e);
-                if (a.answer == BCAST_PORT) break;
+                if (a.answer == BCAST_PORT)
+                {
+                    groupRefusedByHost();
+                    break;
+                }
                 // A call the host won't make.
                 if (a.command.compare(0, 8, "CONNECT ") == 0 && session_ == SessionState::Calling)
                 {
@@ -372,11 +420,7 @@ void HostLink::onLine(const std::string& line, uint64_t nowMs)
         case Type::BcastPort:
         {
             if (!awaiting_.empty() && awaiting_.front().answer == BCAST_PORT) popAwaiting();
-            groupPort_ = c.number;
-            Event e;
-            e.type = Event::Type::GroupOpen;
-            e.number = c.number;
-            emit(e);
+            groupOpened(c.number);
             break;
         }
         case Type::ModeLine:
@@ -835,6 +879,7 @@ bool HostLink::mayGo(const Burst& burst, uint64_t nowMs) const
 // Hands the host the next burst, once it has none of ours.
 void HostLink::pump(uint64_t nowMs)
 {
+    dropRefused();
     Burst* burst = current();
     if (burst == nullptr || burst->state != BurstState::Queued || modeAsked_ || listenAsked_) return;
     if (!commandUp_ || groupPort_ < 0 || paused_) return;

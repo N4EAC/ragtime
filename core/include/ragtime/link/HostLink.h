@@ -6,7 +6,10 @@
 //
 // What it does:
 // - Opening: MYCALL, CHAT ON, DATA2G ON, LISTEN, BW500 or BW2300, BCAST
-//   OPEN D2G FROM <call>, then MODES. DATA2G ON (Data2G PR #118) asks for
+//   OPEN D2G FROM <call>, then MODES; KISS P and REFS ON on the KISS
+//   port once BCAST PORT comes. A modem that answers BCAST OPEN with WRONG
+//   has no Data2G groups (Mercury, say): broadcasts there are Not sent at
+//   once (groupRefused), and sessions may still work. DATA2G ON (Data2G PR #118) asks for
 //   host byte offsets in CLEANTXBUFFER's answers; a host from before it
 //   answers WRONG, which is not refused, and sessions there go without
 //   cuts. Once the host takes it, TIMEOUT and TXPOWER (Data2G PR #122)
@@ -107,6 +110,8 @@ public:
         {
             GroupOpen,          // the D2G port is open: number
             GroupClosed,
+            GroupRefused,       // the host answered BCAST OPEN with WRONG: no
+                                // Data2G groups there (another KISS modem)
             ModesChanged,       // modes() has a new list
             Ptt,                // on
             Busy,               // on
@@ -355,6 +360,11 @@ public:
     bool commandConnected() const { return commandUp_; }
     // The D2G group is open: broadcasts can go.
     bool groupOpen() const { return groupPort_ >= 0; }
+    // The host refused BCAST OPEN: it has no Data2G groups (a KISS modem
+    // that isn't Data2G, such as Mercury), so nothing broadcast can go,
+    // and every burst is Not sent at once. Sessions may still work over
+    // its VARA ports.
+    bool groupRefused() const { return groupRefused_; }
     int groupPort() const { return groupPort_; }
     const std::string& groupMode() const { return groupMode_; }
     const std::vector<ModeInfo>& modes() const { return modes_; }
@@ -405,6 +415,9 @@ private:
     void finishSession(SessionEnd end, const CommandEvent::Disconnect& why = CommandEvent::Disconnect());
     void sendIdleTimeout(uint64_t nowMs);
     void heldChanged();
+    void groupOpened(int port);
+    void groupRefusedByHost();
+    void dropRefused();
     void askSn(uint64_t nowMs);
     Burst* current();
     void emit(Event event) { events_.push_back(std::move(event)); }
@@ -455,6 +468,7 @@ private:
     std::vector<std::string> channelsComing_;  // the MODES answer's CHANNELS
 
     int groupPort_ = -1;
+    bool groupRefused_ = false;         // BCAST OPEN answered WRONG
     std::string groupMode_;
     std::vector<ModeInfo> modes_;
     bool ptt_ = false;

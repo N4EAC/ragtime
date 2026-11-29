@@ -152,6 +152,51 @@ void testTheOpening()
     CHECK(link.takeCommandOutput().empty());
 }
 
+// A KISS modem that isn't Data2G (Mercury, as issue #171 found it) answers
+// DATA2G ON and BCAST OPEN with WRONG: no KISS commands go to it, and
+// broadcasts are Not sent at once instead of waiting for ever.
+void testAModemWithNoGroups()
+{
+    HostLink link({"sp2ong", true, false});
+    link.commandUp(0);
+    link.takeCommandOutput();
+    // Nothing on the KISS port until the host opens the group: Mercury
+    // sends KISS command 0x02 (KISS P) on the air as data.
+    CHECK(link.takeKissOutput().empty());
+    uint64_t early = link.broadcast({{0x01, 0x02}}, "", 10);
+    CHECK(early != 0 && link.burstState(early) == BurstState::Queued);
+
+    say(link, "OK\rOK\rWRONG\rOK\rOK\rWRONG\rMODE 1 DATAC3\rOK\r", 20);
+    CHECK(!link.groupOpen());
+    CHECK(link.groupRefused());
+    std::vector<HostLink::Event> events = link.takeEvents();
+    CHECK(hasEvent(events, Type::GroupRefused));
+    CHECK(hasEvent(events, Type::Refused));
+    CHECK(!hasEvent(events, Type::GroupOpen));
+    CHECK(link.burstState(early) == BurstState::NotSent);
+    CHECK(link.takeKissOutput().empty());
+
+    // What is broadcast after goes Not sent at once, with nothing written.
+    uint64_t later = link.broadcast({{0x03}}, "qpsk-r1/3", 30);
+    CHECK(later != 0 && link.burstState(later) == BurstState::NotSent);
+    CHECK(link.outgoing().empty());
+    CHECK(link.takeKissOutput().empty());
+    std::string out = link.takeCommandOutput();
+    CHECK(out.find("BCAST MODE") == std::string::npos);
+
+    // The ports again, to data2g-host this time: refused no longer.
+    link.commandDown(40);
+    CHECK(!link.groupRefused());
+    link.commandUp(50);
+    link.takeCommandOutput();
+    say(link, "OK\rOK\rOK\rOK\rOK\rBCAST PORT 1\r", 60);
+    CHECK(link.groupOpen() && !link.groupRefused());
+    std::vector<uint8_t> up = {0xC0, KISS_PERSIST, HostLink::KISS_P, 0xC0};
+    std::vector<uint8_t> refs = kissEncodeRefs(true);
+    up.insert(up.end(), refs.begin(), refs.end());
+    CHECK(link.takeKissOutput() == up);
+}
+
 void testReports()
 {
     HostLink link = opened(0);
@@ -960,6 +1005,7 @@ void testHands()
 int main()
 {
     testTheOpening();
+    testAModemWithNoGroups();
     testReports();
     testSnrReports();
     testABurstGoesInItsMode();
