@@ -1,0 +1,258 @@
+// A plugin's messages on their way out (docs/PLUGINS.md, "Sending" and
+// "The airtime budget"): each one checked, numbered, held or queued, let
+// go to Ragtime's chat when it may go, and followed until it is on the
+// air, delivered or rejected. Every change of state is kept for the
+// plugin to hear as send.state.
+//
+// The budget lives here, where a plugin can't reach it: seconds of
+// airtime on D2G in a sliding window, at most one burst the operator
+// didn't just ask for every so often, and nothing (but answers) once
+// the operator has been away a while.
+//
+// No clock and no sockets: the time is passed in, and the app hands what
+// release() gives to BroadcastChat or SessionChat, then reports back.
+#ifndef RAGTIME_PLUGIN_OUTBOX_H
+#define RAGTIME_PLUGIN_OUTBOX_H
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ragtime::plugin
+{
+
+enum class Path
+{
+    Broadcast,  // on D2G
+    Session,    // in the ragchew, to its partner
+};
+
+enum class SendState
+{
+    Accepted,
+    Queued,
+    Transmitted,
+    Delivered,
+    Rejected,
+};
+
+// What a queued message waits for.
+enum class QueuedWhy
+{
+    Channel,    // its burst, or the host
+    Budget,     // the plugin's airtime budget
+    Session,    // the ragchew's stream, busy with a file
+    Held,       // a hold: see Hold
+};
+
+// Why sending is held (docs/PLUGINS.md, "Why sending is held").
+enum class Hold
+{
+    None,
+    Paused,         // the operator paused sending
+    ReceiveOnly,    // the dial is outside the data segments
+    SwrTrip,
+    Away,           // nobody has used the plugin for a while
+    Automatic,      // the station is marked automatic
+    TurnedOff,      // the operator turned the plugin's sending off
+    HostDown,       // no data2g-host
+};
+
+enum class Reason
+{
+    None,
+    TooBig,
+    BadTo,
+    BadNotice,
+    BadApp,
+    Budget,
+    QueueFull,
+    HostDown,
+    NoSession,
+    SessionEnded,
+    Held,
+    NotSent,
+    Stopped,
+};
+
+enum class Retry
+{
+    No,
+    After,
+    WhenReady,
+};
+
+// The words on the wire.
+const char* pathName(Path path);
+const char* stateName(SendState state);
+const char* whyName(QueuedWhy why);
+const char* holdName(Hold hold);        // "" for None
+const char* reasonName(Reason reason);  // "" for None
+const char* retryName(Retry retry);
+// The retry hint that goes with a reason.
+Retry retryFor(Reason reason);
+
+// What Ragtime says about the link, as release() and submit() see it.
+struct Conditions
+{
+    std::string callsign;           // ours; empty: nothing can go
+    bool hostUp = false;
+    Hold held = Hold::None;         // the station's hold on every plugin (Paused to TurnedOff)
+    bool sessionUp = false;
+    std::string partner;
+    bool sessionBusy = false;       // the stream is busy with a file and this plugin has had its half
+};
+
+struct Limits
+{
+    double seconds = 60.0;                  // airtime on D2G in the window
+    uint64_t windowMs = 10 * 60 * 1000;
+    uint64_t unpromptedGapMs = 30 * 1000;   // between bursts the operator didn't just ask for
+    uint64_t promptedMs = 10 * 1000;        // a send this soon after the operator acted is theirs
+    uint64_t presentMs = 10 * 60 * 1000;    // the operator counts as present this long
+    uint64_t answerMs = 2 * 60 * 1000;      // a send this soon after hearing the far end is an answer
+    size_t maxWaiting = 8;
+    uint64_t heldMaxMs = 2 * 60 * 1000;     // held this long, a message is rejected
+};
+
+struct Send
+{
+    Path path = Path::Broadcast;
+    std::string to;
+    std::vector<uint8_t> data;
+    std::string notice;
+    bool start = false;
+};
+
+// One message let go: the app makes an App record of it.
+struct Release
+{
+    uint64_t id = 0;
+    Send send;
+};
+
+struct Submitted
+{
+    uint64_t id = 0;
+    SendState state = SendState::Accepted;  // or Rejected
+    Reason reason = Reason::None;
+    Retry retry = Retry::No;
+    double afterS = 0.0;
+};
+
+// A message's new state, for send.state.
+struct Change
+{
+    uint64_t id = 0;
+    SendState state = SendState::Queued;
+    QueuedWhy why = QueuedWhy::Channel;     // Queued
+    Hold held = Hold::None;                 // Queued, why Held
+    Reason reason = Reason::None;           // Rejected
+    Retry retry = Retry::No;                // Rejected
+    double afterS = 0.0;                    // Queued for the budget, or Rejected with Retry::After
+    uint32_t time = 0;                      // Transmitted: Unix seconds
+};
+
+class Outbox
+{
+public:
+    explicit Outbox(Limits limits = Limits());
+
+    void setLimits(const Limits& limits) { limits_ = limits; }
+    const Limits& limits() const { return limits_; }
+    // The most bytes of data (and notice with its length byte) a message
+    // may carry on each path: Room.h's figures, capped at the plugin's own.
+    void setRoom(size_t broadcast, size_t session)
+    {
+        roomBroadcast_ = broadcast;
+        roomSession_ = session;
+    }
+    // Seconds of airtime a message with so many bytes takes on D2G at the
+    // gear in use; none set, a byte a second (a slow gear's order).
+    void setAirtime(std::function<double(size_t bytes)> secondsFor) { airtime_ = std::move(secondsFor); }
+
+    // The operator used the plugin (its menu, tab or window).
+    void operatorActive(uint64_t nowMs);
+    // A message for the plugin came from the far end: answers may go for
+    // a while, even with the operator away.
+    void heardForMe(uint64_t nowMs);
+    bool operatorPresent(uint64_t nowMs) const;
+
+    Submitted submit(Send send, const Conditions& now, uint64_t nowMs);
+    // The messages that may go now, oldest first on each path. Each stays
+    // here, queued, until transmitted() or failed().
+    std::vector<Release> release(const Conditions& now, uint64_t nowMs);
+    void transmitted(uint64_t id, uint32_t timeS);
+    void delivered(uint64_t id);
+    // The app couldn't send it after all: NotSent (the host dropped it, or
+    // two minutes passed), SessionEnded, HostDown. Its airtime is given back.
+    void failed(uint64_t id, Reason reason, uint64_t nowMs);
+    // The ragchew ended: session messages not yet on the air are rejected.
+    // Returns those transmitted and never delivered.
+    std::vector<uint64_t> sessionEnded();
+    // Holds that have lasted too long end in rejection.
+    void tick(uint64_t nowMs);
+    // The plugin is going: everything not on the air is rejected.
+    void stop();
+
+    std::vector<Change> takeChanges();
+    // Airtime the plugin may still use on D2G, now.
+    double secondsLeft(uint64_t nowMs) const;
+    // Messages not yet on the air.
+    size_t waiting() const;
+
+private:
+    struct Entry
+    {
+        uint64_t id = 0;
+        Send send;
+        SendState state = SendState::Queued;
+        QueuedWhy why = QueuedWhy::Channel;
+        Hold held = Hold::None;
+        bool withHost = false;      // let go to the chat
+        bool prompted = false;      // the operator had just acted
+        bool answer = false;        // the far end had just been heard
+        uint64_t heldSinceMs = 0;   // when its current hold began, or 0
+        double cost = 0.0;          // airtime spent on it, D2G
+        bool reported = false;      // a Queued change has gone for its current why/held
+        double afterS = 0.0;
+    };
+
+    double costOf(const Send& send) const;
+    void prune(uint64_t nowMs);
+    // How long until secondsLeft() reaches need, in ms.
+    uint64_t waitFor(double need, uint64_t nowMs) const;
+    void queue(Entry& e, QueuedWhy why, Hold held, double afterS, uint64_t nowMs);
+    void reject(Entry& e, Reason reason, double afterS = 0.0);
+    Entry* find(uint64_t id);
+    void dropSettled();
+
+    Limits limits_;
+    size_t roomBroadcast_ = 0;
+    size_t roomSession_ = 0;
+    std::function<double(size_t)> airtime_;
+    std::deque<Entry> entries_;
+    struct Spent
+    {
+        uint64_t ms = 0;
+        double seconds = 0.0;
+        uint64_t id = 0;
+    };
+    std::deque<Spent> spent_;       // within the window, oldest first
+    uint64_t nextId_ = 1;
+    bool activeEver_ = false;
+    uint64_t activeMs_ = 0;
+    bool heardEver_ = false;
+    uint64_t heardMs_ = 0;
+    bool unpromptedEver_ = false;
+    uint64_t unpromptedMs_ = 0;
+    std::vector<Change> changes_;
+};
+
+} // namespace ragtime::plugin
+
+#endif

@@ -250,6 +250,21 @@ protected:
                  << "</tr></table>";
             return html;
         }
+        if (m->kind == Message::Kind::Note)
+        {
+            // A plugin's line, in italics under the plugin's name.
+            std::string line = m->from.empty() ? m->text : m->from + " " + m->text;
+            if (!m->appName.empty()) line += " \xc2\xb7 " + m->appName;
+            wxString html;
+            html << "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"2\"><tr>"
+                 << "<td width=\"" << BADGE_ROOM << "\" valign=\"top\"></td>"
+                 << "<td valign=\"top\" nowrap><font" << colour(secondaryText()) << ">" << clock(m->atMs)
+                 << "</font></td>"
+                 << "<td valign=\"top\" width=\"100%\"><font" << colour(secondaryText()) << "><i>"
+                 << htmlEscape(line) << "</i></font></td>"
+                 << "</tr></table>";
+            return html;
+        }
         wxString what = htmlEscape(m->text);
         if (m->kind == Message::Kind::File) what = (m->voice ? "<i>Voice</i>&nbsp; " : "<i>File</i>&nbsp; ") + what;
 
@@ -1046,5 +1061,6 @@ void SessionPage::showMenu(int row)
             e.Skip();
         }
     });
+    if (!m->ours && !m->from.empty() && !reviewing && onLineMenu_) onLineMenu_(menu, m->from);
     PopupMenu(&menu);
 }

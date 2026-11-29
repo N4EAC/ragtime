@@ -50,11 +50,11 @@ AndroidClient::AndroidClient(const std::string& call, const std::string& locator
     if (savedNumber_ > 0xffffff) savedNumber_ = 0;
     broadcast_.setSettings({link_.settings().callsign, locator, true, "Ragtime Android " + version, false,
                            protocol::TAKES_TEXT | protocol::TAKES_STATUS | protocol::TAKES_SEALS | protocol::TAKES_PINGS |
-                           protocol::TAKES_SESSION_FILES | protocol::TAKES_BROADCAST_FILES}, savedNumber_);
+                           protocol::TAKES_SESSION_FILES | protocol::TAKES_BROADCAST_FILES, {}}, savedNumber_);
     broadcastLog_.setPath(directory_ + "/broadcast.log");
     broadcast_.setLog(&broadcastLog_, now);
     session_.setSettings({link_.settings().callsign, locator, true, "Ragtime Android " + version,
-                         protocol::TAKES_TEXT | protocol::TAKES_STATUS | protocol::TAKES_SESSION_FILES});
+                         protocol::TAKES_TEXT | protocol::TAKES_STATUS | protocol::TAKES_SESSION_FILES, {}});
     sessionLog_.setFolder(directory_ + "/sessions");
     session_.setLog(&sessionLog_);
     session_.setTraffic(&fileTraffic_);

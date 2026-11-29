@@ -24,12 +24,23 @@ add_library(ragtime_core STATIC
     src/protocol/Records.cpp
     src/protocol/Stream.cpp
     src/text/HamText.cpp
+    # JSON, for the gearbox thresholds and the plugins' JSON-RPC.
+    src/json/Json.cpp
+    # Plugins (docs/PLUGINS.md): their JSON-RPC, manifests, menus, and the
+    # outbox with its send states and airtime budget.
+    src/plugin/Base64.cpp
+    src/plugin/Link.cpp
+    src/plugin/Manifest.cpp
+    src/plugin/Menu.cpp
+    src/plugin/Outbox.cpp
+    src/plugin/Room.cpp
+    src/plugin/Rpc.cpp
+    src/plugin/Switchboard.cpp
     # Package C: Globus, the globe (projection, Natural Earth tables, light).
     src/globus/Globe.cpp
     src/globus/Sun.cpp
     # Package D (gearbox model): src/gearbox/.
     src/gearbox/Gearbox.cpp
-    src/gearbox/Json.cpp
     src/gearbox/Submodes.cpp
     # Package E: the station list and the Broadcast tab's engine.
     src/broadcast/BroadcastChat.cpp

@@ -1,0 +1,622 @@
+#include "PluginHost.h"
+
+#include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <wx/dir.h>
+#include <wx/filename.h>
+#include <wx/process.h>
+#include <wx/stream.h>
+#include <wx/utils.h>
+
+#include "HostConnection.h"
+#include "Prefs.h"
+
+using namespace ragtime;
+
+// A plugin's process. wx tells it when the process ends; it tells its
+// host, then goes.
+class PluginProcess : public wxProcess
+{
+public:
+    explicit PluginProcess(PluginHost* host) : wxProcess(wxPROCESS_REDIRECT), host_(host) {}
+
+    void OnTerminate(int pid, int status) override
+    {
+        (void)pid;
+        if (host_ != nullptr) host_->processEnded(this, status);
+        delete this;
+    }
+
+    // The host is going: the process ends on its own.
+    void orphan() { host_ = nullptr; }
+
+private:
+    PluginHost* host_;
+};
+
+namespace
+{
+
+std::string utf8(const wxString& s)
+{
+    return std::string(s.utf8_str());
+}
+
+bool readFile(const wxString& path, std::string& out)
+{
+    wxFile f;
+    if (!wxFileName::FileExists(path) || !f.Open(path)) return false;
+    wxFileOffset length = f.Length();
+    if (length < 0 || length > 64 * 1024) return false;
+    out.resize((size_t)length);
+    return length == 0 || f.Read(&out[0], (size_t)length) == length;
+}
+
+// Reads what a stream has ready, a byte at a time, into partial lines;
+// each whole line goes to line().
+template <typename Fn>
+void drain(wxInputStream* in, bool (wxProcess::*available)() const, wxProcess* process, std::string& partial,
+           Fn line)
+{
+    if (in == nullptr) return;
+    // A plugin that writes without end doesn't keep the window.
+    for (size_t n = 0; n < 256 * 1024 && (process->*available)(); n++)
+    {
+        int c = in->GetC();
+        if (in->LastRead() == 0) break;
+        if (c == '\n')
+        {
+            if (!partial.empty() && partial.back() == '\r') partial.pop_back();
+            line(partial);
+            partial.clear();
+        }
+        else if (partial.size() < 1024 * 1024)
+        {
+            partial.push_back((char)c);
+        }
+    }
+}
+
+} // namespace
+
+PluginHost::PluginHost(Hooks hooks)
+    : hooks_(std::move(hooks)), board_([this]() {
+          plugin::Switchboard::Air air = hooks_.air;
+          air.startWanted = [this](uint16_t app) { return startWanted(app); };
+          return air;
+      }()),
+      timer_(this)
+{
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { tick(); });
+    timer_.Start(TICK_MS);
+}
+
+PluginHost::~PluginHost()
+{
+    stopAll();
+}
+
+const char* PluginHost::stateName(State state)
+{
+    switch (state)
+    {
+        case State::Off:
+            return "Off";
+        case State::Waiting:
+            return "Starts when needed";
+        case State::Starting:
+            return "Starting";
+        case State::Running:
+            return "Running";
+        case State::NotAnswering:
+            return "Not answering";
+        case State::Stopping:
+            return "Stopping";
+        case State::Stopped:
+            return "Stopped";
+        case State::Broken:
+            return "Can't start";
+    }
+    return "";
+}
+
+PluginHost::Plugin* PluginHost::find(const std::string& id)
+{
+    for (auto& p : plugins_)
+    {
+        if (p->manifest.id == id) return p.get();
+    }
+    return nullptr;
+}
+
+void PluginHost::scan()
+{
+    std::vector<std::pair<std::string, bool>> folders;   // folder, dev
+    for (const std::string& f : devPlugins())
+    {
+        wxFileName dir = wxFileName::DirName(wxString::FromUTF8(f));
+        dir.MakeAbsolute();
+        folders.push_back({utf8(dir.GetPath()), true});
+    }
+    wxString root = wxString::FromUTF8(pluginsDir());
+    if (wxDir::Exists(root))
+    {
+        wxDir dir(root);
+        wxString name;
+        for (bool more = dir.GetFirst(&name, wxEmptyString, wxDIR_DIRS); more; more = dir.GetNext(&name))
+            folders.push_back({utf8(wxFileName::DirName(root + wxFileName::GetPathSeparator() + name).GetPath()), false});
+    }
+
+    for (const auto& [folder, dev] : folders)
+    {
+        bool known = false;
+        for (const auto& p : plugins_) known = known || p->folder == folder;
+        if (known) continue;
+        auto p = std::make_unique<Plugin>();
+        p->folder = folder;
+        p->dev = dev;
+        std::string text;
+        wxFileName json(wxString::FromUTF8(folder), "plugin.json");
+        if (!readFile(json.GetFullPath(), text))
+        {
+            p->manifestError = "no plugin.json there";
+        }
+        else if (!plugin::parseManifest(text, p->manifest, p->manifestError))
+        {
+            p->manifest = plugin::Manifest();
+        }
+        else if (!dev && p->manifest.id != utf8(wxFileName::DirName(wxString::FromUTF8(folder)).GetDirs().Last()))
+        {
+            p->manifestError = "its id, " + p->manifest.id + ", isn't its folder's name";
+        }
+        else if (find(p->manifest.id) != nullptr)
+        {
+            // --plugin wins over one installed with the same id.
+            continue;
+        }
+        if (p->manifest.id.empty())
+        {
+            wxFileName dir = wxFileName::DirName(wxString::FromUTF8(folder));
+            p->manifest.id = utf8(dir.GetDirs().empty() ? wxString(folder) : dir.GetDirs().Last());
+            p->manifest.name = p->manifest.id;
+        }
+        if (!p->manifestError.empty())
+        {
+            p->state = State::Broken;
+            p->problem = p->manifestError;
+        }
+        else
+        {
+            p->on = dev || pluginOn(p->manifest.id);
+            p->sends = dev || pluginSends(p->manifest.id);
+            p->state = p->on ? State::Waiting : State::Off;
+        }
+        plugins_.push_back(std::move(p));
+        Plugin& added = *plugins_.back();
+        if (added.state == State::Waiting && added.manifest.start == plugin::Manifest::Start::WithRagtime)
+            start(added, "with Ragtime");
+    }
+    if (hooks_.changed) hooks_.changed();
+}
+
+std::vector<uint16_t> PluginHost::runningApps() const
+{
+    std::vector<uint16_t> apps;
+    for (const auto& p : plugins_)
+    {
+        if (p->link && p->link->started()
+            && std::find(apps.begin(), apps.end(), p->manifest.app) == apps.end())
+            apps.push_back(p->manifest.app);
+    }
+    std::sort(apps.begin(), apps.end());
+    if (apps.size() > protocol::MAX_HELLO_APPS) apps.resize(protocol::MAX_HELLO_APPS);
+    return apps;
+}
+
+void PluginHost::setState(Plugin& p, State state)
+{
+    if (p.state == state) return;
+    p.state = state;
+    if (hooks_.changed) hooks_.changed();
+}
+
+void PluginHost::setOn(const std::string& id, bool on)
+{
+    Plugin* p = find(id);
+    if (p == nullptr || p->state == State::Broken) return;
+    p->on = on;
+    if (!p->dev) setPluginOn(id, on);
+    if (!on)
+    {
+        if (p->process != nullptr)
+            stop(*p, false);
+        else
+            setState(*p, State::Off);
+        return;
+    }
+    p->crashes = 0;
+    p->problem.clear();
+    if (p->process == nullptr)
+    {
+        setState(*p, State::Waiting);
+        if (p->manifest.start == plugin::Manifest::Start::WithRagtime) start(*p, "switched on");
+    }
+}
+
+void PluginHost::setSends(const std::string& id, bool sends)
+{
+    Plugin* p = find(id);
+    if (p == nullptr) return;
+    p->sends = sends;
+    if (!p->dev) setPluginSends(id, sends);
+    if (hooks_.changed) hooks_.changed();
+}
+
+void PluginHost::restart(const std::string& id)
+{
+    Plugin* p = find(id);
+    if (p == nullptr || p->state == State::Broken || !p->on) return;
+    p->crashes = 0;
+    p->problem.clear();
+    if (p->process != nullptr)
+        stop(*p, true);
+    else
+        start(*p, "restarted");
+}
+
+plugin::Link::Callbacks PluginHost::callbacksFor(Plugin& p)
+{
+    plugin::Link::Callbacks cb;
+    Plugin* pp = &p;
+    cb.write = [pp](const std::string& line) {
+        if (pp->process == nullptr) return;
+        wxOutputStream* out = pp->process->GetOutputStream();
+        if (out != nullptr) out->Write(line.data(), line.size());
+    };
+    cb.requestCall = [this, pp](const std::string& call, const std::string& why) {
+        // The prompt says which plugin asks: "Tic-tac-toe asks: for a game".
+        std::string line = (pp->manifest.name.empty() ? pp->manifest.id : pp->manifest.name) + " asks"
+                           + (why.empty() ? std::string() : ": " + why);
+        return hooks_.requestCall ? hooks_.requestCall(call, line) : std::string("busy");
+    };
+    cb.chatNote = [this, pp](const std::string& tab, const std::string& text, const std::string& call) {
+        if (hooks_.chatNote) hooks_.chatNote(tab, text, call, pp->manifest.name);
+    };
+    cb.menuChanged = [this]() {
+        if (hooks_.changed) hooks_.changed();
+    };
+    return cb;
+}
+
+void PluginHost::start(Plugin& p, const std::string& why)
+{
+    if (p.process != nullptr || p.state == State::Broken || !p.on || closing_) return;
+    std::vector<std::wstring> args;
+    args.push_back(wxString::FromUTF8(plugin::resolveProgram(p.manifest.run[0], p.folder)).ToStdWstring());
+    for (size_t i = 1; i < p.manifest.run.size(); i++) args.push_back(wxString::FromUTF8(p.manifest.run[i]).ToStdWstring());
+    std::vector<const wchar_t*> argv;
+    for (const std::wstring& a : args) argv.push_back(a.c_str());
+    argv.push_back(nullptr);
+
+    wxFileName data = wxFileName::DirName(wxString::FromUTF8(pluginDataDir()));
+    data.AppendDir(wxString::FromUTF8(p.manifest.id));
+    data.Mkdir(wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
+
+    wxExecuteEnv env;
+    wxGetEnvMap(&env.env);
+    env.env["RAGTIME_PLUGIN_API"] = std::to_string(plugin::API_VERSION);
+    env.env["RAGTIME_PLUGIN_DIR"] = wxString::FromUTF8(p.folder);
+    env.env["RAGTIME_DATA_DIR"] = data.GetPath();
+    env.cwd = wxString::FromUTF8(p.folder);
+
+    p.outLine.clear();
+    p.errLine.clear();
+    p.link = std::make_unique<plugin::Link>(p.manifest, callbacksFor(p));
+    if (hooks_.airtime) p.link->outbox().setAirtime(hooks_.airtime);
+    // Its hello is answered with the station as it is now.
+    if (hooks_.station) station_ = hooks_.station();
+    p.link->setStation(station_);
+    p.process = new PluginProcess(this);
+    p.pid = wxExecute(argv.data(), wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE, p.process, &env);
+    if (p.pid <= 0)
+    {
+        delete p.process;
+        p.process = nullptr;
+        p.link.reset();
+        p.problem = "couldn't start " + p.manifest.run[0];
+        setState(p, State::Broken);
+        return;
+    }
+    board_.add(p.link.get());
+    logLine(p, "-- started " + why);
+    setState(p, State::Starting);
+}
+
+void PluginHost::stop(Plugin& p, bool restartAfter)
+{
+    if (p.process == nullptr) return;
+    p.restartAfterStop = restartAfter;
+    if (p.link) p.link->shutdown();
+    p.stopByMs = HostConnection::nowMs() + STOP_WAIT_MS;
+    setState(p, State::Stopping);
+}
+
+void PluginHost::logLine(Plugin& p, const std::string& line)
+{
+    p.log.push_back(line);
+    while (p.log.size() > LOG_LINES) p.log.pop_front();
+}
+
+void PluginHost::readOutput(Plugin& p, uint64_t nowMs)
+{
+    if (p.process == nullptr) return;
+    drain(p.process->GetInputStream(), &wxProcess::IsInputAvailable, p.process, p.outLine,
+          [&](const std::string& line) {
+              if (p.link) p.link->onLine(line, nowMs);
+          });
+    if (p.process == nullptr) return;
+    drain(p.process->GetErrorStream(), &wxProcess::IsErrorAvailable, p.process, p.errLine,
+          [&](const std::string& line) { logLine(p, line); });
+}
+
+void PluginHost::processEnded(PluginProcess* process, int status)
+{
+    for (auto& p : plugins_)
+    {
+        if (p->process != process) continue;
+        // What it wrote last.
+        readOutput(*p, HostConnection::nowMs());
+        if (!p->outLine.empty() && p->link) p->link->onLine(p->outLine, HostConnection::nowMs());
+        if (!p->errLine.empty()) logLine(*p, p->errLine);
+        p->outLine.clear();
+        p->errLine.clear();
+        p->process = nullptr;
+        ended(*p, status);
+        return;
+    }
+}
+
+void PluginHost::ended(Plugin& p, int status)
+{
+    bool stopping = p.state == State::Stopping;
+    bool wasStarted = p.link && p.link->started();
+    if (p.link)
+    {
+        // Whatever it had waiting is rejected, though nobody hears it now.
+        p.link->shutdown();
+        board_.remove(p.link.get());
+        p.link.reset();
+    }
+    p.pid = 0;
+    logLine(p, "-- ended, status " + std::to_string(status));
+    appsMayHaveChanged();
+    if (closing_) return;
+    if (stopping)
+    {
+        bool again = p.restartAfterStop;
+        p.restartAfterStop = false;
+        if (!p.on)
+        {
+            setState(p, State::Off);
+            return;
+        }
+        if (p.state == State::Stopping && !p.problem.empty() && !again)
+        {
+            setState(p, State::Stopped);
+            return;
+        }
+        setState(p, State::Waiting);
+        if (again || p.manifest.start == plugin::Manifest::Start::WithRagtime) start(p, "again");
+        return;
+    }
+    // It ended on its own: once is a crash to start again from.
+    p.crashes++;
+    if (p.problem.empty() || !wasStarted)
+        p.problem = "it ended by itself (status " + std::to_string(status) + ")";
+    if (p.crashes == 1 && p.on)
+    {
+        setState(p, State::Waiting);
+        start(p, "after it ended by itself");
+        return;
+    }
+    p.problem += "; Restart starts it again";
+    setState(p, State::Stopped);
+}
+
+void PluginHost::appsMayHaveChanged()
+{
+    std::vector<uint16_t> apps = runningApps();
+    if (apps == lastApps_) return;
+    lastApps_ = apps;
+    if (hooks_.appsChanged) hooks_.appsChanged();
+}
+
+bool PluginHost::startWanted(uint16_t app)
+{
+    for (auto& p : plugins_)
+    {
+        if (p->manifest.app != app || !p->on || p->process != nullptr) continue;
+        if (p->state != State::Waiting) continue;
+        start(*p, "for a message that asked for it");
+        return p->process != nullptr;
+    }
+    return false;
+}
+
+void PluginHost::setCallsign(const std::string& call)
+{
+    board_.setCallsign(call);
+}
+
+void PluginHost::tick()
+{
+    uint64_t now = HostConnection::nowMs();
+    plugin::Conditions base = hooks_.conditions ? hooks_.conditions() : plugin::Conditions();
+    std::string mode = hooks_.mode ? hooks_.mode() : std::string();
+    plugin::Station station = hooks_.station ? hooks_.station() : plugin::Station();
+    bool newStation = station.call != station_.call || station.locator != station_.locator;
+    station_ = station;
+    board_.setCallsign(station.call);
+
+    for (auto& pp : plugins_)
+    {
+        Plugin& p = *pp;
+        if (p.process == nullptr) continue;
+        readOutput(p, now);
+        if (p.process == nullptr || !p.link) continue;
+        plugin::Link& link = *p.link;
+        if (newStation) link.setStation(station);
+        plugin::Conditions c = base;
+        if (!p.sends && c.held == plugin::Hold::None) c.held = plugin::Hold::TurnedOff;
+        link.setConditions(c, mode, now);
+        link.tick(now);
+
+        if (p.state == State::Stopping)
+        {
+            if (link.shutdownAnswered() || now >= p.stopByMs - STOP_WAIT_MS / 2) p.process->CloseOutput();
+            if (now >= p.stopByMs) wxProcess::Kill((int)p.pid, wxSIGKILL, wxKILL_CHILDREN);
+            continue;
+        }
+        if (link.misbehaving())
+        {
+            p.problem = link.problem().empty() ? "it wrote too many lines that weren't JSON-RPC" : link.problem();
+            logLine(p, "-- stopped: " + p.problem);
+            stop(p, false);
+            continue;
+        }
+        if (!link.started())
+        {
+            if (!link.problem().empty() && p.problem != link.problem())
+            {
+                p.problem = link.problem();
+                if (hooks_.changed) hooks_.changed();
+            }
+            continue;
+        }
+        setState(p, link.answering() ? State::Running : State::NotAnswering);
+    }
+    appsMayHaveChanged();
+    board_.pump(now);
+}
+
+void PluginHost::burstSettled(uint64_t burst, bool sent, uint64_t nowMs)
+{
+    board_.burstSettled(burst, sent, (uint32_t)(nowMs / 1000), nowMs);
+}
+
+void PluginHost::sessionTransmitted(uint64_t id, uint64_t nowMs)
+{
+    board_.sessionTransmitted(id, (uint32_t)(nowMs / 1000));
+}
+
+void PluginHost::sessionDelivered(uint64_t id)
+{
+    board_.sessionDelivered(id);
+}
+
+void PluginHost::heard(plugin::Path path, const protocol::Record& record, std::optional<double> snr,
+                       const std::string& locator, uint64_t nowMs)
+{
+    board_.heard(path, record, (uint32_t)(nowMs / 1000), snr, locator, nowMs);
+}
+
+void PluginHost::sessionStarted(const std::string& partner, bool greeted, const std::vector<uint16_t>& theirApps)
+{
+    for (auto& p : plugins_)
+    {
+        if (!p->link) continue;
+        std::optional<bool> has;
+        if (greeted)
+            has = std::find(theirApps.begin(), theirApps.end(), p->manifest.app) != theirApps.end();
+        p->link->sessionStarted(partner, has);
+    }
+}
+
+void PluginHost::sessionEnded(const std::string& partner, const std::string& reason)
+{
+    board_.sessionEnded();
+    for (auto& p : plugins_)
+    {
+        if (p->link) p->link->sessionEnded(partner, reason);
+    }
+}
+
+std::vector<PluginHost::Submenu> PluginHost::submenus(const std::string& call) const
+{
+    std::vector<Submenu> out;
+    for (const auto& p : plugins_)
+    {
+        if (!p->on || p->state == State::Broken) continue;
+        Submenu s;
+        s.plugin = p->manifest.id;
+        s.name = p->manifest.name.empty() ? p->manifest.id : p->manifest.name;
+        bool running = p->link && p->link->started();
+        s.waiting = !running;
+        s.greyed = running && !p->link->answering();
+        if (running)
+        {
+            s.items = p->link->menu().shared();
+            const auto& own = p->link->menu().forStation(call);
+            s.items.insert(s.items.end(), own.begin(), own.end());
+        }
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+void PluginHost::invoke(const std::string& id, const std::string& item, const std::string& call,
+                        const std::string& from)
+{
+    Plugin* p = find(id);
+    if (p == nullptr) return;
+    if (item.empty() || !p->link || !p->link->started())
+    {
+        if (p->state == State::Stopped)
+        {
+            p->crashes = 0;
+            p->problem.clear();
+        }
+        start(*p, "from its menu");
+        return;
+    }
+    p->link->menuInvoked(item, call, from, HostConnection::nowMs());
+}
+
+void PluginHost::showWindow(const std::string& id)
+{
+    Plugin* p = find(id);
+    if (p != nullptr && p->link && p->link->started()) p->link->raiseWindow(HostConnection::nowMs());
+}
+
+void PluginHost::stopAll()
+{
+    if (closing_) return;
+    closing_ = true;
+    timer_.Stop();
+    for (auto& p : plugins_)
+    {
+        if (p->process == nullptr) continue;
+        if (p->link) p->link->shutdown();
+        p->process->CloseOutput();
+    }
+    // A moment to go on their own, then they are ended.
+    for (int i = 0; i < 10; i++)
+    {
+        bool any = false;
+        for (auto& p : plugins_) any = any || (p->process != nullptr && wxProcess::Exists((int)p->pid));
+        if (!any) break;
+        wxMilliSleep(50);
+    }
+    for (auto& p : plugins_)
+    {
+        if (p->process == nullptr) continue;
+        if (wxProcess::Exists((int)p->pid)) wxProcess::Kill((int)p->pid, wxSIGTERM, wxKILL_CHILDREN);
+        p->process->orphan();
+        p->process = nullptr;
+        if (p->link) board_.remove(p->link.get());
+        p->link.reset();
+    }
+}

@@ -95,6 +95,9 @@ struct Message
         RollCall,       // our check-in that called the roll, and the Hands that answered
                         // it; or a station's roll call we heard, and our Hand
                         // for it
+        Note,           // a plugin's line (docs/PLUGINS.md): an App record's notice,
+                        // ours or heard, or a chat.note; appName names the plugin.
+                        // Not kept in the log
     };
 
     // A roll call row's course.
@@ -194,6 +197,9 @@ struct Message
     std::vector<protocol::Reacted> reactions;
     uint8_t myReaction = 0;         // ours, sent
     uint8_t myWaiting = 0;          // ours, chosen and not yet sent
+
+    // A note row (Kind::Note): the plugin's name, shown after the text.
+    std::string appName;
 };
 
 // "Queued", "Sending", "Waiting for the session to go idle", "Sent",
@@ -260,6 +266,7 @@ public:
         std::string software;       // "Ragtime 0.1.0"
         bool answerRollCalls = true;    // check in by Hand to the roll calls heard
         uint8_t takes = protocol::TAKES_ALL_V0; // adapters can advertise a smaller feature set
+        std::vector<uint16_t> apps;     // the plugins running here, for the Hello (PROTOCOL.md, "Apps")
     };
 
     explicit BroadcastChat(link::HostLink& link);
@@ -378,6 +385,17 @@ public:
     // went.
     bool announce(protocol::Status::State state, const std::string& partner, const std::string& mode,
                   uint64_t nowMs);
+
+    // Plugins' App records (docs/PLUGINS.md) for the group, in one burst,
+    // after a Hello when one is due. Each is numbered here. Returns the
+    // burst, whose Sent or NotSent settles them; 0 with no callsign set or
+    // nothing that could be coded.
+    uint64_t sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
+                      const std::string& label);
+    // A plugin's line in the tab (Kind::Note): a notice, ours or heard, or
+    // a chat.note. Returns its row.
+    uint64_t addNote(const std::string& from, const std::string& to, const std::string& text,
+                     const std::string& appName, bool ours, uint64_t nowMs);
 
     // Takes back a message HostLink hasn't handed to the host yet (with the
     // rest of its burst). False once the host has it.

@@ -1,0 +1,840 @@
+// Plugins' core (docs/PLUGINS.md): JSON, base64, the App record, the room
+// a message has, manifests, menus, the outbox with its send states and
+// budget, and the JSON-RPC link, played against a pretend plugin.
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "Check.h"
+#include "ragtime/json/Json.h"
+#include "ragtime/plugin/Base64.h"
+#include "ragtime/plugin/Link.h"
+#include "ragtime/plugin/Manifest.h"
+#include "ragtime/plugin/Menu.h"
+#include "ragtime/plugin/Outbox.h"
+#include "ragtime/plugin/Room.h"
+#include "ragtime/plugin/Rpc.h"
+#include "ragtime/protocol/Records.h"
+
+using namespace ragtime;
+using namespace ragtime::plugin;
+
+namespace
+{
+
+void testJson()
+{
+    json::Value v = json::Value::object();
+    v.set("a", json::Value::of(1));
+    v.set("b", json::Value::of("line\none \"quoted\" \x01"));
+    v.set("c", json::Value::array().push(json::Value::of(true)).push(json::Value::null()).push(json::Value::of(2.5)));
+    v.set("a", json::Value::of(-7));    // replaces
+    std::string text = json::write(v);
+    CHECK_EQ(text, std::string("{\"a\":-7,\"b\":\"line\\none \\\"quoted\\\" \\u0001\",\"c\":[true,null,2.5]}"));
+    CHECK(text.find('\n') == std::string::npos);
+
+    json::Value back;
+    std::string error;
+    CHECK(json::parse(text, back, &error));
+    CHECK_EQ(*back.stringAt("b"), std::string("line\none \"quoted\" \x01"));
+    CHECK_EQ(*back.numberAt("a"), -7.0);
+    CHECK(back.arrayAt("c") != nullptr);
+    CHECK(!back.numberAt("b"));
+    CHECK(back.objectAt("a") == nullptr);
+
+    CHECK_EQ(json::write(json::Value::of(0.1)), std::string("0.1"));
+    CHECK_EQ(json::write(json::Value::of(1795905000.0)), std::string("1795905000"));
+    CHECK_EQ(json::write(json::Value::of(NAN)), std::string("null"));
+    CHECK_EQ(json::write(json::Value::of("é ✓")), std::string("\"é ✓\""));
+}
+
+void testBase64()
+{
+    std::vector<uint8_t> out;
+    CHECK_EQ(base64Encode({}), std::string(""));
+    CHECK_EQ(base64Encode({'f'}), std::string("Zg=="));
+    CHECK_EQ(base64Encode({'f', 'o'}), std::string("Zm8="));
+    CHECK_EQ(base64Encode({'f', 'o', 'o'}), std::string("Zm9v"));
+    CHECK_EQ(base64Encode({'f', 'o', 'o', 'b', 'a', 'r'}), std::string("Zm9vYmFy"));
+    CHECK(base64Decode("Zm9vYmE=", out));
+    CHECK_EQ(std::string(out.begin(), out.end()), std::string("fooba"));
+    CHECK(base64Decode("", out) && out.empty());
+    CHECK(!base64Decode("Zm9", out));       // not a multiple of 4
+    CHECK(!base64Decode("Zm=v", out));      // = in the middle
+    CHECK(!base64Decode("Zm9v\n", out));
+    CHECK(!base64Decode("Z===", out));
+    CHECK(!base64Decode("Zg==Zg==", out));  // = before the end
+
+    std::vector<uint8_t> all;
+    for (int i = 0; i < 256; i++) all.push_back((uint8_t)i);
+    CHECK(base64Decode(base64Encode(all), out));
+    CHECK(out == all);
+}
+
+void testAppRecord()
+{
+    protocol::Record r;
+    r.header.callsign = "AG7EW";
+    r.header.seq = 12;
+    r.header.time = 1795905000;
+    protocol::App app;
+    app.app = 4;
+    app.to = "K7ABC";
+    app.notice = "invites K7ABC to tic-tac-toe";
+    app.start = true;
+    app.data = {1, 2, 3, 0, 0};
+    r.body = app;
+    std::vector<uint8_t> frame = protocol::encodeFrame({r});
+    CHECK(!frame.empty());
+    std::vector<protocol::Record> back;
+    CHECK(protocol::decodeFrame(frame, back));
+    CHECK_EQ(back.size(), (size_t)1);
+    const protocol::App* got = back[0].as<protocol::App>();
+    CHECK(got != nullptr);
+    if (got != nullptr)
+    {
+        CHECK_EQ(got->app, (uint16_t)4);
+        CHECK_EQ(got->to, std::string("K7ABC"));
+        CHECK_EQ(got->notice, app.notice);
+        CHECK(got->start);
+        CHECK(got->data == app.data);
+    }
+    CHECK_EQ((int)back[0].type(), 0x50);
+
+    // Bare: no to, no notice, no data.
+    protocol::App bare;
+    bare.app = 1;
+    r.body = bare;
+    std::vector<uint8_t> bytes = protocol::encodeRecord(r);
+    // type, length, callsign 4, seq 3, time 4, app 2, flags 1.
+    CHECK_EQ(bytes.size(), (size_t)(1 + 1 + 4 + 3 + 4 + 2 + 1));
+    back.clear();
+    CHECK(protocol::decodeFrame(protocol::encodeFrame({r}), back));
+    CHECK(back.size() == 1 && back[0].as<protocol::App>() && back[0].as<protocol::App>()->data.empty());
+
+    // App 0 and 0xFFFF are never sent; a notice over 48 bytes isn't either.
+    bare.app = 0;
+    r.body = bare;
+    CHECK(protocol::encodeRecord(r).empty());
+    bare.app = 0xFFFF;
+    r.body = bare;
+    CHECK(protocol::encodeRecord(r).empty());
+    bare.app = 2;
+    bare.notice = std::string(49, 'x');
+    r.body = bare;
+    CHECK(protocol::encodeRecord(r).empty());
+
+    // Hello's apps.
+    protocol::Hello hello;
+    hello.locator = "CN85pm";
+    hello.apps = {1, 4};
+    r.body = hello;
+    back.clear();
+    CHECK(protocol::decodeFrame(protocol::encodeFrame({r}), back));
+    const protocol::Hello* h = back.empty() ? nullptr : back[0].as<protocol::Hello>();
+    CHECK(h != nullptr);
+    if (h != nullptr)
+    {
+        CHECK(h->apps == std::vector<uint16_t>({1, 4}));
+        CHECK(h->software.empty());
+        CHECK_EQ(h->locator, std::string("CN85pm"));
+    }
+    hello.apps.clear();
+    hello.software = "Ragtime 0.5.0";
+    r.body = hello;
+    back.clear();
+    CHECK(protocol::decodeFrame(protocol::encodeFrame({r}), back));
+    h = back.empty() ? nullptr : back[0].as<protocol::Hello>();
+    CHECK(h != nullptr && h->apps.empty() && h->software == "Ragtime 0.5.0");
+}
+
+// A message of exactly the room, with the longest to, fills a frame.
+void checkRoom(const std::string& call)
+{
+    size_t room = broadcastRoom(call);
+    protocol::Record r;
+    r.header.callsign = call;
+    r.header.seq = 0xFFFFFF;
+    r.header.time = 0xFFFFFFFF;
+    protocol::App app;
+    app.app = 0xFFFE;
+    app.to = "VE7/KC2ABC";      // 10 characters
+    app.data.assign(room, 0x55);
+    r.body = app;
+    std::vector<uint8_t> frame = protocol::encodeFrame({r});
+    CHECK_EQ(frame.size(), protocol::MAX_BROADCAST_FRAME);
+    // A notice takes from the same room.
+    app.data.assign(room - 11, 0x55);
+    app.notice = "0123456789";
+    r.body = app;
+    CHECK(protocol::encodeFrame({r}).size() <= protocol::MAX_BROADCAST_FRAME);
+}
+
+void testRoom()
+{
+    CHECK_EQ(broadcastRoom("AG7EW"), (size_t)229);
+    CHECK_EQ(broadcastRoom("VE7/KC2ABC"), (size_t)225);
+    CHECK_EQ(broadcastRoom("K7A"), (size_t)229);  // 3 characters pack as 6, like 5
+    CHECK_EQ(broadcastRoom("K7"), (size_t)231);
+    CHECK_EQ(broadcastRoom(""), MIN_BROADCAST_ROOM);
+    checkRoom("AG7EW");
+    checkRoom("VE7/KC2ABC");
+    checkRoom("K7A");
+    checkRoom("K7");
+    CHECK_EQ(roomTaken(10, ""), (size_t)10);
+    CHECK_EQ(roomTaken(10, "abc"), (size_t)14);
+}
+
+void testManifest()
+{
+    Manifest m;
+    std::string error;
+    CHECK(parseManifest(R"({"id":"tictactoe","name":"Tic-tac-toe","version":"1.0.0","api":1,"app":4,
+        "run":["python3","-m","tictactoe.ragtime"],"start":"with_ragtime","uses":["broadcast","menu"],
+        "url":"https://example.org"})",
+                        m, error));
+    CHECK_EQ(m.id, std::string("tictactoe"));
+    CHECK_EQ(m.app, (uint16_t)4);
+    CHECK_EQ(m.run.size(), (size_t)3);
+    CHECK(m.start == Manifest::Start::WithRagtime);
+    CHECK_EQ(m.uses.size(), (size_t)2);
+
+    CHECK(!parseManifest("not json", m, error));
+    CHECK(!parseManifest(R"({"id":"Bad Id","name":"x","version":"1","api":1,"app":4,"run":["x"]})", m, error));
+    CHECK(!parseManifest(R"({"id":"x","name":"x","version":"1","api":1,"app":0,"run":["x"]})", m, error));
+    CHECK(!parseManifest(R"({"id":"x","name":"x","version":"1","api":1,"app":65535,"run":["x"]})", m, error));
+    CHECK(!parseManifest(R"({"id":"x","name":"x","version":"1","api":1,"app":3,"run":[]})", m, error));
+    CHECK(!parseManifest(R"({"id":"x","name":"x","version":"1","api":1,"app":3,"run":["x"],"start":"now"})", m,
+                         error));
+    CHECK(!error.empty());
+
+    CHECK(validPluginId("radio-arcade"));
+    CHECK(!validPluginId("-x"));
+    CHECK(!validPluginId("a/b"));
+    CHECK_EQ(resolveProgram("python3", "/p/x"), std::string("python3"));
+    CHECK_EQ(resolveProgram("bin/game", "/p/x"), std::string("/p/x/bin/game"));
+    CHECK_EQ(resolveProgram("./game", "/p/x/"), std::string("/p/x/game"));
+    CHECK_EQ(resolveProgram("/usr/bin/game", "/p/x"), std::string("/usr/bin/game"));
+    CHECK_EQ(resolveProgram("C:\\game.exe", "/p/x"), std::string("C:\\game.exe"));
+}
+
+void testMenu()
+{
+    json::Value items;
+    std::string error, why;
+    CHECK(json::parse(R"([{"id":"new","label":"New game","items":[{"id":"x","label":"Play X"}]},
+                          {"id":"auto","label":"Auto-answer","check":true,"needs":"session"}])",
+                      items, &error));
+    std::vector<MenuItem> parsed;
+    CHECK(parseMenuItems(items, parsed, why));
+    CHECK_EQ(parsed.size(), (size_t)2);
+    CHECK_EQ(parsed[0].items.size(), (size_t)1);
+    CHECK(parsed[1].check && *parsed[1].check);
+    CHECK(parsed[1].needs == MenuItem::Needs::Session);
+
+    CHECK(json::parse(R"([{"id":"a","label":"A","items":[{"id":"b","label":"B","items":[]}]}])", items, &error));
+    CHECK(!parseMenuItems(items, parsed, why));     // two levels deep
+    CHECK(json::parse(R"([{"id":"a","label":"A\nB"}])", items, &error));
+    CHECK(!parseMenuItems(items, parsed, why));
+    CHECK(json::parse(R"([{"id":"a","label":"A","needs":"radio"}])", items, &error));
+    CHECK(!parseMenuItems(items, parsed, why));
+    json::Value many = json::Value::array();
+    for (int i = 0; i < 13; i++)
+    {
+        json::Value item = json::Value::object();
+        item.set("id", json::Value::of("i" + std::to_string(i)));
+        item.set("label", json::Value::of("Item"));
+        many.push(item);
+    }
+    CHECK(!parseMenuItems(many, parsed, why));
+
+    PluginMenu menu;
+    CHECK(menu.empty());
+    for (int i = 0; i < 32; i++) CHECK(menu.setFor("K7A" + std::string(1, (char)('A' + i % 26)) + std::to_string(i / 26), {MenuItem{}}));
+    CHECK(!menu.setFor("W1AW", {MenuItem{}}));
+    CHECK(menu.setFor("K7AA0", {}));                 // removed
+    CHECK(menu.setFor("W1AW", {MenuItem{}}));
+    CHECK(menu.forStation("K7AA0").empty());
+    CHECK_EQ(menu.forStation("W1AW").size(), (size_t)1);
+}
+
+Conditions up()
+{
+    Conditions c;
+    c.callsign = "AG7EW";
+    c.hostUp = true;
+    return c;
+}
+
+Send bytes(size_t n, Path path = Path::Broadcast)
+{
+    Send s;
+    s.path = path;
+    s.data.assign(n, 7);
+    return s;
+}
+
+void testOutboxChecks()
+{
+    Outbox box;
+    box.setRoom(229, 4096);
+    box.operatorActive(0);
+    Conditions c = up();
+
+    CHECK(box.submit(bytes(229), c, 1).state == SendState::Accepted);
+    Submitted r = box.submit(bytes(230), c, 1);
+    CHECK(r.state == SendState::Rejected && r.reason == Reason::TooBig && r.retry == Retry::No);
+    Send s = bytes(220);
+    s.notice = "too long for the room";
+    CHECK(box.submit(s, c, 1).reason == Reason::TooBig);
+    s = bytes(1);
+    s.notice = std::string(49, 'n');
+    CHECK(box.submit(s, c, 1).reason == Reason::BadNotice);
+    s.notice = "two\nlines";
+    CHECK(box.submit(s, c, 1).reason == Reason::BadNotice);
+    s = bytes(1);
+    s.to = "not a call";
+    CHECK(box.submit(s, c, 1).reason == Reason::BadTo);
+    CHECK(box.submit(Send(), c, 1).reason == Reason::TooBig);   // nothing at all
+
+    r = box.submit(bytes(1, Path::Session), c, 1);
+    CHECK(r.reason == Reason::NoSession && r.retry == Retry::WhenReady);
+    c.sessionUp = true;
+    c.partner = "K7ABC";
+    s = bytes(1, Path::Session);
+    s.to = "W1AW";
+    CHECK(box.submit(s, c, 1).reason == Reason::BadTo);
+    s.to = "K7ABC";
+    CHECK(box.submit(s, c, 1).state == SendState::Accepted);
+    CHECK(box.submit(bytes(4096, Path::Session), c, 1).state == SendState::Accepted);
+
+    Conditions down = c;
+    down.hostUp = false;
+    r = box.submit(bytes(1), down, 1);
+    CHECK(r.reason == Reason::HostDown && r.retry == Retry::WhenReady);
+
+    // At most 8 waiting.
+    for (int i = 0; i < 5; i++) CHECK(box.submit(bytes(1), c, 1).state == SendState::Accepted);
+    r = box.submit(bytes(1), c, 1);
+    CHECK(r.reason == Reason::QueueFull && r.retry == Retry::After && r.afterS > 0);
+    CHECK_EQ(box.waiting(), (size_t)8);
+}
+
+void testOutboxStates()
+{
+    Outbox box;
+    box.setAirtime([](size_t bytes) { return (double)bytes / 10.0; });    // 10 bytes a second
+    box.operatorActive(0);
+    Conditions c = up();
+    uint64_t id = box.submit(bytes(50), c, 1000).id;
+    std::vector<Release> out = box.release(c, 1000);
+    CHECK_EQ(out.size(), (size_t)1);
+    CHECK_EQ(out[0].id, id);
+    std::vector<Change> ch = box.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].state == SendState::Queued && ch[0].why == QueuedWhy::Channel);
+    CHECK(box.release(c, 1100).empty());            // with the host already
+    CHECK(box.takeChanges().empty());               // nothing new to say
+    box.transmitted(id, 1795905000);
+    ch = box.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].state == SendState::Transmitted && ch[0].time == 1795905000u);
+    CHECK_EQ(box.waiting(), (size_t)0);
+    box.delivered(id);                              // never on D2G
+    CHECK(box.takeChanges().empty());
+
+    // The host drops one: rejected, retry when ready, airtime back.
+    double before = box.secondsLeft(2000);
+    id = box.submit(bytes(50), c, 2000).id;
+    CHECK_EQ(box.release(c, 2000).size(), (size_t)1);
+    CHECK(box.secondsLeft(2000) < before);
+    box.takeChanges();
+    box.failed(id, Reason::NotSent, 2500);
+    ch = box.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].state == SendState::Rejected && ch[0].reason == Reason::NotSent &&
+          ch[0].retry == Retry::WhenReady);
+    CHECK(std::fabs(box.secondsLeft(2500) - before) < 1e-9);
+
+    // A ragchew: transmitted, then delivered.
+    c.sessionUp = true;
+    c.partner = "K7ABC";
+    id = box.submit(bytes(10, Path::Session), c, 3000).id;
+    CHECK_EQ(box.release(c, 3000).size(), (size_t)1);
+    box.transmitted(id, 1795905010);
+    box.delivered(id);
+    ch = box.takeChanges();
+    CHECK(ch.size() == 3 && ch[2].state == SendState::Delivered);
+    // A file busies the stream: the next waits, why session.
+    c.sessionBusy = true;
+    uint64_t waiting = box.submit(bytes(10, Path::Session), c, 3100).id;
+    CHECK(box.release(c, 3100).empty());
+    ch = box.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].why == QueuedWhy::Session);
+    c.sessionBusy = false;
+    uint64_t gone = box.submit(bytes(10, Path::Session), c, 3200).id;
+    CHECK_EQ(box.release(c, 3200).size(), (size_t)2);
+    box.transmitted(gone, 1795905020);
+    box.takeChanges();
+    // The ragchew ends: one transmitted, never delivered; one not yet gone... both reported.
+    box.transmitted(waiting, 1795905021);
+    uint64_t late = box.submit(bytes(10, Path::Session), c, 3300).id;
+    std::vector<uint64_t> undelivered = box.sessionEnded();
+    CHECK_EQ(undelivered.size(), (size_t)2);
+    ch = box.takeChanges();
+    bool lateRejected = false;
+    for (const Change& x : ch)
+    {
+        if (x.id == late && x.state == SendState::Rejected && x.reason == Reason::SessionEnded) lateRejected = true;
+    }
+    CHECK(lateRejected);
+}
+
+void testOutboxHolds()
+{
+    Limits limits;
+    Outbox box(limits);
+    box.operatorActive(0);
+    Conditions c = up();
+    c.held = Hold::Paused;
+    uint64_t id = box.submit(bytes(10), c, 1000).id;
+    CHECK(box.release(c, 1000).empty());
+    std::vector<Change> ch = box.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].why == QueuedWhy::Held && ch[0].held == Hold::Paused);
+    CHECK(box.release(c, 2000).empty());
+    CHECK(box.takeChanges().empty());               // the same hold isn't told again
+    c.held = Hold::SwrTrip;
+    CHECK(box.release(c, 3000).empty());
+    ch = box.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].held == Hold::SwrTrip);
+    // Two minutes held (from its latest hold): rejected.
+    box.tick(3000 + limits.heldMaxMs - 1);
+    CHECK(box.takeChanges().empty());
+    box.tick(3000 + limits.heldMaxMs);
+    ch = box.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].id == id && ch[0].reason == Reason::Held && ch[0].retry == Retry::WhenReady);
+
+    // The host gone: held, host_down.
+    c.held = Hold::None;
+    c.hostUp = true;
+    id = box.submit(bytes(10), c, 400000).id;
+    c.hostUp = false;
+    CHECK(box.release(c, 400000).empty());
+    ch = box.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].held == Hold::HostDown);
+    c.hostUp = true;
+    CHECK_EQ(box.release(c, 400500).size(), (size_t)1);
+
+    // Away: the operator last acted over 10 minutes ago.
+    Outbox away;
+    away.setAirtime([](size_t) { return 1.0; });
+    away.operatorActive(0);
+    uint64_t later = limits.presentMs + 1000;
+    id = away.submit(bytes(10), up(), later).id;
+    CHECK(away.release(up(), later).empty());
+    ch = away.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].held == Hold::Away);
+    // But an answer to the far end goes.
+    away.heardForMe(later + 10);
+    uint64_t reply = away.submit(bytes(10), up(), later + 20).id;
+    std::vector<Release> out = away.release(up(), later + 20);
+    CHECK(out.size() == 1 && out[0].id == reply);
+    // The operator comes back: the held one goes.
+    away.operatorActive(later + 30);
+    out = away.release(up(), later + 40000);
+    CHECK(out.size() == 1 && out[0].id == id);
+}
+
+void testOutboxBudget()
+{
+    Limits limits;
+    limits.seconds = 10.0;
+    Outbox box(limits);
+    box.setAirtime([](size_t) { return 4.0; });     // 4 s each
+    Conditions c = up();
+    box.operatorActive(0);
+    uint64_t a = box.submit(bytes(10), c, 1000).id;
+    uint64_t b = box.submit(bytes(10), c, 1000).id;
+    uint64_t third = box.submit(bytes(10), c, 1000).id;
+    std::vector<Release> out = box.release(c, 1000);
+    CHECK_EQ(out.size(), (size_t)2);                // 8 s of 10
+    CHECK(out.size() == 2 && out[0].id == a && out[1].id == b);
+    std::vector<Change> ch = box.takeChanges();
+    CHECK_EQ(ch.size(), (size_t)3);
+    CHECK(ch.size() == 3 && ch[2].id == third && ch[2].why == QueuedWhy::Budget);
+    // Room again when the first falls out of the window.
+    CHECK(ch.size() == 3 && std::fabs(ch[2].afterS - 600.0) < 1.0);
+    CHECK(std::fabs(box.secondsLeft(1000) - 2.0) < 1e-9);
+    CHECK(box.release(c, 1000 + limits.windowMs - 1).empty());
+    out = box.release(c, 1000 + limits.windowMs);
+    CHECK(out.size() == 1 && out[0].id == third);
+
+    // Sends the operator didn't just ask for: one burst every 30 s.
+    Outbox quiet(limits);
+    quiet.setAirtime([](size_t) { return 0.5; });
+    quiet.operatorActive(0);
+    uint64_t t = 60000;                             // well after the operator acted, still present
+    quiet.submit(bytes(1), c, t);
+    quiet.submit(bytes(1), c, t);                   // rides the same burst
+    CHECK_EQ(quiet.release(c, t).size(), (size_t)2);
+    quiet.submit(bytes(1), c, t + 1000);
+    CHECK(quiet.release(c, t + 1000).empty());
+    ch = quiet.takeChanges();
+    CHECK(!ch.empty() && ch.back().why == QueuedWhy::Budget && ch.back().afterS >= 29.0);
+    CHECK_EQ(quiet.release(c, t + limits.unpromptedGapMs).size(), (size_t)1);
+    // One the operator just asked for goes at once.
+    quiet.operatorActive(t + 31000);
+    quiet.submit(bytes(1), c, t + 32000);
+    CHECK_EQ(quiet.release(c, t + 32000).size(), (size_t)1);
+
+    // Stopping rejects what hasn't gone.
+    Outbox stopping;
+    stopping.operatorActive(0);
+    stopping.submit(bytes(1), c, 1);
+    stopping.stop();
+    ch = stopping.takeChanges();
+    CHECK(ch.size() == 1 && ch[0].reason == Reason::Stopped);
+}
+
+// A pretend plugin on the far end of a Link: the lines Ragtime wrote it.
+struct Plugin
+{
+    std::vector<json::Value> got;
+    std::string requestedCall;
+    int menuChanges = 0;
+    std::vector<std::string> notes;
+
+    Link::Callbacks callbacks()
+    {
+        Link::Callbacks cb;
+        cb.write = [this](const std::string& line) {
+            CHECK(!line.empty() && line.back() == '\n');
+            CHECK(line.find('\n') == line.size() - 1);
+            json::Value v;
+            std::string error;
+            CHECK(json::parse(line.substr(0, line.size() - 1), v, &error));
+            got.push_back(v);
+        };
+        cb.requestCall = [this](const std::string& call, const std::string&) {
+            requestedCall = call;
+            return std::string();
+        };
+        cb.chatNote = [this](const std::string&, const std::string& text, const std::string&) {
+            notes.push_back(text);
+        };
+        cb.menuChanged = [this]() { menuChanges++; };
+        return cb;
+    }
+
+    // The last line with this method, or the answer to this id.
+    const json::Value* method(const std::string& name) const
+    {
+        for (auto it = got.rbegin(); it != got.rend(); ++it)
+        {
+            const std::string* m = it->stringAt("method");
+            if (m != nullptr && *m == name) return &*it;
+        }
+        return nullptr;
+    }
+    const json::Value* answer(double id) const
+    {
+        for (auto it = got.rbegin(); it != got.rend(); ++it)
+        {
+            auto n = it->numberAt("id");
+            if (n && *n == id && it->member("method") == nullptr) return &*it;
+        }
+        return nullptr;
+    }
+    size_t count(const std::string& name) const
+    {
+        size_t n = 0;
+        for (const json::Value& v : got)
+        {
+            const std::string* m = v.stringAt("method");
+            if (m != nullptr && *m == name) n++;
+        }
+        return n;
+    }
+};
+
+Manifest tictactoe()
+{
+    Manifest m;
+    m.id = "tictactoe";
+    m.name = "Tic-tac-toe";
+    m.version = "1.0.0";
+    m.app = 4;
+    m.run = {"python3"};
+    return m;
+}
+
+void testLinkHello()
+{
+    Plugin p;
+    Link link(tictactoe(), p.callbacks());
+    link.setStation({"AG7EW", "CN85pm"});
+    link.setConditions(up(), "n10-r1/2", 0);
+    CHECK(p.got.empty());       // nothing before hello
+
+    link.onLine(R"({"jsonrpc":"2.0","id":1,"method":"send","params":{"path":"broadcast","data":""}})", 0);
+    CHECK(p.answer(1) && p.answer(1)->objectAt("error") &&
+          *p.answer(1)->objectAt("error")->numberAt("code") == (double)NOT_STARTED);
+
+    link.onLine(R"({"jsonrpc":"2.0","id":2,"method":"hello","params":{"api":2,"app":4}})", 0);
+    CHECK(*p.answer(2)->objectAt("error")->numberAt("code") == (double)API_NOT_SPOKEN);
+    CHECK(!link.started());
+    CHECK(!link.problem().empty());
+    link.onLine(R"({"jsonrpc":"2.0","id":3,"method":"hello","params":{"api":1,"app":1}})", 0);
+    CHECK(*p.answer(3)->objectAt("error")->numberAt("code") == (double)WRONG_APP);
+
+    link.onLine(R"({"jsonrpc":"2.0","id":4,"method":"hello","params":{"api":1,"app":4,"name":"TTT","version":"0.1","max_data":224}})",
+                0);
+    CHECK(link.started());
+    const json::Value* r = p.answer(4) ? p.answer(4)->objectAt("result") : nullptr;
+    CHECK(r != nullptr);
+    if (r != nullptr)
+    {
+        CHECK_EQ(*r->numberAt("api"), 1.0);
+        CHECK_EQ(*r->stringAt("call"), std::string("AG7EW"));
+        CHECK_EQ(*r->stringAt("locator"), std::string("CN85pm"));
+        CHECK_EQ(*r->objectAt("max_data")->numberAt("broadcast"), 224.0);
+        CHECK_EQ(*r->objectAt("max_data")->numberAt("session"), 224.0);
+    }
+    CHECK_EQ(link.name(), std::string("TTT"));
+    const json::Value* t = p.method("transport");
+    CHECK(t != nullptr);
+    if (t != nullptr)
+    {
+        const json::Value* params = t->objectAt("params");
+        CHECK_EQ(*params->stringAt("host"), std::string("up"));
+        CHECK_EQ(*params->objectAt("broadcast")->stringAt("mode"), std::string("n10-r1/2"));
+        // Nobody has used the plugin yet: away.
+        CHECK_EQ(*params->objectAt("broadcast")->stringAt("held"), std::string("away"));
+        CHECK(!*params->objectAt("session")->boolAt("up"));
+    }
+    // The same conditions again: no new transport line.
+    size_t transports = p.count("transport");
+    link.setConditions(up(), "n10-r1/2", 10);
+    CHECK_EQ(p.count("transport"), transports);
+    Conditions c = up();
+    c.held = Hold::Paused;
+    link.setConditions(c, "n10-r1/2", 20);
+    CHECK_EQ(p.count("transport"), transports + 1);
+
+    // A new callsign: station, and limits when the room moves.
+    link.setStation({"VE7/KC2ABC", "CN85"});
+    CHECK(p.method("station") != nullptr);
+    CHECK(p.method("limits") == nullptr);       // 224 is under 225 either way
+}
+
+void testLinkSendAndHear()
+{
+    Plugin p;
+    Link link(tictactoe(), p.callbacks());
+    link.setStation({"AG7EW", "CN85pm"});
+    link.setConditions(up(), "", 0);
+    link.onLine(R"({"jsonrpc":"2.0","id":1,"method":"hello","params":{"api":1,"app":4}})", 0);
+    link.menuInvoked("new", "K7ABC", "stations", 100);
+    CHECK(p.method("menu.invoked") != nullptr);
+
+    link.onLine(R"({"jsonrpc":"2.0","id":2,"method":"send","params":{"path":"broadcast","to":"K7ABC","data":"AQID","notice":"invites K7ABC to tic-tac-toe","start":true}})",
+                200);
+    const json::Value* r = p.answer(2) ? p.answer(2)->objectAt("result") : nullptr;
+    CHECK(r != nullptr && *r->stringAt("state") == "accepted");
+    double id = r != nullptr ? *r->numberAt("id") : 0;
+    std::vector<Release> out = link.release(300);
+    CHECK_EQ(out.size(), (size_t)1);
+    if (!out.empty())
+    {
+        CHECK_EQ(out[0].send.to, std::string("K7ABC"));
+        CHECK(out[0].send.data == std::vector<uint8_t>({1, 2, 3}));
+        CHECK(out[0].send.start);
+    }
+    const json::Value* s = p.method("send.state");
+    CHECK(s && *s->objectAt("params")->stringAt("state") == "queued" &&
+          *s->objectAt("params")->stringAt("why") == "channel" && *s->objectAt("params")->numberAt("id") == id);
+    link.transmitted((uint64_t)id, 1795905000);
+    s = p.method("send.state");
+    CHECK(s && *s->objectAt("params")->stringAt("state") == "transmitted");
+
+    // Bad params: errors, not rejections.
+    link.onLine(R"({"jsonrpc":"2.0","id":3,"method":"send","params":{"path":"broadcast","data":"!!"}})", 400);
+    CHECK(*p.answer(3)->objectAt("error")->numberAt("code") == (double)INVALID_PARAMS);
+    link.onLine(R"({"jsonrpc":"2.0","id":4,"method":"send","params":{"path":"air","data":""}})", 400);
+    CHECK(*p.answer(4)->objectAt("error")->numberAt("code") == (double)INVALID_PARAMS);
+    // Too big: a rejection, retry no.
+    std::string big = base64Encode(std::vector<uint8_t>(300, 1));
+    link.onLine("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"send\",\"params\":{\"path\":\"broadcast\",\"data\":\"" + big +
+                    "\"}}",
+                400);
+    r = p.answer(5) ? p.answer(5)->objectAt("result") : nullptr;
+    CHECK(r && *r->stringAt("state") == "rejected" && *r->stringAt("reason") == "too_big" &&
+          *r->stringAt("retry") == "no");
+
+    // Heard: once, however often it comes.
+    Heard h;
+    h.header.callsign = "K7ABC";
+    h.header.seq = 9;
+    h.header.time = 1795905100;
+    h.app.app = 4;
+    h.app.to = "AG7EW";
+    h.app.data = {9, 8, 7};
+    h.heardS = 1795905101;
+    h.snr = -7.25;
+    h.locator = "DN06";
+    link.heard(h, 500);
+    link.heard(h, 600);
+    CHECK_EQ(p.count("message"), (size_t)1);
+    const json::Value* m = p.method("message");
+    CHECK(m != nullptr);
+    if (m != nullptr)
+    {
+        const json::Value* params = m->objectAt("params");
+        CHECK_EQ(*params->stringAt("from"), std::string("K7ABC"));
+        CHECK(*params->boolAt("for_me"));
+        CHECK_EQ(*params->stringAt("data"), std::string("CQgH"));
+        CHECK_EQ(*params->stringAt("path"), std::string("broadcast"));
+        CHECK_EQ(*params->numberAt("snr"), -7.3);
+        CHECK_EQ(*params->stringAt("locator"), std::string("DN06"));
+    }
+    // Another app's: not this plugin's.
+    h.app.app = 1;
+    h.header.seq = 10;
+    link.heard(h, 700);
+    CHECK_EQ(p.count("message"), (size_t)1);
+
+    // Ragchews.
+    Conditions c = up();
+    c.sessionUp = true;
+    c.partner = "K7ABC";
+    link.setConditions(c, "", 800);
+    link.sessionStarted("K7ABC", true);
+    const json::Value* sess = p.method("session");
+    CHECK(sess && *sess->objectAt("params")->stringAt("state") == "started" &&
+          *sess->objectAt("params")->boolAt("has_app"));
+    link.onLine(R"({"jsonrpc":"2.0","id":6,"method":"send","params":{"path":"session","data":"AQ=="}})", 900);
+    double sid = *p.answer(6)->objectAt("result")->numberAt("id");
+    CHECK_EQ(link.release(900).size(), (size_t)1);
+    link.transmitted((uint64_t)sid, 1795905200);
+    link.sessionEnded("K7ABC", "left_there");
+    sess = p.method("session");
+    CHECK(sess && *sess->objectAt("params")->stringAt("reason") == "left_there");
+    const json::Value* undelivered = sess ? sess->objectAt("params")->arrayAt("undelivered") : nullptr;
+    CHECK(undelivered && undelivered->items.size() == 1 && undelivered->items[0].number == sid);
+}
+
+void testLinkOtherCalls()
+{
+    Plugin p;
+    Link link(tictactoe(), p.callbacks());
+    link.setStation({"AG7EW", ""});
+    link.setConditions(up(), "", 0);
+    link.onLine(R"({"jsonrpc":"2.0","id":1,"method":"hello","params":{"api":1,"app":4}})", 0);
+
+    link.onLine(R"({"jsonrpc":"2.0","id":2,"method":"menu.set","params":{"items":[{"id":"play","label":"Play tic-tac-toe..."}]}})",
+                0);
+    CHECK(p.answer(2)->objectAt("result") != nullptr);
+    CHECK_EQ(link.menu().shared().size(), (size_t)1);
+    link.onLine(R"({"jsonrpc":"2.0","id":3,"method":"menu.set_for","params":{"call":"K7ABC","items":[{"id":"move","label":"Your move"}]}})",
+                0);
+    CHECK_EQ(link.menu().forStation("K7ABC").size(), (size_t)1);
+    CHECK_EQ(p.menuChanges, 2);
+    link.onLine(R"({"jsonrpc":"2.0","id":4,"method":"menu.set","params":{"items":"no"}})", 0);
+    CHECK(p.answer(4)->objectAt("error") != nullptr);
+
+    link.onLine(R"({"jsonrpc":"2.0","id":5,"method":"session.request_call","params":{"call":"K7ABC","why":"a game"}})", 0);
+    CHECK_EQ(p.requestedCall, std::string("K7ABC"));
+    CHECK(*p.answer(5)->objectAt("result")->boolAt("asked"));
+    link.onLine(R"({"jsonrpc":"2.0","id":6,"method":"session.request_call","params":{"call":"AG7EW"}})", 0);
+    CHECK(!*p.answer(6)->objectAt("result")->boolAt("asked"));
+
+    link.onLine(R"({"jsonrpc":"2.0","id":7,"method":"chat.note","params":{"tab":"broadcast","text":"K7ABC played the centre"}})",
+                1000);
+    link.onLine(R"({"jsonrpc":"2.0","id":8,"method":"chat.note","params":{"tab":"broadcast","text":"too soon"}})", 1500);
+    CHECK_EQ(p.notes.size(), (size_t)1);
+    CHECK(p.answer(8)->objectAt("result") != nullptr);   // dropped, not refused
+
+    link.onLine(R"({"jsonrpc":"2.0","id":9,"method":"transport.get"})", 2000);
+    CHECK(p.answer(9)->objectAt("result")->stringAt("host") != nullptr);
+    link.onLine(R"({"jsonrpc":"2.0","id":10,"method":"no.such"})", 2000);
+    CHECK(*p.answer(10)->objectAt("error")->numberAt("code") == (double)METHOD_NOT_FOUND);
+    link.onLine(R"({"jsonrpc":"2.0","id":11,"method":"ping"})", 2000);
+    CHECK(p.answer(11)->objectAt("result") != nullptr);
+
+    // Pings: one now, then not answering once it has waited too long.
+    link.tick(3000);
+    const json::Value* ping = p.method("ping");
+    CHECK(ping != nullptr);
+    double pingId = ping ? *ping->numberAt("id") : 0;
+    link.tick(3000 + PING_WAIT_MS);
+    CHECK(!link.answering());
+    link.onLine("{\"jsonrpc\":\"2.0\",\"id\":" + json::write(json::Value::of(pingId)) + ",\"result\":{}}", 14000);
+    CHECK(link.answering());
+
+    // Lines that aren't JSON-RPC: ten in a minute and it misbehaves.
+    for (int i = 0; i < 9; i++) link.onLine("print debugging", 20000 + i);
+    CHECK(!link.misbehaving());
+    link.onLine("{\"jsonrpc\":\"1.0\"}", 20010);
+    CHECK(link.misbehaving());
+
+    // Shutdown asks, and rejects what waits.
+    link.onLine(R"({"jsonrpc":"2.0","id":12,"method":"operator.active"})", 30000);
+    link.onLine(R"({"jsonrpc":"2.0","id":13,"method":"send","params":{"path":"broadcast","data":"AQ=="}})", 30000);
+    link.shutdown();
+    const json::Value* sd = p.method("shutdown");
+    CHECK(sd != nullptr);
+    const json::Value* st = p.method("send.state");
+    CHECK(st && *st->objectAt("params")->stringAt("reason") == "stopped");
+    link.onLine("{\"jsonrpc\":\"2.0\",\"id\":" + json::write(*sd->member("id")) + ",\"result\":{}}", 30100);
+    CHECK(link.shutdownAnswered());
+    CHECK(link.release(30200).empty());
+}
+
+void testRpc()
+{
+    Message m = parseMessage(R"({"jsonrpc":"2.0","id":"a","method":"x","params":[1]})");
+    CHECK(m.kind == Message::Kind::Request && m.id.isString() && m.params.isArray());
+    m = parseMessage(R"({"jsonrpc":"2.0","method":"x"})");
+    CHECK(m.kind == Message::Kind::Notification);
+    m = parseMessage(R"({"jsonrpc":"2.0","id":1,"result":null})");
+    CHECK(m.kind == Message::Kind::Result);
+    m = parseMessage(R"({"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no"}})");
+    CHECK(m.kind == Message::Kind::Error && m.errorCode == -1 && m.errorMessage == "no");
+    CHECK(parseMessage("[]").errorCode == INVALID_REQUEST);
+    CHECK(parseMessage("{").errorCode == PARSE_ERROR);
+    CHECK(parseMessage(R"({"jsonrpc":"2.0","id":{},"method":"x"})").kind == Message::Kind::Invalid);
+    CHECK(parseMessage(R"({"jsonrpc":"2.0","method":"x","params":3})").kind == Message::Kind::Invalid);
+
+    LineBuffer lines(16);
+    lines.append("{\"a\":1}\r\n{\"b\"");
+    std::vector<std::string> got = lines.takeLines();
+    CHECK(got.size() == 1 && got[0] == "{\"a\":1}");
+    lines.append(":2}\n");
+    got = lines.takeLines();
+    CHECK(got.size() == 1 && got[0] == "{\"b\":2}");
+    lines.append(std::string(40, 'x') + "\nok\n");
+    got = lines.takeLines();
+    CHECK(got.size() == 1 && got[0] == "ok");
+    CHECK_EQ(lines.overlong(), (size_t)1);
+
+    CHECK_EQ(notificationLine("x", json::Value::null()), std::string("{\"jsonrpc\":\"2.0\",\"method\":\"x\"}\n"));
+}
+
+} // namespace
+
+int main()
+{
+    testJson();
+    testBase64();
+    testAppRecord();
+    testRoom();
+    testManifest();
+    testMenu();
+    testRpc();
+    testOutboxChecks();
+    testOutboxStates();
+    testOutboxHolds();
+    testOutboxBudget();
+    testLinkHello();
+    testLinkSendAndHear();
+    testLinkOtherCalls();
+    return ragtime_test::finish();
+}

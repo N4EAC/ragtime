@@ -4,10 +4,12 @@
 #include <cmath>
 #include <utility>
 
-#include "Json.h"
+#include "ragtime/json/Json.h"
 
 namespace ragtime::gearbox
 {
+
+namespace json = ragtime::json;
 
 const char* pathLabel(Path path)
 {

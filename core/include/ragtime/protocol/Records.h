@@ -58,6 +58,7 @@ enum class RecordType : uint8_t
     RepairRequest = 0x43,
     ItemParity = 0x44,
     SealRound = 0x45,
+    App = 0x50,
 };
 
 // Which header sequence number a record carries (docs/PROTOCOL.md,
@@ -94,7 +95,12 @@ struct Hello
     uint8_t takes = TAKES_ALL_V0;
     std::string locator;            // 4 or 6 characters, or empty
     std::string software;           // "Ragtime 0.1.0", or empty
+    // The plugins running here, by app number (docs/PROTOCOL.md, "Apps"),
+    // at most MAX_HELLO_APPS; sent only when there is one.
+    std::vector<uint16_t> apps;
 };
+
+constexpr size_t MAX_HELLO_APPS = 16;
 
 // A check-in that calls the roll (docs/PROTOCOL.md, "Roll calls"): it
 // rides beside its sender's Hello, and every Ragtime that hears it
@@ -351,6 +357,22 @@ struct ItemParity
     std::vector<uint8_t> bytes;
 };
 
+// A plugin's traffic (docs/PROTOCOL.md, "Apps", and docs/PLUGINS.md):
+// bytes Ragtime never reads, routed by app number to the plugin. Not an
+// item: never sealed, never repaired.
+constexpr size_t MAX_APP_NOTICE = 48;
+constexpr uint16_t APP_NONE = 0;
+constexpr uint16_t APP_RESERVED = 0xFFFF;
+
+struct App
+{
+    uint16_t app = APP_NONE;    // never APP_NONE or APP_RESERVED
+    std::string to;             // the station it is for, or empty
+    std::string notice;         // words shown to people, at most MAX_APP_NOTICE bytes, or empty
+    bool start = false;         // a receiver with the plugin, not running, starts it
+    std::vector<uint8_t> data;  // the plugin's bytes, any length
+};
+
 // A type this version doesn't know: kept as it came, so it can be passed
 // on or shown.
 struct Unknown
@@ -361,7 +383,7 @@ struct Unknown
 
 using Body = std::variant<Unknown, Hello, Status, Text, Ack, FileOffer, FileAnswer, FileData, FileSaved,
                           FileCancel, FileAnnounce, FilePiece, Seal, RepairRequest, RepairRefused, ItemParity,
-                          Ping, Pong, Reaction, RollCall, SealRound>;
+                          Ping, Pong, Reaction, RollCall, SealRound, App>;
 
 struct Record
 {

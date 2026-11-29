@@ -309,6 +309,7 @@ protected:
         if (m->file != 0) return fileItem(*m, picked);
         if (m->kind == Message::Kind::File) return pastFileItem(*m, picked);
         if (m->kind == Message::Kind::Ping || m->kind == Message::Kind::RollCall) return pingItem(*m, picked);
+        if (m->kind == Message::Kind::Note) return noteItem(*m, picked);
         const std::string& me = owner_->chat_.settings().callsign;
         // What came before Ragtime last closed reads in grey.
         wxString body = m->past ? colour(secondaryText()) : wxString();
@@ -370,6 +371,23 @@ private:
     // A ping and its pong, or a station's ping to us: one line, greyed,
     // with its state's badge while it goes, Acknowledged's once the pong is
     // back, and the gear on the right.
+    // A plugin's line: its notice, ours or a station's, or a note it put
+    // here, in italics under the plugin's name (docs/PLUGINS.md).
+    wxString noteItem(const Message& m, bool picked) const
+    {
+        wxString font = picked ? wxString() : " color=\"" + htmlColour(secondaryText()) + "\"";
+        std::string line = m.from.empty() ? m.text : m.from + " " + m.text;
+        if (!m.appName.empty()) line += " \xc2\xb7 " + m.appName;
+        wxString html;
+        html << "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"2\"><tr>"
+             << "<td width=\"" << BADGE_ROOM << "\" valign=\"top\"></td>"
+             << "<td valign=\"top\" nowrap><font" << font << ">" << clock(m.atMs) << "</font></td>"
+             << "<td valign=\"top\" width=\"100%\"><font" << font << "><i>" << htmlEscape(line)
+             << "</i></font></td>"
+             << "</tr></table>";
+        return html;
+    }
+
     wxString pingItem(const Message& m, bool picked) const
     {
         wxString font = picked ? wxString() : " color=\"" + htmlColour(secondaryText()) + "\"";
@@ -928,6 +946,7 @@ void BroadcastPage::showMenu(int row)
         showRollCallMenu(*m);
         return;
     }
+    if (m->kind == Message::Kind::Note) return;
     uint64_t id = m->id;
     std::string from = m->from;
     wxString text = wxString::FromUTF8(m->text);
@@ -977,6 +996,7 @@ void BroadcastPage::showMenu(int row)
             wxTheClipboard->Close();
         }
     });
+    if (!m->ours && !from.empty() && onLineMenu_) onLineMenu_(menu, from);
     PopupMenu(&menu);
 }
 
