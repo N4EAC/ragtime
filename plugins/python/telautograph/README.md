@@ -13,8 +13,8 @@ folder above.
 
 ## What it does so far
 
-Boards go on D2G or in ragchews, unsealed: what a station heard is what
-it has.
+Boards go on D2G or in ragchews. A board is unsealed unless its owner
+seals it: what a station heard is what it has.
 
 - **Opening a board.** Telautograph's submenu, on any callsign's menu
   in Ragtime, has New board..., Open board (the twelve latest), Show
@@ -35,6 +35,18 @@ it has.
   each heard part of a board end with all of it. While the ragchew
   lasts, the board's marks go into its stream after 5 s of quiet; a D2G
   board's go on D2G too.
+- **Sealed boards.** A board on D2G can be sealed when it opens (Seal
+  this board, off by default, as Ragtime's chat seals are). Every batch
+  on it then goes sealed, whoever draws (docs/PLUGINS.md, "Sealed
+  sends"): Ragtime lists it in its next seal, and a station running
+  Telautograph that missed it asks for it again, as for a sealed chat
+  line. A station that hears a sealed batch before the board's Open
+  takes the board as sealed too. Each seal is a burst of its own, so
+  the box says what it costs, and it is greyed when the operator has
+  unticked May seal for Telautograph in Ragtime's Settings > Plugins
+  (the board's marks then go unsealed). The line under the canvas says
+  how many of the operator's batches wait for their seal. In a ragchew
+  nothing is sealed: the stream is reliable.
 - **Drawn out.** Marks heard are drawn out one after another, each
   from its first point to its last, like a pen at the far end.
 - **Drawing.** Each board has a window of its own. The tools are pen,
@@ -54,8 +66,9 @@ it has.
 - **Local only.** Who lists everyone who has drawn. Unticking a name
   hides that station's marks on this screen only.
 
-Coming next: sealed boards, snapshots and Request this board; a Boards
-tab once plugins have tabs; and the Whiteboards layer on Globus.
+Coming next: snapshots and Request this board, for a station that tunes
+in late; a Boards tab once plugins have tabs; and the Whiteboards layer
+on Globus.
 
 ## Trying it
 
@@ -152,7 +165,10 @@ copy, the time the copy names), so the author waits to learn that time
 from Ragtime (`send.state`'s `made`) before ordering its own batch by
 it. Two stations holding the same batches show the same board, whatever
 order they heard them in. A batch is at most 255 bytes wherever it goes,
-so any batch fits one D2G record, or one copy.
+so any batch fits one D2G record, or one copy. Sealing is Ragtime's
+(the App record's sealed bit, PROTOCOL.md "Apps"), never in these bytes:
+a sealed board says so in its Open entry, and the batches on it are the
+same bytes sealed or not.
 
 - Only the owner's first Open counts.
 - Lock, Close, Hide and Place count only from the owner.

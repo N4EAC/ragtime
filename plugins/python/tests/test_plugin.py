@@ -346,6 +346,54 @@ class Stopping(unittest.TestCase):
 
 
 class Pairs(unittest.TestCase):
+    def test_a_sealed_send_is_sealed_and_mended(self):
+        a = FakeRagtime(call="AG7EW", seals=True)
+        b = FakeRagtime(call="K7ABC", seals=True)
+        pa = Plugin(app=APP, name="Test", version="1")
+        pb = Plugin(app=APP, name="Test", version="1")
+        heard = []
+        pb.on_message(lambda m: heard.append(m))
+        a.attach(pa)
+        b.attach(pb)
+        pair(a, b)
+        pump(a, b)
+        self.assertTrue(pa.seals)
+        states = []
+        a.lose_next()
+        out = pa.send(b"\x05", sealed=True, on_state=lambda o: states.append(o.state))
+        pump(a, b)
+        self.assertEqual(states[-1], "transmitted")
+        self.assertFalse(out.done)          # its seal is still to come
+        self.assertEqual(heard, [])         # lost on the way
+        advance(a.SEAL_AFTER_S + 1, a, b)
+        self.assertEqual(states[-1], "sealed")
+        self.assertTrue(out.done and out.gone)
+        self.assertEqual(len(heard), 1)
+        self.assertTrue(heard[0].sealed and heard[0].repaired)
+        self.assertEqual(heard[0].data, b"\x05")
+        self.assertEqual(heard[0].time, out.made)
+
+    def test_sealing_needs_leave(self):
+        fake, plugin = started()
+        self.assertFalse(plugin.seals)
+        out = plugin.send(b"\x01", sealed=True)
+        fake.pump()
+        self.assertEqual((out.state, out.reason, out.retry), ("rejected", "no_seals", "no"))
+        fake.set_seals(True)
+        fake.pump()
+        self.assertTrue(plugin.seals)
+        out = plugin.send(b"\x01", sealed=True)
+        fake.pump()
+        self.assertEqual(out.state, "transmitted")
+        self.assertTrue(fake.sent[-1].sealed)
+        # In a ragchew sealed is no matter: the stream is reliable.
+        fake.start_session("K7ABC")
+        fake.pump()
+        out = plugin.send(b"\x02", path="session", sealed=True)
+        fake.pump()
+        self.assertEqual(out.state, "delivered")
+        self.assertFalse(fake.sent[-1].sealed)
+
     def test_two_stations_say_hello(self):
         a = FakeRagtime(call="AG7EW")
         b = FakeRagtime(call="K7ABC")

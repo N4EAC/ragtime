@@ -79,6 +79,7 @@ public:
         bool dev = false;               // given with --plugin: on for this run, not in Settings
         bool on = false;
         bool sends = true;
+        bool seals = true;              // may seal, when its manifest asks to
         State state = State::Off;
         std::string problem;
         std::deque<std::string> log;    // the last LOG_LINES of stderr
@@ -112,6 +113,7 @@ public:
     // Settings > Plugins.
     void setOn(const std::string& id, bool on);
     void setSends(const std::string& id, bool sends);
+    void setSeals(const std::string& id, bool seals);
     void restart(const std::string& id);
     static const char* stateName(State state);
 
@@ -120,7 +122,7 @@ public:
     void sessionTransmitted(uint64_t id, uint64_t nowMs);
     void sessionDelivered(uint64_t id);
     void heard(ragtime::plugin::Path path, const ragtime::protocol::Record& record, std::optional<double> snr,
-               const std::string& locator, uint64_t nowMs);
+               const std::string& locator, uint64_t nowMs, bool repaired = false);
     // A ragchew started; greeted once the partner's Hello has come, with
     // the apps it lists (and again then).
     void sessionStarted(const std::string& partner, bool greeted, const std::vector<uint16_t>& theirApps);

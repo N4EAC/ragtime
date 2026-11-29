@@ -190,6 +190,9 @@ bool pluginOn(const std::string& id);
 void setPluginOn(const std::string& id, bool on);
 bool pluginSends(const std::string& id);
 void setPluginSends(const std::string& id, bool sends);
+// Whether a plugin whose manifest asks for seals may seal what it sends.
+bool pluginSeals(const std::string& id);
+void setPluginSeals(const std::string& id, bool seals);
 
 namespace keys
 {

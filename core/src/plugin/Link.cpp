@@ -137,8 +137,21 @@ void Link::setStation(const Station& station)
     {
         json::Value l = obj();
         l.set("max_data", maxDataValue());
+        l.set("seals", json::Value::of(outbox_.seals()));
         notify("limits", l);
     }
+}
+
+void Link::setSeals(bool may)
+{
+    may = may && manifest_.seals;
+    if (may == outbox_.seals()) return;
+    outbox_.setSeals(may);
+    if (!started_) return;
+    json::Value l = obj();
+    l.set("max_data", maxDataValue());
+    l.set("seals", json::Value::of(may));
+    notify("limits", l);
 }
 
 json::Value Link::transportValue(uint64_t nowMs) const
@@ -340,6 +353,7 @@ void Link::hello(const Message& m)
     r.set("call", json::Value::of(station_.call));
     r.set("locator", json::Value::of(station_.locator));
     r.set("max_data", maxDataValue());
+    r.set("seals", json::Value::of(outbox_.seals()));
     answer(m.id, r);
 }
 
@@ -388,6 +402,15 @@ void Link::send(const Message& m, uint64_t nowMs)
             return;
         }
         s.start = start->boolean;
+    }
+    if (const json::Value* sealed = p.member("sealed"))
+    {
+        if (!sealed->isBool())
+        {
+            refuse(m.id, INVALID_PARAMS, "sealed must be true or false");
+            return;
+        }
+        s.sealed = sealed->boolean;
     }
     Submitted r = outbox_.submit(std::move(s), conditions_, nowMs);
     json::Value v = obj();
@@ -480,7 +503,8 @@ void Link::heard(const Heard& h, uint64_t nowMs)
     // record held while the plugin starts comes once it has.
     if (h.app.app != manifest_.app || !started_) return;
     HeardKey key{h.header.callsign, h.header.seq, h.header.time,
-                 fnv1a(h.app.data, h.app.to + '\x01' + h.app.notice + (h.app.start ? "\x01" : "\x00"))};
+                 fnv1a(h.app.data, h.app.to + '\x01' + h.app.notice + (h.app.start ? "\x01" : "\x00")
+                                       + (h.app.sealed ? "\x01" : "\x00"))};
     if (std::find(heardOrder_.begin(), heardOrder_.end(), key) != heardOrder_.end()) return;
     heardOrder_.push_back(key);
     while (heardOrder_.size() > HEARD_REMEMBERED) heardOrder_.pop_front();
@@ -495,6 +519,8 @@ void Link::heard(const Heard& h, uint64_t nowMs)
     v.set("data", json::Value::of(base64Encode(h.app.data)));
     if (!h.app.notice.empty()) v.set("notice", json::Value::of(h.app.notice));
     v.set("start", json::Value::of(h.app.start));
+    if (h.app.sealed) v.set("sealed", json::Value::of(true));
+    if (h.repaired) v.set("repaired", json::Value::of(true));
     v.set("time", json::Value::of(h.header.time));
     v.set("heard", json::Value::of(h.heardS));
     if (h.snr) v.set("snr", json::Value::of(std::round(*h.snr * 10.0) / 10.0));
@@ -567,6 +593,12 @@ void Link::transmitted(uint64_t id, uint32_t timeS, uint32_t madeS)
 void Link::delivered(uint64_t id)
 {
     outbox_.delivered(id);
+    flushChanges();
+}
+
+void Link::sealed(uint64_t id)
+{
+    outbox_.sealed(id);
     flushChanges();
 }
 

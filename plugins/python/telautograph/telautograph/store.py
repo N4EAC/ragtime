@@ -8,6 +8,7 @@ line a JSON object, appended and never rewritten.
   this is the time its record carried, the one that orders it.
 - {"home": "net" or "ragchew"}, {"hint": title}: where the board lives,
   and its title from an invitation.
+- {"sealed": true}: a batch on it came sealed, its Open entry unheard.
 
 A board read back is worked out exactly as it was."""
 
@@ -54,7 +55,8 @@ class Store:
         self._write(board, {"settled": [author, number], "time": int(time)})
 
     def note(self, board, **fields):
-        """home= or hint=: what the board's file keeps beside its batches."""
+        """home=, hint= or sealed=: what the board's file keeps beside its
+        batches."""
         self._write(board, fields)
 
     def load_all(self):
@@ -75,6 +77,7 @@ class Store:
         batches of ours that never went."""
         board = None
         home = hint = None
+        sealed = False
         unsent = set()
         settled = []
         with open(path, encoding="utf-8") as f:
@@ -96,6 +99,9 @@ class Store:
                     if "hint" in rec:
                         hint = rec["hint"]
                         continue
+                    if "sealed" in rec:
+                        sealed = bool(rec["sealed"])
+                        continue
                     data = base64.b64decode(rec["data"])
                     batch = coding.decode(data)
                 except (ValueError, KeyError, TypeError):
@@ -115,5 +121,6 @@ class Store:
             board.home = home
         if hint:
             board.hint = str(hint)
+        board.sealed_heard = sealed
         board.unsent = unsent
         return board

@@ -30,6 +30,7 @@ struct Manifest
     Start start = Start::WhenNeeded;
     std::vector<std::string> uses;  // "broadcast", "session", "menu"
     std::string url;
+    bool seals = false;             // it sends some messages sealed ("seals": true)
 };
 
 // Reads plugin.json's text. False, with a reason for the operator in

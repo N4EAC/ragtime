@@ -286,13 +286,31 @@ struct FilePiece
     std::vector<uint8_t> bytes;
 };
 
+// A sealed App record a seal lists (docs/PROTOCOL.md, "Seal"): its
+// place among the seal's items, its app number and its record digest.
+// The seal's own list gives it zeros, as for an item that never went, so
+// a Ragtime that doesn't know sealed App records never asks for one.
+struct SealedApp
+{
+    uint8_t index = 0;
+    uint16_t app = 0;
+    Digest digest{};
+};
+
 struct Seal
 {
     uint16_t number = 0;
     Digest previous{};          // the last seal's digest; zeros before the first
     uint32_t firstItem = 0;
     std::vector<Digest> items;  // firstItem, firstItem + 1, ...
+    std::vector<SealedApp> apps;    // sealed App records among them, by index
 };
+
+// The digest a seal gives its item at index: the item's own, or a sealed
+// App record's from apps.
+Digest listedDigest(const Seal& seal, size_t index);
+// The app number of the sealed App record at index, if it is one.
+std::optional<uint16_t> sealedAppAt(const Seal& seal, size_t index);
 
 struct RepairRequest
 {
@@ -359,7 +377,8 @@ struct ItemParity
 
 // A plugin's traffic (docs/PROTOCOL.md, "Apps", and docs/PLUGINS.md):
 // bytes Ragtime never reads, routed by app number to the plugin. Not an
-// item: never sealed, never repaired.
+// item, unless sent sealed: then it is numbered as an item, listed in a
+// seal and repaired, as a sealed Text is (on D2G only).
 constexpr size_t MAX_APP_NOTICE = 48;
 constexpr uint16_t APP_NONE = 0;
 constexpr uint16_t APP_RESERVED = 0xFFFF;
@@ -370,6 +389,7 @@ struct App
     std::string to;             // the station it is for, or empty
     std::string notice;         // words shown to people, at most MAX_APP_NOTICE bytes, or empty
     bool start = false;         // a receiver with the plugin, not running, starts it
+    bool sealed = false;        // an item: numbered, sealed and repaired
     std::vector<uint8_t> data;  // the plugin's bytes, any length
 };
 
@@ -396,6 +416,10 @@ struct Record
     template <typename T>
     T* as() { return std::get_if<T>(&body); }
 };
+
+// The record is an item: a Text, FileOffer or FileAnnounce, or an App
+// record sent sealed.
+bool isItem(const Record& record);
 
 //-------------------------------------------------------------------------
 // Encoding

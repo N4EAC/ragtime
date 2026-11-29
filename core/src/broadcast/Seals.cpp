@@ -405,7 +405,7 @@ void Seals::going(const std::vector<protocol::Record>& records, uint64_t burst, 
     for (const protocol::Record& r : records)
     {
         auto type = (protocol::RecordType)r.type();
-        if (!protocol::isItem(type)) continue;
+        if (!protocol::isItem(r)) continue;
         uint32_t seq = r.header.seq;
 
         bool known = false;
@@ -458,6 +458,7 @@ void Seals::going(const std::vector<protocol::Record>& records, uint64_t burst, 
         item.burst = burst;
         item.mode = mode;
         item.file = type == protocol::RecordType::FileAnnounce;
+        if (const protocol::App* app = r.as<protocol::App>()) item.app = app->app;
         link::ModeInfo info = modeInfo(mode);
         std::vector<uint8_t> frame = protocol::encodeFrame({r});
         item.air = info.valid() ? info.burstSeconds({(int)frame.size()}) : UNKNOWN_BURST_SECONDS;
@@ -777,7 +778,15 @@ Seals::Making Seals::makeSeals(size_t n, uint64_t nowMs) const
             seal.previous = m.lastDigest;
             seal.firstItem = unsealed_[at].seq;
             for (size_t i = at; i < at + k; i++)
-                seal.items.push_back(unsealed_[i].fate != Fate::Unsent ? unsealed_[i].digest : protocol::Digest{});
+            {
+                const OurItem& item = unsealed_[i];
+                bool went = item.fate != Fate::Unsent;
+                // A sealed App record: zeros in the list, so a Ragtime that
+                // doesn't know them never asks, and its digest on the end.
+                if (item.app != 0 && went)
+                    seal.apps.push_back({(uint8_t)(i - at), item.app, item.digest});
+                seal.items.push_back(went && item.app == 0 ? item.digest : protocol::Digest{});
+            }
             record = chat_.record(seal, time);
             std::vector<uint8_t> frame = protocol::encodeFrame({record});
             if ((!frame.empty() && frame.size() <= protocol::MAX_BROADCAST_FRAME) || k == 1) break;
@@ -1042,7 +1051,7 @@ void Seals::onRequest(const std::string& from, const protocol::RepairRequest& re
                        && i < request.missingItems.size();
          i++)
     {
-        if (zero(listed->items[i])) continue;
+        if (zero(protocol::listedDigest(*listed, i))) continue;
         uint32_t seq = s->first + (uint32_t)i;
         bool missing = request.missingItems[i];
         auto served = s->servedTo.find(seq);
@@ -1721,7 +1730,7 @@ void Seals::onRecord(const protocol::Record& record, uint64_t nowMs)
     {
         heardItemParity(from, record, nowMs);
     }
-    else if (protocol::isItem((protocol::RecordType)record.type()))
+    else if (protocol::isItem(record))
     {
         Station& station = stations_[from];
         protocol::Digest digest = protocol::recordDigest(record);
@@ -2043,9 +2052,16 @@ void Seals::heardSeal(const std::string& call, const protocol::Record& record, u
     if (h.digest != digest)
     {
         h = HeardSeal();
-        h.seal = *seal;
         h.digest = digest;
         station.sealAsks.erase(seal->number);
+    }
+    // Its sealed App records count as listed only for the plugins running
+    // here; the rest stay zeros, passed over.
+    h.seal = *seal;
+    for (const protocol::SealedApp& a : seal->apps)
+    {
+        if (std::find(appsWanted_.begin(), appsWanted_.end(), a.app) != appsWanted_.end())
+            h.seal.items[a.index] = a.digest;
     }
     h.heardMs = nowMs;
     // Sent again after a refusal of all of it (the operator kept it open
@@ -2053,11 +2069,11 @@ void Seals::heardSeal(const std::string& call, const protocol::Record& record, u
     auto refused = station.refused.find(seal->number);
     if (refused != station.refused.end() && refused->second.all && nowMs > refused->second.heardMs)
         station.refused.erase(refused);
-    for (size_t i = 0; i < seal->items.size(); i++)
+    for (size_t i = 0; i < h.seal.items.size(); i++)
     {
-        auto held = station.items.find(seal->firstItem + (uint32_t)i);
+        auto held = station.items.find(h.seal.firstItem + (uint32_t)i);
         if (held != station.items.end())
-            markTheirs(call, held->first, held->second.digest, seal->items[i], nowMs);
+            markTheirs(call, held->first, held->second.digest, h.seal.items[i], nowMs);
     }
 
     // Parity heard before its seal can be used now.
@@ -2392,7 +2408,7 @@ void Seals::rebuildItems(const std::string& call, Station& station, const Parity
         protocol::Record item;
         const uint8_t* at = out[i].data();
         if (protocol::decodeRecord(at, out[i].data() + out[i].size(), item) != protocol::DecodeResult::Ok) continue;
-        if (item.header.callsign != call || item.header.seq != seq || !protocol::isItem((protocol::RecordType)item.type()))
+        if (item.header.callsign != call || item.header.seq != seq || !protocol::isItem(item))
             continue;
         protocol::Digest digest = protocol::recordDigest(item);
         if (digest != seal.items[missing[i]]) continue;
@@ -2441,7 +2457,9 @@ Seals::ItemMark Seals::ourMark(uint32_t seq) const
         return settled != settled_.end() ? settled->second : m;
     }
     const protocol::Seal* listed = s->record.as<protocol::Seal>();
-    if (listed == nullptr || seq - s->first >= listed->items.size() || zero(listed->items[seq - s->first])) return m;
+    if (listed == nullptr || seq - s->first >= listed->items.size()
+        || zero(protocol::listedDigest(*listed, seq - s->first)))
+        return m;
     if (!s->sent)
     {
         m.mark = Mark::Awaiting;

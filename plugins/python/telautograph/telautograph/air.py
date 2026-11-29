@@ -1,15 +1,18 @@
 """What Telautograph puts on the air, paced: a few messages at a time on
 each path, the rest waiting here, so Ragtime's queue never fills; and
-what Ragtime couldn't send, tried again when it says it may."""
+what Ragtime couldn't send, tried again when it says it may. A sealed
+message is followed until its seal has gone."""
 
 IN_FLIGHT = 3       # messages handed to Ragtime and not yet gone, per path
 
 
 class Job:
     """One message: its path, bytes and notice, the board it is for, and
-    `on_gone(outgoing)` once it is on the air."""
+    `on_gone(outgoing)` once it is on the air. Sent `sealed` on D2G,
+    `on_sealed(outgoing)` once its seal has gone."""
 
-    def __init__(self, path, data, board=None, to=None, notice=None, on_gone=None, on_lost=None):
+    def __init__(self, path, data, board=None, to=None, notice=None, on_gone=None, on_lost=None, sealed=False,
+                 on_sealed=None):
         self.path = path
         self.data = data
         self.board = board
@@ -17,6 +20,8 @@ class Job:
         self.notice = notice
         self.on_gone = on_gone
         self.on_lost = on_lost
+        self.sealed = sealed and path == "broadcast"
+        self.on_sealed = on_sealed
         self.out = None
         self.parked = None      # why it waits for Ragtime: "after" or "when_ready"
 
@@ -38,10 +43,14 @@ class Air:
                 continue
             self.waiting.remove(job)
             self.flying.append(job)
-            job.out = self.plugin.send(job.data, path=job.path, to=job.to, notice=job.notice,
+            job.out = self.plugin.send(job.data, path=job.path, to=job.to, notice=job.notice, sealed=job.sealed,
                                        on_state=lambda out, job=job: self._state(job, out))
 
     def _state(self, job, out):
+        if out.state == "sealed":
+            if job.on_sealed is not None:
+                job.on_sealed(out)
+            return
         if out.gone:
             if job in self.flying:
                 self.flying.remove(job)
@@ -52,7 +61,11 @@ class Air:
         if out.rejected:
             if job in self.flying:
                 self.flying.remove(job)
-            if out.retry == "after":
+            if out.reason == "no_seals":
+                # The operator turned sealing off: it goes unsealed.
+                job.sealed = False
+                self.waiting.append(job)
+            elif out.retry == "after":
                 job.parked = "after"
                 self.parked.append(job)
                 self.plugin.after(max(1.0, out.after_s or 5.0), self._unpark, job)

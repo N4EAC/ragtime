@@ -55,6 +55,7 @@ struct Heard
     uint32_t heardS = 0;            // when we heard it, Unix seconds
     std::optional<double> snr;
     std::string locator;            // the sender's, when known
+    bool repaired = false;          // rebuilt from a seal's repairs, not heard as sent
 };
 
 class Link
@@ -99,6 +100,11 @@ public:
     // what it knows changes.
     void setStation(const Station& station);
     void setConditions(const Conditions& conditions, const std::string& mode, uint64_t nowMs);
+    // Whether it may send sealed: its manifest asks ("seals": true) and
+    // the operator lets it (Settings > Plugins). The plugin hears it in
+    // hello's answer and in limits.
+    void setSeals(bool may);
+    bool seals() const { return outbox_.seals(); }
 
     // A line from the plugin's stdout, without its newline.
     void onLine(const std::string& line, uint64_t nowMs);
@@ -116,6 +122,7 @@ public:
     // says as `time`), or 0 if unknown.
     void transmitted(uint64_t id, uint32_t timeS, uint32_t madeS = 0);
     void delivered(uint64_t id);
+    void sealed(uint64_t id);
     void failed(uint64_t id, Reason reason, uint64_t nowMs);
 
     // Pings, holds that time out, and the send.state lines they make.

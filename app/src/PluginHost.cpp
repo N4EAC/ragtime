@@ -192,6 +192,7 @@ void PluginHost::scan()
         {
             p->on = dev || pluginOn(p->manifest.id);
             p->sends = dev || pluginSends(p->manifest.id);
+            p->seals = dev || pluginSeals(p->manifest.id);
             p->state = p->on ? State::Waiting : State::Off;
         }
         plugins_.push_back(std::move(p));
@@ -252,6 +253,16 @@ void PluginHost::setSends(const std::string& id, bool sends)
     if (p == nullptr) return;
     p->sends = sends;
     if (!p->dev) setPluginSends(id, sends);
+    if (hooks_.changed) hooks_.changed();
+}
+
+void PluginHost::setSeals(const std::string& id, bool seals)
+{
+    Plugin* p = find(id);
+    if (p == nullptr) return;
+    p->seals = seals;
+    if (!p->dev) setPluginSeals(id, seals);
+    if (p->link) p->link->setSeals(seals);
     if (hooks_.changed) hooks_.changed();
 }
 
@@ -319,6 +330,7 @@ void PluginHost::start(Plugin& p, const std::string& why)
     // Its hello is answered with the station as it is now.
     if (hooks_.station) station_ = hooks_.station();
     p.link->setStation(station_);
+    p.link->setSeals(p.seals);
     p.process = new PluginProcess(this);
     p.pid = wxExecute(argv.data(), wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE, p.process, &env);
     if (p.pid <= 0)
@@ -518,9 +530,9 @@ void PluginHost::sessionDelivered(uint64_t id)
 }
 
 void PluginHost::heard(plugin::Path path, const protocol::Record& record, std::optional<double> snr,
-                       const std::string& locator, uint64_t nowMs)
+                       const std::string& locator, uint64_t nowMs, bool repaired)
 {
-    board_.heard(path, record, (uint32_t)(nowMs / 1000), snr, locator, nowMs);
+    board_.heard(path, record, (uint32_t)(nowMs / 1000), snr, locator, nowMs, repaired);
 }
 
 void PluginHost::sessionStarted(const std::string& partner, bool greeted, const std::vector<uint16_t>& theirApps)

@@ -36,6 +36,7 @@ class Board:
         self.home = "net"           # "net" (on D2G) or "ragchew" (only in ragchews)
         self.hint = ""              # its title from an invitation, before its Open is heard
         self.unsent = set()         # (author, number): batches of ours that haven't gone yet
+        self.sealed_heard = False   # a batch on it came sealed
         self._batches = {}          # (author, batch) -> (time, Batch, its bytes)
         self._dirty = True
         self._state = None
@@ -140,7 +141,9 @@ class Board:
 
     @property
     def sealed(self):
-        return self.state.sealed
+        """Its batches go sealed: its Open entry says so, or (its Open
+        entry not heard) a batch on it came sealed."""
+        return self.state.sealed or self.sealed_heard
 
     @property
     def locator(self):

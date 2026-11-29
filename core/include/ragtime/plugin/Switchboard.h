@@ -40,6 +40,9 @@ constexpr uint64_t START_HOLD_MS = 2 * 60 * 1000;
 constexpr size_t MAX_START_HELD = 32;
 // Notices remembered so one heard twice shows once.
 constexpr size_t NOTICES_REMEMBERED = 256;
+// A sealed message's seal is watched for this long after it went: a seal
+// goes 10 minutes after the oldest item it lists at the latest.
+constexpr uint64_t SEAL_WATCH_MS = 20 * 60 * 1000;
 
 class Switchboard
 {
@@ -49,9 +52,14 @@ public:
         // App records for D2G, as one burst, labelled for the status bar:
         // its id, or 0 if it can't go. Both this and session make the
         // records with nowMs as their header time, which send.state's
-        // `made` tells the plugin.
-        std::function<uint64_t(const std::vector<protocol::App>& apps, const std::string& label, uint64_t nowMs)>
+        // `made` tells the plugin. seqs gets each record's number, in order
+        // (0 for one that didn't go), so a sealed one's seal can be watched
+        // for.
+        std::function<uint64_t(const std::vector<protocol::App>& apps, const std::string& label, uint64_t nowMs,
+                               std::vector<uint32_t>& seqs)>
             broadcast;
+        // Whether the seal listing our item seq has gone (Seals::ourMark).
+        std::function<bool(uint32_t seq)> sealed;
         // One App record into the ragchew: its id, or 0 with none up.
         std::function<uint64_t(const protocol::App& app, uint64_t nowMs)> session;
         // A notice for the tab of path: from (and to, if any) and its
@@ -89,9 +97,10 @@ public:
     // (Link::sessionEnded), and forgotten here.
     void sessionEnded();
 
-    // An App record heard, on D2G or in the ragchew.
+    // An App record heard, on D2G or in the ragchew; repaired when it was
+    // rebuilt from a seal's repairs (Seals::takeRebuilt).
     void heard(Path path, const protocol::Record& record, uint32_t heardS, std::optional<double> snr,
-               const std::string& locator, uint64_t nowMs);
+               const std::string& locator, uint64_t nowMs, bool repaired = false);
 
     // Messages let go and not yet settled, for tests and the report.
     size_t onTheirWay() const;
@@ -102,6 +111,13 @@ private:
         Link* link = nullptr;
         uint64_t id = 0;
         uint32_t madeS = 0;             // the record's header time
+        uint32_t seq = 0;               // sent sealed: its item number, else 0
+    };
+    // A sealed message on the air, its seal not yet gone.
+    struct Sealing
+    {
+        Out out;
+        uint64_t untilMs = 0;           // given up on then
     };
     struct Held
     {
@@ -119,6 +135,7 @@ private:
     std::map<uint64_t, std::vector<Out>> bursts_;   // our bursts carrying App records
     std::map<uint64_t, Out> session_;               // App records in the ragchew, by SessionChat's id
     std::deque<Held> held_;                         // waiting for their plugin to start
+    std::vector<Sealing> sealing_;
     using NoticeKey = std::tuple<int, std::string, uint32_t, uint64_t>;   // path, from, time, the record's hash
     std::deque<NoticeKey> notices_;
 };

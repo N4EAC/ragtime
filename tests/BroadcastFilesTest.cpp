@@ -2673,6 +2673,78 @@ void testSealRidesOneBurst()
     CHECK_EQ(air.requestsOnAir, (size_t)0);
 }
 
+// Plugins' sealed App records (docs/PLUGINS.md, "Sealed sends"): sealed
+// whatever the chat setting, listed with zeros and their digests on the
+// end, and mended for a listener running the plugin, never asked for by
+// one without it.
+void testSealedApps()
+{
+    Air air;
+    Station& a = air.add("AG7EW", 1);
+    Station& b = air.add("KC2G", 2);        // runs app 3
+    Station& c = air.add("W1AW", 3);        // runs no plugin
+    a.seals.setSealText(false);
+    b.seals.setAppsWanted({3});
+    auto loseBatch = [](protocol::Record& r) {
+        const protocol::App* app = r.as<protocol::App>();
+        return app != nullptr && app->sealed && !app->data.empty() && app->data[0] == 2;
+    };
+    bool lost = true;
+    b.lose = [&](protocol::Record& r) { return lost && loseBatch(r); };
+    c.lose = loseBatch;
+    air.run(2000);
+    a.chat.send("plain chat", "", now);
+    protocol::App one, two, loose;
+    one.app = two.app = loose.app = 3;
+    one.sealed = two.sealed = true;
+    one.data = {1, 1, 1};
+    two.data = {2, 2, 2};
+    loose.data = {9};
+    std::vector<uint32_t> seqs;
+    CHECK(a.chat.sendApps({one, loose, two}, "", now, "Telautograph", &seqs) != 0);
+    CHECK(seqs.size() == 3 && seqs[1] == seqs[0] && seqs[2] == seqs[0] + 1);    // the loose one isn't an item
+    air.run(5000);
+    lost = false;
+    air.run(Seals::QUIET_MS + 60000);
+
+    // The seal lists both sealed records, not the chat or the loose one.
+    const protocol::Seal* seal = nullptr;
+    for (const Aired& r : air.aired)
+    {
+        if (r.record.header.callsign == "AG7EW" && r.record.as<protocol::Seal>() != nullptr)
+        {
+            seal = r.record.as<protocol::Seal>();
+            break;
+        }
+    }
+    CHECK(seal != nullptr);
+    if (seal != nullptr)
+    {
+        CHECK_EQ(seal->firstItem, seqs[0]);
+        CHECK(seal->items.size() == 2 && seal->items[0] == protocol::Digest{} && seal->items[1] == protocol::Digest{});
+        CHECK(seal->apps.size() == 2 && seal->apps[0].app == 3 && seal->apps[1].index == 1);
+    }
+    // KC2G asked and has it again; W1AW, with no plugin, never asked.
+    CHECK_EQ(b.seals.requestsSent(), (size_t)1);
+    CHECK_EQ(c.seals.requestsSent(), (size_t)0);
+    bool mended = false;
+    for (const protocol::Record& r : b.heard)
+    {
+        const protocol::App* app = r.as<protocol::App>();
+        if (app != nullptr && app->sealed && app->data == two.data) mended = true;
+    }
+    for (const protocol::Record& r : b.rebuilt)
+    {
+        const protocol::App* app = r.as<protocol::App>();
+        if (app != nullptr && app->data == two.data) mended = true;
+    }
+    CHECK(mended);
+    CHECK(b.seals.theirMark("AG7EW", seqs[2]).mark == Seals::Mark::Sealed);
+    Seals::ItemMark m = a.seals.ourMark(seqs[0]);
+    CHECK(m.mark == Seals::Mark::Held || m.mark == Seals::Mark::Sealed);
+    CHECK(a.seals.ourMark(seqs[2]).mark != Seals::Mark::None);
+}
+
 int main()
 {
     testAirtime();
@@ -2724,6 +2796,7 @@ int main()
     testVoice();
     testQuietChannel();
     testSealRidesOneBurst();
+    testSealedApps();
     std::filesystem::remove_all(scratch());
     return ragtime_test::finish();
 }

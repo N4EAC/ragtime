@@ -64,9 +64,14 @@ PluginsDialog::PluginsDialog(wxWindow* parent, PluginHost& host)
     on_->SetToolTip("Ragtime runs it: with Ragtime, or when it is needed, as the plugin says");
     sends_ = new wxCheckBox(this, wxID_ANY, "May send on the air");
     sends_->SetToolTip("Untick to have it listen only: what it sends is held");
+    seals_ = new wxCheckBox(this, wxID_ANY, "May seal");
+    seals_->SetToolTip("A plugin that asks for it may send some of what it sends on D2G sealed, so stations that "
+                       "miss it ask for repairs, as sealed messages are. Each seal is a transmission of its own. "
+                       "Untick, and it sends nothing sealed");
     restart_ = new wxButton(this, wxID_ANY, "Restart");
     row->Add(on_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
     row->Add(sends_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
+    row->Add(seals_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
     row->Add(restart_, 0, wxALIGN_CENTER_VERTICAL);
     sizer->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
 
@@ -94,6 +99,10 @@ PluginsDialog::PluginsDialog(wxWindow* parent, PluginHost& host)
     });
     sends_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& e) {
         if (!picked().empty()) host_.setSends(picked(), e.IsChecked());
+        refresh();
+    });
+    seals_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& e) {
+        if (!picked().empty()) host_.setSeals(picked(), e.IsChecked());
         refresh();
     });
     restart_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -153,6 +162,9 @@ void PluginsDialog::showPicked()
     on_->SetValue(p != nullptr && p->on);
     sends_->Enable(usable && !p->dev);
     sends_->SetValue(p != nullptr && p->sends);
+    // Only a plugin whose plugin.json says "seals": true seals anything.
+    seals_->Enable(usable && !p->dev && p->manifest.seals);
+    seals_->SetValue(p != nullptr && p->manifest.seals && p->seals);
     restart_->Enable(usable && p->on);
     wxString about;
     if (p != nullptr)

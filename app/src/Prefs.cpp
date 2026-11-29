@@ -603,6 +603,16 @@ void setPluginSends(const std::string& id, bool sends)
     saveBool(pluginKey(id, "Sends").c_str(), sends);
 }
 
+bool pluginSeals(const std::string& id)
+{
+    return loadBool(pluginKey(id, "Seals").c_str(), true);
+}
+
+void setPluginSeals(const std::string& id, bool seals)
+{
+    saveBool(pluginKey(id, "Seals").c_str(), seals);
+}
+
 std::string flightRecorderDir()
 {
     if (!configPath.empty()) return configPath + ".flight";

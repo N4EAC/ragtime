@@ -88,6 +88,8 @@ class Message:
         self.data = b64decode(params.get("data", ""))
         self.notice = params.get("notice")
         self.start = bool(params.get("start", False))
+        self.sealed = bool(params.get("sealed", False))
+        self.repaired = bool(params.get("repaired", False))
         self.time = params.get("time")
         self.heard = params.get("heard")
         self.snr = params.get("snr")
@@ -131,18 +133,20 @@ class Outgoing:
     """One message the plugin sent, followed through its states.
 
     `state` is "sending" until Ragtime answers, then "accepted", "queued",
-    "transmitted", "delivered" (ragchew only) or "rejected". `lost` is set
-    when a ragchew ended with it transmitted and never delivered. Once
-    transmitted, `time` is when it went and `made` the time in its
-    record's header, as the far end hears it.
+    "transmitted", "sealed" (sent sealed on D2G: its seal has gone),
+    "delivered" (ragchew only) or "rejected". `lost` is set when a ragchew
+    ended with it transmitted and never delivered. Once transmitted,
+    `time` is when it went and `made` the time in its record's header, as
+    the far end hears it.
     """
 
-    def __init__(self, path, to, data, notice, start, on_state):
+    def __init__(self, path, to, data, notice, start, on_state, sealed=False):
         self.path = path
         self.to = to
         self.data = data
         self.notice = notice
         self.start = start
+        self.sealed = sealed and path == "broadcast"
         self.on_state = on_state
         self.id = None
         self.state = "sending"
@@ -161,15 +165,15 @@ class Outgoing:
 
     @property
     def gone(self):
-        """It went on the air (it may still be delivered)."""
-        return self.state in ("transmitted", "delivered")
+        """It went on the air (it may still be delivered, or sealed)."""
+        return self.state in ("transmitted", "sealed", "delivered")
 
     @property
     def done(self):
         """Nothing more will happen to it."""
-        if self.state == "rejected" or self.state == "delivered" or self.lost:
+        if self.state in ("rejected", "delivered", "sealed") or self.lost:
             return True
-        return self.state == "transmitted" and self.path == "broadcast"
+        return self.state == "transmitted" and self.path == "broadcast" and not self.sealed
 
     def _apply(self, params):
         self.state = params.get("state", self.state)
@@ -279,7 +283,8 @@ class Plugin:
     - `on_window_raise()`: the operator asked for the plugin's window.
     - `on_station(call, locator)`: this station's callsign or locator
       changed.
-    - `on_limits(max_data)`: the most a message may hold changed.
+    - `on_limits(max_data)`: the most a message may hold changed, or
+      whether it may send sealed (`seals`).
     - `on_shutdown()`: Ragtime is stopping the plugin, or went away.
     """
 
@@ -309,6 +314,7 @@ class Plugin:
         self.call = ""
         self.locator = ""
         self.max_data = {"broadcast": 0, "session": 0}
+        self.seals = False          # it may send sealed: hello's answer and limits say
         self.transport = Transport()
         self.partner = None
         self.partner_has_app = None
@@ -564,6 +570,7 @@ class Plugin:
         self.call = result.get("call", "")
         self.locator = result.get("locator", "")
         self._set_max_data(result.get("max_data"))
+        self.seals = bool(result.get("seals", False))
         self.ready = True
         self._fire("ready")
 
@@ -584,6 +591,8 @@ class Plugin:
             self._fire("transport", self.transport)
         elif method == "limits":
             self._set_max_data(p.get("max_data"))
+            if "seals" in p:
+                self.seals = bool(p.get("seals"))
             self._fire("limits", self.max_data)
         elif method == "station":
             self.call = p.get("call", self.call)
@@ -641,14 +650,15 @@ class Plugin:
 
     # --- What the plugin asks of Ragtime ----------------------------------
 
-    def send(self, data=b"", path="broadcast", to=None, notice=None, start=False, on_state=None):
+    def send(self, data=b"", path="broadcast", to=None, notice=None, start=False, on_state=None, sealed=False):
         """Send `data` (bytes) on D2G ("broadcast") or in the ragchew
         ("session"). Returns an `Outgoing`; `on_state(outgoing)` is called
-        each time its state changes."""
+        each time its state changes. `sealed=True` seals it on D2G, when
+        `seals` says this plugin may (docs/PLUGINS.md, "Sealed sends")."""
         if path not in ("broadcast", "session"):
             raise ValueError('path must be "broadcast" or "session"')
         data = bytes(data)
-        out = Outgoing(path, to, data, notice, bool(start), on_state)
+        out = Outgoing(path, to, data, notice, bool(start), on_state, sealed=bool(sealed))
         params = {"path": path, "data": b64encode(data)}
         if to:
             params["to"] = to
@@ -656,6 +666,8 @@ class Plugin:
             params["notice"] = notice
         if start:
             params["start"] = True
+        if out.sealed:
+            params["sealed"] = True
 
         def answered(result):
             result = result or {}

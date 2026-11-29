@@ -36,6 +36,7 @@ enum class SendState
     Accepted,
     Queued,
     Transmitted,
+    Sealed,     // D2G, sent sealed: the seal listing it has gone
     Delivered,
     Rejected,
 };
@@ -77,6 +78,7 @@ enum class Reason
     Held,
     NotSent,
     Stopped,
+    NoSeals,    // sent sealed, and this plugin may not seal
 };
 
 enum class Retry
@@ -126,6 +128,7 @@ struct Send
     std::vector<uint8_t> data;
     std::string notice;
     bool start = false;
+    bool sealed = false;    // D2G only: sealed and repaired as a sealed Text is
 };
 
 // One message let go: the app makes an App record of it.
@@ -175,6 +178,10 @@ public:
     // Seconds of airtime a message with so many bytes takes on D2G at the
     // gear in use; none set, a byte a second (a slow gear's order).
     void setAirtime(std::function<double(size_t bytes)> secondsFor) { airtime_ = std::move(secondsFor); }
+    // Whether its messages may go sealed: its manifest asks for seals and
+    // the operator lets it. A sealed send is refused (NoSeals) otherwise.
+    void setSeals(bool may) { seals_ = may; }
+    bool seals() const { return seals_; }
 
     // The operator used the plugin (its menu, tab or window).
     void operatorActive(uint64_t nowMs);
@@ -189,6 +196,8 @@ public:
     std::vector<Release> release(const Conditions& now, uint64_t nowMs);
     void transmitted(uint64_t id, uint32_t timeS, uint32_t madeS = 0);
     void delivered(uint64_t id);
+    // A sealed message transmitted on D2G: the seal listing it has gone.
+    void sealed(uint64_t id);
     // The app couldn't send it after all: NotSent (the host dropped it, or
     // two minutes passed), SessionEnded, HostDown. Its airtime is given back.
     void failed(uint64_t id, Reason reason, uint64_t nowMs);
@@ -237,6 +246,7 @@ private:
     size_t roomBroadcast_ = 0;
     size_t roomSession_ = 0;
     std::function<double(size_t)> airtime_;
+    bool seals_ = false;
     std::deque<Entry> entries_;
     struct Spent
     {

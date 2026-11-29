@@ -6,5 +6,6 @@
   "app": 3,
   "run": ["python3", "main.py"],
   "start": "when_needed",
-  "uses": ["menu"]
+  "uses": ["menu"],
+  "seals": true
 }

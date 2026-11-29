@@ -32,6 +32,7 @@ private:
     wxListCtrl* list_ = nullptr;
     wxCheckBox* on_ = nullptr;
     wxCheckBox* sends_ = nullptr;
+    wxCheckBox* seals_ = nullptr;
     wxButton* restart_ = nullptr;
     wxStaticText* about_ = nullptr;
     wxTextCtrl* log_ = nullptr;

@@ -21,6 +21,7 @@ const char* stateName(SendState state)
     case SendState::Accepted: return "accepted";
     case SendState::Queued: return "queued";
     case SendState::Transmitted: return "transmitted";
+    case SendState::Sealed: return "sealed";
     case SendState::Delivered: return "delivered";
     case SendState::Rejected: return "rejected";
     }
@@ -72,6 +73,7 @@ const char* reasonName(Reason reason)
     case Reason::Held: return "held";
     case Reason::NotSent: return "not_sent";
     case Reason::Stopped: return "stopped";
+    case Reason::NoSeals: return "no_seals";
     }
     return "";
 }
@@ -270,6 +272,9 @@ Submitted Outbox::submit(Send send, const Conditions& now, uint64_t nowMs)
         if (!now.sessionUp) return refuse(Reason::NoSession);
         if (!send.to.empty() && send.to != now.partner) return refuse(Reason::BadTo);
     }
+    // A ragchew's stream is reliable already: no seal there.
+    if (send.path == Path::Session) send.sealed = false;
+    if (send.sealed && !seals_) return refuse(Reason::NoSeals);
     if (waiting() >= limits_.maxWaiting) return refuse(Reason::QueueFull, 5.0);
 
     Entry e;
@@ -384,6 +389,15 @@ void Outbox::transmitted(uint64_t id, uint32_t timeS, uint32_t madeS)
     c.made = madeS;
     changes_.push_back(c);
     dropSettled();
+}
+
+void Outbox::sealed(uint64_t id)
+{
+    // Settled already (transmitted): nothing is kept of it but its number.
+    Change c;
+    c.id = id;
+    c.state = SendState::Sealed;
+    changes_.push_back(c);
 }
 
 void Outbox::delivered(uint64_t id)

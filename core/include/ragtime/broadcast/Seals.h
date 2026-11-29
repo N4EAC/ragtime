@@ -226,6 +226,11 @@ public:
     // now on.
     void setSealText(bool on) { sealText_ = on; }
     bool sealText() const { return sealText_; }
+    // The plugins whose sealed App records we ask repairs for: those
+    // running here (docs/PLUGINS.md, "Sealed sends"). A seal's App records
+    // for any other app are passed over, as an item that never went is,
+    // so a station without the plugin never asks for its bytes.
+    void setAppsWanted(std::vector<uint16_t> apps) { appsWanted_ = std::move(apps); }
 
     // Our seal chain, kept across restarts with the broadcast numbering:
     // the newest seal's number and digest. A new callsign starts afresh.
@@ -424,6 +429,7 @@ private:
         double air = 0.0;
         std::string mode;
         bool file = false;
+        uint16_t app = 0;           // a sealed App record's app number, or 0
         uint32_t nextParity = 0;    // a file's next parity piece, counted from its piece count
         // A file's parity pieces numbered but never sent: taken back from
         // the host (a gear picked, repairs closed) or cut from a round.
@@ -664,6 +670,7 @@ private:
     double repairCapSeconds_ = 0.0;
     std::map<uint32_t, double> repairAir_;      // a file's repairs sent, by its announce
     bool sealText_ = false;
+    std::vector<uint16_t> appsWanted_;
     std::string callsign_;
 
     std::deque<OurItem> unsealed_;          // in the order they went

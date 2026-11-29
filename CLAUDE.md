@@ -489,9 +489,16 @@ into the APK, so rebuild it after changing them.
   Telautograph, the whiteboard (`plugins/python/telautograph/`, app 3,
   tkinter, its README has its bytes), is the first real plugin and the
   API's testbed (Jeff, 2026-11-29). Its boards go on D2G or in
-  ragchews, unsealed, with a catch-up of summaries and copies in a
+  ragchews, with a catch-up of summaries and copies in a
   ragchew; a batch is ordered by its record's header time, which
-  `send.state` gives the sender as `made`. Tic-tac-toe is only the
+  `send.state` gives the sender as `made`. Since 2026-11-29 (Jeff) a
+  plugin may send sealed on D2G (`send`'s `sealed`, PLUGINS.md
+  "Sealed sends"): a sealed App record is an item, its seal lists it
+  in an `apps` trailer with zeros in the digest list, so only stations
+  running that app ask for it (`Seals::setAppsWanted`), and the plugin
+  hears `send.state` `sealed` once the seal has gone. The manifest asks
+  (`"seals": true`) and Settings > Plugins' May seal lets it;
+  Telautograph's New board has Seal this board. Tic-tac-toe is only the
   bench's game.
 - Data2G PR #98 (merged 2026-10-23) gives SNRs: on `BCAST HEARD` and
   `MISSED`, and `SN` for the session partner. Ragtime shows them in the
@@ -700,7 +707,8 @@ of their bulletin, so it plays while it arrives (slowly with `--rate
 150`). `--app-bot tictactoe` has the first bot that takes sessions play the
 bench's tic-tac-toe (app 4, `tests/TicTacToe.h`) with anyone
 who invites it, on D2G or in a ragchew; `--app-bot telautograph` has
-it draw a little on Telautograph boards shown to it, and open one of
+it draw a little on Telautograph boards shown to it (sealed on a sealed
+board, so `--loss` brings repairs), and open one of
 its own on D2G (`tests/TelautographBot.h`, its bytes checked against
 the plugin's in `ragtime_telautograph_bot_test`). A call
 from host A or B is answered on its second try, and each host says

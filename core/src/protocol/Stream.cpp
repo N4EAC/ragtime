@@ -16,10 +16,15 @@ constexpr uint32_t MAX_ITEM = 0xFFFFFF;
 
 Header Numbering::header(RecordType type, uint32_t time, uint32_t item)
 {
+    return header(isItem(type), type, time, item);
+}
+
+Header Numbering::header(bool isAnItem, RecordType type, uint32_t time, uint32_t item)
+{
     Header header;
     header.callsign = callsign_;
     header.time = time;
-    if (isItem(type))
+    if (isAnItem)
     {
         newest_ = newest_ >= MAX_ITEM ? 1 : newest_ + 1;
         header.seq = newest_;
@@ -35,7 +40,7 @@ Record Numbering::record(Body body, uint32_t time, uint32_t item)
 {
     Record record;
     record.body = std::move(body);
-    record.header = header((RecordType)record.type(), time, item);
+    record.header = header(isItem(record), (RecordType)record.type(), time, item);
     return record;
 }
 
