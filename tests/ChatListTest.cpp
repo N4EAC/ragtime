@@ -10,6 +10,7 @@
 
 #include <wx/app.h>
 #include <wx/frame.h>
+#include <wx/gdicmn.h>
 #include <wx/init.h>
 #include <wx/sizer.h>
 #include <wx/string.h>
@@ -38,6 +39,32 @@ public:
 
     // A row's changed text.
     std::map<size_t, wxString> changed;
+
+    // What the list asked to have drawn again since the last clear: all of
+    // it, or the rectangles' union.
+    bool redrawAll = false;
+    wxRect redrawn;
+    void Refresh(bool erase = true, const wxRect* rect = nullptr) override
+    {
+        if (rect == nullptr)
+            redrawAll = true;
+        else
+            redrawn.Union(*rect);
+        ChatList::Refresh(erase, rect);
+    }
+    void clearRedrawn()
+    {
+        redrawAll = false;
+        redrawn = wxRect();
+    }
+    // Whether the place of a row on screen is to be drawn again.
+    bool redraws(size_t row)
+    {
+        if (redrawAll) return true;
+        int y = 0;
+        for (size_t n = GetVisibleRowsBegin(); n < row; n++) y += OnGetRowHeight(n);
+        return redrawn.Intersects(wxRect(0, y, GetClientSize().x, (int)OnGetRowHeight(row)));
+    }
 
 protected:
     wxString OnGetItem(size_t n) const override
@@ -95,6 +122,17 @@ int main(int argc, char** argv)
         frame->SetSizer(sizer);
         frame->Show();
         settle();
+
+        // A new row in a list not yet full is drawn: nothing scrolls, and
+        // before the fix nothing drew it until its state next changed, but
+        // for the strip a Mac's scroll bar redraws (issue #198).
+        list->showRows(2);
+        settle();
+        list->clearRedrawn();
+        list->showRows(3);
+        CHECK(list->redraws(2));
+        settle();
+        CHECK_EQ(list->GetVisibleRowsBegin(), (size_t)0);
 
         // A full list follows its newest row.
         list->showRows(60);
