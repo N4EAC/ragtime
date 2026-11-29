@@ -98,6 +98,9 @@ void likelyNow()
         CHECK(kc2g->onNow);
         CHECK_EQ(kc2g->lastWorkedMs, T0 + 8 * DAY + 2 * HOUR);
         CHECK_EQ(workLine(*kc2g), std::string("At this hour 5 days, 17 m \xc2\xb7 worked 3"));
+        // With 17 m shown beside the call, the line leaves it out.
+        CHECK_EQ(workLine(*kc2g, "17 m"), std::string("At this hour 5 days \xc2\xb7 worked 3"));
+        CHECK_EQ(workLine(*kc2g, "20 m"), std::string("At this hour 5 days, 17 m \xc2\xb7 worked 3"));
         std::string tip = workTip(*kc2g, work, NOW);
         CHECK(tip.find("KC2G, on now") == 0);
         CHECK(tip.find("1500\xe2\x80\x93" "1800Z") != std::string::npos);

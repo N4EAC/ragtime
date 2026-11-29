@@ -162,13 +162,13 @@ RecentWork recentWork(const std::vector<PathEntry>& entries, uint64_t nowMs, siz
     return work;
 }
 
-std::string workLine(const WorkRow& row)
+std::string workLine(const WorkRow& row, const std::string& shownBand)
 {
     std::string line;
     if (row.hourDays > 0)
     {
         line = "At this hour " + days(row.hourDays);
-        if (!row.hourBand.empty()) line += ", " + row.hourBand;
+        if (!row.hourBand.empty() && row.hourBand != shownBand) line += ", " + row.hourBand;
     }
     if (row.workedDays > 0)
         line += line.empty() ? "Worked " + days(row.workedDays) : " \xc2\xb7 worked " + std::to_string(row.workedDays);

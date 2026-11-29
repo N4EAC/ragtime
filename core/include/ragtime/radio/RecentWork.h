@@ -84,8 +84,9 @@ RecentWork recentWork(const std::vector<PathEntry>& entries, uint64_t nowMs, siz
 
 // Under the call: "At this hour 5 days, 17 m · worked 3", "Worked 2 days",
 // "Heard 4 days". The band it was last on goes beside the call
-// (WorkRow::lastBand).
-std::string workLine(const WorkRow& row);
+// (WorkRow::lastBand); with that band shown there, pass it as `shownBand`
+// and the line leaves out the same band: "At this hour 5 days · worked 3".
+std::string workLine(const WorkRow& row, const std::string& shownBand = "");
 
 // The hours "this hour" covers: "1500-1800Z" (with an en dash).
 std::string hourSpan(int hour);

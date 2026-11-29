@@ -42,7 +42,7 @@ wxString utf8(const std::string& text)
 
 //-------------------------------------------------------------------------
 // The rows: two lines a station, as in the narrow station list: the call
-// with its SNR, band and when it was heard, and under it why it is here.
+// with its SNR and band, and under it why it is here and when it was heard.
 //-------------------------------------------------------------------------
 
 class RecentWorkList : public wxHtmlListBox
@@ -81,38 +81,40 @@ protected:
         std::string ago = r->onNow             ? std::string("on now")
                           : r->lastHeardMs != 0 ? ragtime::broadcast::heardAgo(r->lastHeardMs, owner_->nowMs_)
                                                 : "worked " + ragtime::broadcast::heardAgo(r->lastWorkedMs, owner_->nowMs_);
-        // Its last burst's SNR and the band it was last on, before the
-        // time, as in the station list. A narrow pane drops the words
-        // first ("on now" keeps its dot), then the band, never the SNR.
+        // The call's line: its last burst's SNR and the band it was last
+        // on, as in the station list. The line under it: why it is listed,
+        // and on the right when it was heard, "on now" ending with its dot.
+        // The reason leaves out a band the call's line shows. A narrow pane
+        // drops the band before the SNR, and the time's words before the
+        // reason ("on now" keeps its dot).
         std::string snr = r->snrDb ? ragtime::gearbox::formatDb(*r->snrDb) : std::string();
         std::string band = r->lastBand;
-        int room = GetClientSize().x - FromDIP(2 * 4 + 16 + (bell.empty() ? 0 : BELL_DIP + 4));
+        int room = GetClientSize().x - FromDIP(2 * 4 + 16);
         wxFont bold = GetFont().Bold();
         int call = 0, high = 0;
         GetTextExtent(utf8(r->call), &call, &high, nullptr, nullptr, &bold);
-        auto wide = [&](const std::string& b, const std::string& a) {
-            std::string text = snr;
-            if (!b.empty()) text += (text.empty() ? "" : "  ") + b;
-            text += "  \xe2\x97\x8f " + a;
-            return call + GetTextExtent(utf8(text)).x > room;
-        };
-        if (wide(band, ago)) ago.clear();
-        if (wide(band, ago)) band.clear();
+        call += bell.empty() ? 0 : FromDIP(BELL_DIP + 4);
+        if (!band.empty() && call + GetTextExtent(utf8(snr + "  " + band + "  ")).x > room) band.clear();
+        std::string why = workLine(*r, band);
+        const std::string dot = r->onNow ? " \xe2\x97\x8f" : "";
+        if (GetTextExtent(utf8(why + "  " + ago + dot)).x > room) ago.clear();
+
+        wxString level;
+        if (!snr.empty()) level = "<font" + grey + ">" + htmlEscape(snr) + "</font>";
+        if (!band.empty())
+            level += (level.empty() ? "" : "&nbsp;&nbsp;") + wxString("<font") + grey + ">" + htmlEscape(band) + "</font>";
         wxString when;
         if (r->onNow)
-            when = "<font" + green + ">" + utf8("\xe2\x97\x8f") + (ago.empty() ? "" : " " + htmlEscape(ago)) + "</font>";
+            when = "<font" + green + ">" + (ago.empty() ? wxString() : htmlEscape(ago) + " ") + utf8("\xe2\x97\x8f") + "</font>";
         else if (!ago.empty())
             when = "<font" + grey + ">" + htmlEscape(ago) + "</font>";
-        if (!band.empty())
-            when = "<font" + grey + ">" + htmlEscape(band) + "</font>" + (when.empty() ? "" : "&nbsp;&nbsp;") + when;
-        if (!snr.empty())
-            when = "<font" + grey + ">" + htmlEscape(snr) + "</font>" + (when.empty() ? "" : "&nbsp;&nbsp;") + when;
         wxString html;
-        html << "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"1\">"
-             << "<tr><td nowrap><b>" << htmlEscape(r->call) << "</b>" << bell << "</td>"
-             << "<td nowrap align=\"right\">" << when << "</td></tr>"
-             << "<tr><td nowrap colspan=\"2\"><font" << grey << ">" << htmlEscape(workLine(*r))
-             << "</font></td></tr></table>";
+        // A table a line, so the lines' columns don't share widths.
+        const wxString line = "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"1\"><tr><td nowrap>";
+        html << line << "<b>" << htmlEscape(r->call) << "</b>" << bell << "</td>"
+             << "<td nowrap align=\"right\">" << level << "</td></tr></table>"
+             << line << "<font" << grey << ">" << htmlEscape(why) << "</font></td>"
+             << "<td nowrap align=\"right\">" << when << "</td></tr></table>";
         return html;
     }
 
@@ -176,6 +178,15 @@ RecentWorkPane::RecentWorkPane(wxWindow* parent)
         if (i < 0 || i >= (int)(sizeof(ORDERS) / sizeof(ORDERS[0]))) return;
         order_ = ORDERS[i];
         if (onOrder_) onOrder_(order_);
+    });
+    // What a row drops depends on the width: lay the rows out again when it
+    // changes (wxHtmlListBox keeps them).
+    list_->Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+        e.Skip();
+        int width = list_->GetClientSize().x;
+        if (width == listWidth_) return;
+        listWidth_ = width;
+        list_->RefreshAll();
     });
     list_->Bind(wxEVT_LISTBOX, [this](wxCommandEvent& e) { picked(e.GetSelection()); });
     // As in the station list: the row under the mouse is what counts.

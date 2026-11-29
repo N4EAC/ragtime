@@ -16,9 +16,9 @@ class RecentWorkList;
 
 // Recent work, under the station list: the stations heard and worked in
 // the path log's last two weeks, by default the ones likely around now
-// first (radio::RecentWork). Each row is the call with its last SNR, the
-// band it was last on and when it was last heard (or "on now"), and under
-// it what puts it there: "At this hour 5 days, 17 m · worked 3".
+// first (radio::RecentWork). Each row is the call with its last SNR and
+// the band it was last on, and under it what puts it there ("At this hour
+// 5 days, 17 m · worked 3") with when it was last heard, or "on now".
 // Picking, double-clicking and right-clicking a row do what they do in
 // the station list.
 class RecentWorkPane : public wxPanel
@@ -72,6 +72,7 @@ private:
     std::string selected_;
     std::string home_;
     bool updating_ = false;
+    int listWidth_ = -1;
 
     CallFn onSelect_, onActivate_, onMenu_;
     UnpickClick unpickClick_;
