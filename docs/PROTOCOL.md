@@ -1070,7 +1070,7 @@ asking by Hand over a seal sent again.
   Ack goes as soon as the station decodes the message. A reply typed
   while another station's burst was on air waits for it to end, then
   takes each of data2g-host's 1 s slots with probability (P + 1) / 256.
-  Ragtime sets KISS P to 191 as it connects (the host's own default is
+  Ragtime sets KISS P to 191 once the group opens (the host's own default is
   63): 75% a slot, so 94% of such replies go within two slots, inside
   the gap. The operator sees the estimate (pieces, airtime, when repairs end
   at the latest) before it goes; Ragtime refuses a file that would take
