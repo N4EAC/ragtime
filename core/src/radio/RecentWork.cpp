@@ -67,6 +67,10 @@ RecentWork recentWork(const std::vector<PathEntry>& entries, uint64_t nowMs, siz
         uint64_t locatorMs = 0;
         std::optional<double> snrDb;
         uint64_t snrMs = 0;
+        // The newest heard burst's band and the newest contact's, each
+        // with the dial read.
+        std::string heardBand, workedBand;
+        uint64_t heardBandMs = 0, workedBandMs = 0;
     };
     std::map<std::string, Gather> byCall;
     for (const PathEntry& e : entries)
@@ -90,6 +94,16 @@ RecentWork recentWork(const std::vector<PathEntry>& entries, uint64_t nowMs, siz
         {
             g.worked.insert(day);
             g.lastWorkedMs = std::max(g.lastWorkedMs, e.atMs);
+        }
+        if (!e.band.empty())
+        {
+            std::string& band = e.worked ? g.workedBand : g.heardBand;
+            uint64_t& bandMs = e.worked ? g.workedBandMs : g.heardBandMs;
+            if (e.atMs >= bandMs)
+            {
+                band = e.band;
+                bandMs = e.atMs;
+            }
         }
         if (e.worked) continue;
         g.heard.insert(day);
@@ -120,6 +134,7 @@ RecentWork recentWork(const std::vector<PathEntry>& entries, uint64_t nowMs, siz
                 row.hourBand = band;
             }
         }
+        row.lastBand = g.heardBand.empty() ? g.workedBand : g.heardBand;
         row.lastHeardMs = g.lastHeardMs;
         row.lastWorkedMs = g.lastWorkedMs;
         row.onNow = g.lastHeardMs != 0 && g.lastHeardMs + ON_NOW_MS >= nowMs;
@@ -199,6 +214,7 @@ std::string workTip(const WorkRow& row, const RecentWork& work, uint64_t nowMs, 
     {
         tip += "Heard on " + std::to_string(row.heardDays) + " of the last " + days(work.days) + ", last "
                + broadcast::heardAgo(row.lastHeardMs, nowMs) + ".";
+        if (!row.lastBand.empty()) tip += " Last on " + row.lastBand + ".";
         tip += "\nAt this hour (" + hourSpan(work.hour) + (work.band.empty() ? "" : ", " + work.band) + "): ";
         if (row.hourDays == 0)
             tip += "never.";
@@ -207,7 +223,10 @@ std::string workTip(const WorkRow& row, const RecentWork& work, uint64_t nowMs, 
                    + ".";
     }
     if (row.workedDays > 0)
+    {
         tip += "\nWorked on " + days(row.workedDays) + ", last " + broadcast::heardAgo(row.lastWorkedMs, nowMs) + ".";
+        if (row.heardDays == 0 && !row.lastBand.empty()) tip += " Last on " + row.lastBand + ".";
+    }
     else
         tip += "\nNot worked: no session or message with it.";
     tip += "\nLikely now: (1 + " + std::to_string(row.workedDays) + " worked) \xc3\x97 (1 + "

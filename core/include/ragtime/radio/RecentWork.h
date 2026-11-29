@@ -57,6 +57,10 @@ struct WorkRow
     size_t hourDays = 0;            // days heard at this hour (on the band now, when known)
     size_t workedDays = 0;
     std::string hourBand;           // the band it was heard on most at this hour; empty if none known
+    // The band of its newest burst with the band known ("17 m"), or of
+    // its newest contact if it was never heard on a known band; empty
+    // while the dial wasn't read for any of its lines.
+    std::string lastBand;
     uint64_t lastHeardMs = 0;       // 0: never heard, only worked
     uint64_t lastWorkedMs = 0;      // 0: never worked
     bool onNow = false;             // heard in the last ON_NOW_MS
@@ -79,7 +83,8 @@ RecentWork recentWork(const std::vector<PathEntry>& entries, uint64_t nowMs, siz
                       WorkOrder order);
 
 // Under the call: "At this hour 5 days, 17 m · worked 3", "Worked 2 days",
-// "Heard 4 days".
+// "Heard 4 days". The band it was last on goes beside the call
+// (WorkRow::lastBand).
 std::string workLine(const WorkRow& row);
 
 // The hours "this hour" covers: "1500-1800Z" (with an en dash).

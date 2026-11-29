@@ -32,7 +32,8 @@ chats on the D2G broadcast group. Current features include:
   at a time, back to the first.
 - "Recent work," under the station list: the stations you hear and
   work, the ones likely around at this hour first, from two weeks of
-  the path log (who was heard when, and on which band).
+  the path log (who was heard when, and on which band). Each shows the
+  band it was last heard on beside its S/N.
   Click one you have ragchewed with and the Session tab shows your
   earlier ragchews with it, read only, until you click it again or
   pick another station.

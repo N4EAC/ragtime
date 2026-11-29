@@ -41,7 +41,8 @@ wxString utf8(const std::string& text)
 } // namespace
 
 //-------------------------------------------------------------------------
-// The rows: two lines a station, as in the narrow station list.
+// The rows: two lines a station, as in the narrow station list: the call
+// with its SNR, band and when it was heard, and under it why it is here.
 //-------------------------------------------------------------------------
 
 class RecentWorkList : public wxHtmlListBox
@@ -80,23 +81,30 @@ protected:
         std::string ago = r->onNow             ? std::string("on now")
                           : r->lastHeardMs != 0 ? ragtime::broadcast::heardAgo(r->lastHeardMs, owner_->nowMs_)
                                                 : "worked " + ragtime::broadcast::heardAgo(r->lastWorkedMs, owner_->nowMs_);
-        // Its last burst's SNR, before the time, as in the station list.
-        // A narrow pane drops the words first ("on now" keeps its dot),
-        // never the SNR.
+        // Its last burst's SNR and the band it was last on, before the
+        // time, as in the station list. A narrow pane drops the words
+        // first ("on now" keeps its dot), then the band, never the SNR.
         std::string snr = r->snrDb ? ragtime::gearbox::formatDb(*r->snrDb) : std::string();
-        if (!snr.empty())
-        {
-            int room = GetClientSize().x - FromDIP(2 * 4 + 16 + (bell.empty() ? 0 : BELL_DIP + 4));
-            wxFont bold = GetFont().Bold();
-            int call = 0, high = 0;
-            GetTextExtent(utf8(r->call), &call, &high, nullptr, nullptr, &bold);
-            if (call + GetTextExtent(utf8(snr + "  \xe2\x97\x8f " + ago)).x > room) ago.clear();
-        }
+        std::string band = r->lastBand;
+        int room = GetClientSize().x - FromDIP(2 * 4 + 16 + (bell.empty() ? 0 : BELL_DIP + 4));
+        wxFont bold = GetFont().Bold();
+        int call = 0, high = 0;
+        GetTextExtent(utf8(r->call), &call, &high, nullptr, nullptr, &bold);
+        auto wide = [&](const std::string& b, const std::string& a) {
+            std::string text = snr;
+            if (!b.empty()) text += (text.empty() ? "" : "  ") + b;
+            text += "  \xe2\x97\x8f " + a;
+            return call + GetTextExtent(utf8(text)).x > room;
+        };
+        if (wide(band, ago)) ago.clear();
+        if (wide(band, ago)) band.clear();
         wxString when;
         if (r->onNow)
             when = "<font" + green + ">" + utf8("\xe2\x97\x8f") + (ago.empty() ? "" : " " + htmlEscape(ago)) + "</font>";
         else if (!ago.empty())
             when = "<font" + grey + ">" + htmlEscape(ago) + "</font>";
+        if (!band.empty())
+            when = "<font" + grey + ">" + htmlEscape(band) + "</font>" + (when.empty() ? "" : "&nbsp;&nbsp;") + when;
         if (!snr.empty())
             when = "<font" + grey + ">" + htmlEscape(snr) + "</font>" + (when.empty() ? "" : "&nbsp;&nbsp;") + when;
         wxString html;
