@@ -41,6 +41,12 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -b -s tests
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/plugins/python)
     set_tests_properties(ragtime_python_plugin_sdk_test PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    # Telautograph, the whiteboard plugin: its bytes, boards and logic,
+    # with no window.
+    add_test(NAME ragtime_telautograph_test
+        COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -b -s tests
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/plugins/python/telautograph)
+    set_tests_properties(ragtime_telautograph_test PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
     if(UNIX)
         ragtime_test(ragtime_plugin_python_test PluginPythonTest.cpp)
         target_compile_definitions(ragtime_plugin_python_test PRIVATE

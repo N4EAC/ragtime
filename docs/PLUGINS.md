@@ -498,6 +498,8 @@ A plugin with a window of its own runs it from the GUI's loop instead:
 `poll()` handles what has come, and `attach_tk(root)` does that from a
 tkinter window's `mainloop()`, closing the window when Ragtime stops the
 plugin. A handler that raises is logged and the plugin carries on.
+Telautograph, the whiteboard (`plugins/python/telautograph/`, app 3),
+is a whole plugin built that way, with windows of its own.
 
 stdout is the wire, so once the plugin has started anything printed
 goes to stderr, its log, instead: `print()` and `log()` both show in
