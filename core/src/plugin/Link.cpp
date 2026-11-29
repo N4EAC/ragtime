@@ -558,9 +558,9 @@ std::vector<Release> Link::release(uint64_t nowMs)
     return out;
 }
 
-void Link::transmitted(uint64_t id, uint32_t timeS)
+void Link::transmitted(uint64_t id, uint32_t timeS, uint32_t madeS)
 {
-    outbox_.transmitted(id, timeS);
+    outbox_.transmitted(id, timeS, madeS);
     flushChanges();
 }
 
@@ -624,6 +624,7 @@ void Link::flushChanges()
         else if (c.state == SendState::Transmitted)
         {
             v.set("time", json::Value::of(c.time));
+            if (c.made != 0) v.set("made", json::Value::of(c.made));
         }
         else if (c.state == SendState::Rejected)
         {

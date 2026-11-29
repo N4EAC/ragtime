@@ -29,6 +29,7 @@ ragtime_test(ragtime_protocol_test ProtocolTest.cpp)
 ragtime_test(ragtime_plugin_test PluginTest.cpp)
 ragtime_test(ragtime_plugin_air_test PluginAirTest.cpp)
 ragtime_test(ragtime_tictactoe_test TicTacToeTest.cpp)
+ragtime_test(ragtime_telautograph_bot_test TelautographBotTest.cpp)
 
 # The Python plugin package (plugins/python/): its own tests, and its Hello
 # example run as a child process against plugin::Link. Where a Python 3

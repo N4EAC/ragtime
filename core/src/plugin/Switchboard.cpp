@@ -99,7 +99,7 @@ void Switchboard::pump(uint64_t nowMs)
                     link->failed(r.id, Reason::NoSession, nowMs);
                     continue;
                 }
-                session_[id] = {link, r.id};
+                session_[id] = {link, r.id, (uint32_t)(nowMs / 1000)};
                 if (!app.notice.empty() && air_.notice)
                     air_.notice(Path::Session, call_, app.to, app.notice, nameFor(app.app), true);
                 continue;
@@ -107,7 +107,7 @@ void Switchboard::pump(uint64_t nowMs)
             if (!app.notice.empty() && air_.notice)
                 air_.notice(Path::Broadcast, call_, app.to, app.notice, nameFor(app.app), true);
             apps.push_back(std::move(app));
-            outs.push_back({link, r.id});
+            outs.push_back({link, r.id, (uint32_t)(nowMs / 1000)});
             std::string name = nameFor(link->manifest().app);
             if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
         }
@@ -135,7 +135,7 @@ void Switchboard::burstSettled(uint64_t burst, bool sent, uint32_t timeS, uint64
     for (const Out& o : outs)
     {
         if (sent)
-            o.link->transmitted(o.id, timeS);
+            o.link->transmitted(o.id, timeS, o.madeS);
         else
             o.link->failed(o.id, Reason::NotSent, nowMs);
     }
@@ -144,7 +144,7 @@ void Switchboard::burstSettled(uint64_t burst, bool sent, uint32_t timeS, uint64
 void Switchboard::sessionTransmitted(uint64_t id, uint32_t timeS)
 {
     auto it = session_.find(id);
-    if (it != session_.end()) it->second.link->transmitted(it->second.id, timeS);
+    if (it != session_.end()) it->second.link->transmitted(it->second.id, timeS, it->second.madeS);
 }
 
 void Switchboard::sessionDelivered(uint64_t id)

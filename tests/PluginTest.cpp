@@ -655,9 +655,11 @@ void testLinkSendAndHear()
     const json::Value* s = p.method("send.state");
     CHECK(s && *s->objectAt("params")->stringAt("state") == "queued" &&
           *s->objectAt("params")->stringAt("why") == "channel" && *s->objectAt("params")->numberAt("id") == id);
-    link.transmitted((uint64_t)id, 1795905000);
+    link.transmitted((uint64_t)id, 1795905000, 1795904996);
     s = p.method("send.state");
     CHECK(s && *s->objectAt("params")->stringAt("state") == "transmitted");
+    // The record's header time, as the far end's message has it.
+    CHECK(s && *s->objectAt("params")->numberAt("made") == 1795904996.0);
 
     // Bad params: errors, not rejections.
     link.onLine(R"({"jsonrpc":"2.0","id":3,"method":"send","params":{"path":"broadcast","data":"!!"}})", 400);

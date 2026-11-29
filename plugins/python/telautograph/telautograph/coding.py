@@ -5,6 +5,10 @@ callsign and board number) and the sender's batch number, then packs its
 entries as bits, most significant first, each starting with a 4-bit kind.
 Kind 0, or the record's end, ends the batch; zero padding reads as kind
 0, so a batch needs no count.
+
+The other types are whole bytes: an invitation to a board, a summary of
+the batches a station holds of one (for catching up in a ragchew), and
+copies of batches, each with its author and the time that orders it.
 """
 
 from . import hamtext
@@ -14,6 +18,9 @@ WIDTH = 1024        # the canvas, in units: 1024 by 768, 4:3
 HEIGHT = 768
 
 BATCH = 1           # the record types
+INVITE = 2
+HAVE = 3
+COPIES = 4
 
 # Entry kinds.
 END = 0
@@ -361,3 +368,174 @@ def decode(data):
             break
         b.entries.append(e)
     return b
+
+
+# --- The other records: whole bytes ---------------------------------------
+
+
+class Invite:
+    """Come and see the board (owner, board), titled `title`."""
+
+    def __init__(self, owner, board, title=""):
+        self.owner, self.board, self.title = owner, board, title
+
+    def __eq__(self, other):
+        return isinstance(other, Invite) and vars(self) == vars(other)
+
+    def __repr__(self):
+        return "Invite(%s/%d %r)" % (self.owner, self.board, self.title)
+
+
+class Have:
+    """What a station holds of a board: for each author, the highest batch
+    number held and the set of batch numbers held."""
+
+    def __init__(self, owner, board, authors=None):
+        self.owner, self.board = owner, board
+        self.authors = dict(authors or {})      # call -> (top, set of numbers)
+
+    def holds(self, author, number):
+        top, held = self.authors.get(author, (0, ()))
+        return number <= top and number in held
+
+    def __eq__(self, other):
+        return isinstance(other, Have) and vars(self) == vars(other)
+
+    def __repr__(self):
+        return "Have(%s/%d, %s)" % (self.owner, self.board, {a: t for a, (t, _) in self.authors.items()})
+
+
+class Copies:
+    """Batches passed on: [(author, time, batch bytes)]."""
+
+    def __init__(self, copies=None):
+        self.copies = list(copies or [])
+
+    def __eq__(self, other):
+        return isinstance(other, Copies) and self.copies == other.copies
+
+    def __repr__(self):
+        return "Copies(%d)" % len(self.copies)
+
+
+MAX_HAVE_AUTHORS = 255
+MAX_COPIES = 255
+MAX_TITLE_BYTES = 64
+
+
+def _u16(n):
+    return bytes([(n >> 8) & 0xFF, n & 0xFF])
+
+
+def _title_bytes(title):
+    """The title's HamText, cut to whole characters within the limit."""
+    while True:
+        coded = hamtext.encode(title)
+        if len(coded) <= MAX_TITLE_BYTES:
+            return coded
+        title = title[:-1]
+
+
+def encode_invite(i):
+    coded = _title_bytes(i.title)
+    return bytes([INVITE]) + pack_call(i.owner) + _u16(i.board) + bytes([len(coded)]) + coded
+
+
+def encode_have(h):
+    if len(h.authors) > MAX_HAVE_AUTHORS:
+        raise ValueError("at most %d authors in a summary" % MAX_HAVE_AUTHORS)
+    out = bytearray([HAVE]) + pack_call(h.owner) + _u16(h.board) + bytes([len(h.authors)])
+    for author in sorted(h.authors):
+        top, held = h.authors[author]
+        out += pack_call(author) + _u16(top)
+        bits = bytearray((max(0, top - 1) + 7) // 8)
+        for n in held:
+            if 1 <= n < top:
+                bits[(n - 1) // 8] |= 0x80 >> ((n - 1) % 8)
+        out += bits
+    return bytes(out)
+
+
+def have_bytes(authors):
+    """What a summary of these authors {call: top} takes, header aside."""
+    return sum(len(pack_call(a)) + 2 + (max(0, top - 1) + 7) // 8 for a, top in authors.items())
+
+
+def copy_bytes(author, data):
+    return len(pack_call(author)) + 4 + 1 + len(data)
+
+
+def encode_copies(c):
+    if len(c.copies) > MAX_COPIES:
+        raise ValueError("at most %d copies in a record" % MAX_COPIES)
+    out = bytearray([COPIES, len(c.copies)])
+    for author, time, data in c.copies:
+        if len(data) > 255:
+            raise ValueError("a batch over 255 bytes")
+        t = int(time)
+        out += pack_call(author) + bytes([(t >> 24) & 0xFF, (t >> 16) & 0xFF, (t >> 8) & 0xFF, t & 0xFF])
+        out += bytes([len(data)]) + bytes(data)
+    return bytes(out)
+
+
+def pack_copies(copies, room):
+    """[(author, time, data)] into as few Copies records as fit `room`."""
+    out, current, size = [], [], 2
+    for author, time, data in copies:
+        n = copy_bytes(author, data)
+        if 2 + n > room:
+            raise ValueError("a copy too big for one record")
+        if current and (size + n > room or len(current) >= MAX_COPIES):
+            out.append(Copies(current))
+            current, size = [], 2
+        current.append((author, time, data))
+        size += n
+    if current:
+        out.append(Copies(current))
+    return out
+
+
+def _reader(data):
+    return BitReader(data, 8)
+
+
+def decode_any(data):
+    """Any record this version reads: a Batch, Invite, Have or Copies, or
+    None."""
+    if not data:
+        return None
+    kind = data[0]
+    if kind == BATCH:
+        return decode(data)
+    r = _reader(data)
+    try:
+        if kind == INVITE:
+            owner = read_call(r)
+            board = r.get(16)
+            return Invite(owner, board, hamtext.decode(r.get_bytes(r.get(8))))
+        if kind == HAVE:
+            owner = read_call(r)
+            board = r.get(16)
+            h = Have(owner, board)
+            for _ in range(r.get(8)):
+                author = read_call(r)
+                top = r.get(16)
+                held = {top} if top else set()
+                for byte_at in range((max(0, top - 1) + 7) // 8):
+                    byte = r.get(8)
+                    for bit in range(8):
+                        n = byte_at * 8 + bit + 1
+                        if n < top and byte & (0x80 >> bit):
+                            held.add(n)
+                h.authors[author] = (top, held)
+            return h
+        if kind == COPIES:
+            c = Copies()
+            for _ in range(r.get(8)):
+                author = read_call(r)
+                time = r.get(32)
+                c.copies.append((author, time, r.get_bytes(r.get(8))))
+            return c
+    except (Short, ValueError):
+        return None
+    return None

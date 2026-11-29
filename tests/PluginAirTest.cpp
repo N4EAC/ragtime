@@ -181,6 +181,7 @@ void testAppsOnTheGroup()
 
     // On the air: a Hello naming the app first, then the App record.
     Kiss k = kissOut(host);
+    uint32_t made = 0;
     CHECK_EQ(k.frames.size(), (size_t)1);
     if (k.frames.size() == 1)
     {
@@ -197,6 +198,7 @@ void testAppsOnTheGroup()
             CHECK(app->start);
             CHECK(app->data == std::vector<uint8_t>({1, 2, 3}));
             CHECK_EQ(f[1].header.callsign, std::string("AG7EW"));
+            made = f[1].header.time;
         }
     }
 
@@ -214,6 +216,9 @@ void testAppsOnTheGroup()
     std::vector<std::string> states = p.states(1);
     CHECK(!states.empty() && states.back() == "transmitted");
     CHECK_EQ(board.onTheirWay(), (size_t)0);
+    // It says the record's header time, which the far end hears as `time`.
+    const json::Value* settled = p.all("send.state").back();
+    CHECK(made != 0 && settled->numberAt("made") && *settled->numberAt("made") == (double)made);
 
     // A burst the host never takes: not_sent, and the airtime given back.
     link.onLine(R"({"jsonrpc":"2.0","id":3,"method":"send","params":{"path":"broadcast","data":"BAU="}})", now + 40000);
@@ -414,6 +419,11 @@ void testAppsInARagchew()
     progress();
     std::vector<std::string> states = p.states(1);
     CHECK(!states.empty() && states.back() == "transmitted");
+    if (ours.size() == 2)
+    {
+        const json::Value* last = p.all("send.state").back();
+        CHECK(last->numberAt("made") && *last->numberAt("made") == (double)ours[1].header.time);
+    }
     now += 5000;
     say("BUFFER 0\r");
     progress();

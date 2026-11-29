@@ -47,7 +47,9 @@ public:
     struct Air
     {
         // App records for D2G, as one burst, labelled for the status bar:
-        // its id, or 0 if it can't go.
+        // its id, or 0 if it can't go. Both this and session make the
+        // records with nowMs as their header time, which send.state's
+        // `made` tells the plugin.
         std::function<uint64_t(const std::vector<protocol::App>& apps, const std::string& label, uint64_t nowMs)>
             broadcast;
         // One App record into the ragchew: its id, or 0 with none up.
@@ -99,6 +101,7 @@ private:
     {
         Link* link = nullptr;
         uint64_t id = 0;
+        uint32_t madeS = 0;             // the record's header time
     };
     struct Held
     {

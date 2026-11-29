@@ -13,21 +13,40 @@ folder above.
 
 ## What it does so far
 
-Boards are kept on this station only: nothing goes on the air yet.
+Boards go on D2G or in ragchews, unsealed: what a station heard is what
+it has.
 
 - **Opening a board.** Telautograph's submenu, on any callsign's menu
-  in Ragtime, has New board..., Open board (the twelve latest) and All
-  boards... A new board asks for a title and, if wanted, a locator to
-  pin it on Globus later.
+  in Ragtime, has New board..., Open board (the twelve latest), Show
+  this station my board, and All boards... On the menu of a station
+  whose boards we have heard, Boards from K7ABC lists them. A new board
+  asks for a title, where it lives, whether to show it to the station
+  whose menu it came from, and, if wanted, a locator to pin it on Globus
+  later.
+- **On D2G or in a ragchew.** A board on D2G is broadcast: anyone who
+  hears it may draw on it. A ragchew board goes only to the partner of
+  a ragchew it is shown in; showing one to a station with no ragchew up
+  asks the operator to call it first, and shows it once the ragchew
+  starts.
+- **Showing a board.** On D2G, Show this station my board sends an
+  invitation, which shows in that station's Broadcast tab, plugin or
+  not. In a ragchew it starts a catch-up: each side sends a summary of
+  the batches it holds, then what the other lacks, so two stations that
+  each heard part of a board end with all of it. While the ragchew
+  lasts, the board's marks go into its stream after 5 s of quiet; a D2G
+  board's go on D2G too.
+- **Drawn out.** Marks heard are drawn out one after another, each
+  from its first point to its last, like a pen at the far end.
 - **Drawing.** Each board has a window of its own. The tools are pen,
   line, arrow, box, ellipse, text, pin, erase and move, with eight
   colours and four widths. The canvas is 1024 by 768 units, scaled to
   the window. Words take the width as their size.
-- **Waiting, then kept.** What the operator draws waits, shown pale,
+- **Waiting, then sent.** What the operator draws waits, shown pale,
   until 20 s pass without drawing or Send now is pressed. It then goes
-  as batches: the same App records that will go on the air, kept in
-  the plugin's data folder. The line under the canvas says what waits,
-  and how many bytes it will take.
+  as batches, App records kept in the plugin's data folder too. The line
+  under the canvas says what waits, how many bytes it will take, what is
+  on its way and where the board goes. A batch Ragtime couldn't send
+  goes when it can, after a restart too.
 - **The board's own rules.** Erase and Move work only on the
   operator's own marks. The owner can hide anyone's mark for everyone,
   lock the board (only the owner may draw then), unlock it, close it
@@ -35,16 +54,18 @@ Boards are kept on this station only: nothing goes on the air yet.
 - **Local only.** Who lists everyone who has drawn. Unticking a name
   hides that station's marks on this screen only.
 
-Coming next: boards on D2G and in ragchews; sealed boards, snapshots
-and Request this board; a Boards tab once plugins have tabs; and the
-Whiteboards layer on Globus.
+Coming next: sealed boards, snapshots and Request this board; a Boards
+tab once plugins have tabs; and the Whiteboards layer on Globus.
 
 ## Trying it
 
     build/tests/ragtime_fake_air &
     build/app/ragtime --config a.conf --plugin plugins/python/telautograph
 
-Right-click a callsign, then Telautograph > New board... `plugin.json`
+Right-click a callsign, then Telautograph > New board... With
+`--app-bot telautograph`, one of the bench's bots draws: show it a
+board and it signs it, and 90 s in it opens a board of its own.
+`plugin.json`
 runs `python3 main.py`, so the `python3` on the path needs tkinter
 (Debian and Ubuntu: `python3-tk`). Without tkinter or a display,
 Telautograph still runs and keeps its boards, but shows nothing.
@@ -55,7 +76,13 @@ too, as `ragtime_telautograph_test`.
 
 ## The bytes
 
-Each App record's data starts with a type byte. Type 1 is a batch:
+Each App record's data starts with a type byte: 1 a batch, 2 an
+invitation, 3 a summary, 4 copies. A reader skips a type it doesn't
+know.
+
+### Batches
+
+Type 1 is a batch:
 
 | Field | Size | Meaning |
 | --- | --- | --- |
@@ -97,12 +124,35 @@ text sizes 18, 28, 42 and 64.
 A ten-point stroke takes about 13 bytes and a shape about 6, so one
 record holds about fifteen strokes.
 
+### Invitations, summaries and copies
+
+These are whole bytes. A callsign is packed as in a batch, a number is
+big-endian, and words are a byte count and HamText.
+
+| Type | Record | Fields after the type |
+| --- | --- | --- |
+| 2 | Invitation | owner, board (2 bytes), the board's title (words, at most 64 bytes) |
+| 3 | Summary | owner, board (2 bytes), a count of authors (1 byte), then for each author: the callsign, the highest batch number held (2 bytes), and a bitmap of batches 1 to that number less one, a bit each, most significant first, 1 for held, in whole bytes |
+| 4 | Copies | a count (1 byte), then for each batch: its author's callsign, the time that orders it (4 bytes, Unix seconds), its length (1 byte) and the batch's bytes |
+
+An invitation goes to one station (the App record's `to`) with a
+notice, "shows K7ABC the board Field Day antenna", which every Ragtime
+shows. Summaries go only in a ragchew. A station that hears its
+partner's summary of a board sends copies of the batches the partner
+lacks, oldest first, and its own summary if it hasn't yet; the partner
+then does the same. Copies carry batches others made, so each names
+its author and its time, which the record's header can't.
+
 ### What a board shows
 
 Every station works a board out from the batches it holds, in one
-order: the record's time, then the sender's callsign, then the batch
-number. Two stations holding the same batches show the same board,
-whatever order they heard them in.
+order: the time, then the author's callsign, then the batch number. A
+batch's time is its record's header time as the author sent it (for a
+copy, the time the copy names), so the author waits to learn that time
+from Ragtime (`send.state`'s `made`) before ordering its own batch by
+it. Two stations holding the same batches show the same board, whatever
+order they heard them in. A batch is at most 255 bytes wherever it goes,
+so any batch fits one D2G record, or one copy.
 
 - Only the owner's first Open counts.
 - Lock, Close, Hide and Place count only from the owner.

@@ -132,7 +132,9 @@ class Outgoing:
 
     `state` is "sending" until Ragtime answers, then "accepted", "queued",
     "transmitted", "delivered" (ragchew only) or "rejected". `lost` is set
-    when a ragchew ended with it transmitted and never delivered.
+    when a ragchew ended with it transmitted and never delivered. Once
+    transmitted, `time` is when it went and `made` the time in its
+    record's header, as the far end hears it.
     """
 
     def __init__(self, path, to, data, notice, start, on_state):
@@ -150,6 +152,7 @@ class Outgoing:
         self.retry = None
         self.after_s = None
         self.time = None
+        self.made = None
         self.lost = False
 
     @property
@@ -174,6 +177,7 @@ class Outgoing:
         self.held = params.get("held") if self.state == "queued" else None
         if self.state == "transmitted":
             self.time = params.get("time")
+            self.made = params.get("made")
         if self.state == "rejected" or "reason" in params:
             self.reason = params.get("reason")
             self.retry = params.get("retry")

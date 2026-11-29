@@ -33,7 +33,10 @@ class Board:
     def __init__(self, owner, number):
         self.owner = owner
         self.number = number
-        self._batches = {}          # (author, batch) -> (time, Batch)
+        self.home = "net"           # "net" (on D2G) or "ragchew" (only in ragchews)
+        self.hint = ""              # its title from an invitation, before its Open is heard
+        self.unsent = set()         # (author, number): batches of ours that haven't gone yet
+        self._batches = {}          # (author, batch) -> (time, Batch, its bytes)
         self._dirty = True
         self._state = None
 
@@ -43,25 +46,62 @@ class Board:
 
     # --- Batches ----------------------------------------------------------
 
-    def add(self, author, time, batch):
-        """A batch heard or made. False if it isn't this board's or the
-        board has it already."""
+    def add(self, author, time, batch, data=None):
+        """A batch heard or made, with the bytes it came as. False if it
+        isn't this board's or the board has it already."""
         if (batch.owner, batch.board) != self.key:
             return False
         k = (author, batch.batch)
         if k in self._batches:
             return False
-        self._batches[k] = (int(time), batch)
+        self._batches[k] = (int(time), batch, bytes(data) if data is not None else coding.encode_batch(batch))
+        self._dirty = True
+        return True
+
+    def retime(self, author, number, time):
+        """A batch of ours, given the time its record went with: the time
+        every other station orders it by."""
+        k = (author, number)
+        if k not in self._batches or self._batches[k][0] == int(time):
+            return False
+        _, b, data = self._batches[k]
+        self._batches[k] = (int(time), b, data)
         self._dirty = True
         return True
 
     def has(self, author, batch):
         return (author, batch) in self._batches
 
+    def raw(self, author, number):
+        """(time, bytes) of a batch held, or None."""
+        got = self._batches.get((author, number))
+        return (got[0], got[2]) if got else None
+
     def batches(self):
         """(author, time, Batch) in the board's order."""
+        return [(author, time, b) for author, time, b, _ in self._ordered()]
+
+    def _ordered(self):
         items = sorted(self._batches.items(), key=lambda kv: (kv[1][0], kv[0][0], kv[0][1]))
-        return [(author, time, b) for (author, _), (time, b) in items]
+        return [(author, time, b, data) for (author, _), (time, b, data) in items]
+
+    def have(self, leave_out=()):
+        """What this station holds, as a summary for the far end: every
+        batch but those in `leave_out`, (author, number) pairs."""
+        h = coding.Have(self.owner, self.number)
+        for (author, n) in self._batches:
+            if (author, n) in leave_out:
+                continue
+            top, held = h.authors.get(author, (0, set()))
+            held.add(n)
+            h.authors[author] = (max(top, n), held)
+        return h
+
+    def lacking(self, have):
+        """[(author, number, time, bytes)] held here and not in the far
+        end's summary, in the board's order."""
+        return [(author, b.batch, time, data) for author, time, b, data in self._ordered()
+                if not have.holds(author, b.batch)]
 
     def next_batch(self, author):
         """The number for this author's next batch."""
@@ -96,7 +136,7 @@ class Board:
 
     @property
     def title(self):
-        return self.state.title or "Board %s/%d" % (self.owner, self.number)
+        return self.state.title or self.hint or "Board %s/%d" % (self.owner, self.number)
 
     @property
     def sealed(self):

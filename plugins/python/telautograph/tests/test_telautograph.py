@@ -15,11 +15,11 @@ PLUGIN = os.path.dirname(HERE)
 sys.path.insert(0, PLUGIN)
 sys.path.insert(0, os.path.dirname(PLUGIN))     # plugins/python: ragtime_plugin
 
-from ragtime_plugin import FakeRagtime, Plugin  # noqa: E402
+from ragtime_plugin import FakeRagtime, Plugin, advance, pair, pump, start_session  # noqa: E402
 from telautograph import coding, hamtext, hamtext_table  # noqa: E402
-from telautograph.app import QUIET_S, Telautograph  # noqa: E402
+from telautograph.app import QUIET_S, QUIET_SESSION_S, Telautograph  # noqa: E402
 from telautograph.bits import pack_call, pack_locator, unpack_locator  # noqa: E402
-from telautograph.coding import Batch, Entry, Ref  # noqa: E402
+from telautograph.coding import Batch, Copies, Entry, Have, Invite, Ref  # noqa: E402
 from telautograph.model import Board  # noqa: E402
 from telautograph.simplify import simplify, split  # noqa: E402
 from telautograph.store import Store  # noqa: E402
@@ -246,7 +246,7 @@ class Clock:
         self.fake = fake
 
     def __call__(self):
-        return self.fake.clock.wall()
+        return self.fake.clock.wall_start + self.fake.clock.now
 
 
 class View:
@@ -318,9 +318,11 @@ class Plugged(unittest.TestCase):
         self.assertEqual(len(board.live()), 1)
         self.assertGreater(self.view.changes, 0)
 
-        # Nothing went on the air.
+        # Each batch went on D2G, a record each.
         self.fake.pump()
-        self.assertEqual(self.fake.sent, [])
+        self.assertEqual([s.path for s in self.fake.sent], ["broadcast"] * board.heard_of("AG7EW")[0])
+        self.assertTrue(all(isinstance(coding.decode_any(s.data), Batch) for s in self.fake.sent))
+        self.assertEqual(board.unsent, set())
 
         # And it all comes back from the disk.
         again = Store(self.dir).load_all()[0]
@@ -357,6 +359,246 @@ class Plugged(unittest.TestCase):
         mine = self.app.new_board("Mine")
         self.app.set_locked(mine, True)
         self.assertTrue(self.app.add(mine, stroke(3)))
+
+
+class OtherRecords(unittest.TestCase):
+    def test_they_come_back(self):
+        i = Invite("AG7EW", 3, "Field Day antenna")
+        self.assertEqual(coding.decode_any(coding.encode_invite(i)), i)
+        h = Have("AG7EW", 3, {"AG7EW": (12, {1, 2, 5, 12}), "K7ABC/P": (1, {1}), "W1AW": (9, {9})})
+        self.assertEqual(coding.decode_any(coding.encode_have(h)), h)
+        batch = coding.encode_batch(B(1, OPEN))
+        c = Copies([("K7ABC", 1795905000, batch), ("AG7EW", 1795905123, batch)])
+        self.assertEqual(coding.decode_any(coding.encode_copies(c)), c)
+        self.assertEqual(coding.decode_any(batch), B(1, OPEN))
+        self.assertIsNone(coding.decode_any(b"\x09\x01"))
+        self.assertIsNone(coding.decode_any(coding.encode_copies(c)[:-3]))
+
+    def test_the_bytes(self):
+        # As README.md, "The bytes", spells them out (and the bench's bot
+        # makes them, tests/TelautographBot.h).
+        self.assertEqual(coding.encode_invite(Invite("AG7EW", 3, "73")).hex(), "02077a22d80003" + "02" +
+                         hamtext.encode("73").hex())
+        self.assertEqual(coding.encode_have(Have("AG7EW", 3, {"AG7EW": (10, {1, 2, 3, 9, 10})})).hex(),
+                         "03077a22d8000301" + "077a22d8000a" + "e080")
+        self.assertEqual(coding.encode_copies(Copies([("W1AW", 0x6b0c7a28, b"\x01\x02")])).hex(),
+                         "0401" + pack_call("W1AW").hex() + "6b0c7a28" + "02" + "0102")
+
+    def test_the_bench_bots_bytes(self):
+        # Made by the bench's bot (tests/TelautographBot.h), checked there
+        # too (tests/TelautographBotTest.cpp).
+        face = bytes.fromhex(
+            "0194218fc00002000381028fa94c7c392eee63b52e062c450963e53c53a438336236136f36e38d3ac3cb3eb22b24b26c28d2ae"
+            "2af2a12a22832642452250c807c9201901072403111ec4d952950d575558c2be2f812199dd61187de8ae5340")
+        b = coding.decode(face)
+        self.assertEqual((b.owner, b.board, b.batch), ("W1AW", 2, 3))
+        self.assertEqual([e.kind for e in b.entries], [coding.OPEN] + [coding.STROKE] * 4 + [coding.TEXT])
+        self.assertEqual(b.entries[0].text, "W1AW's doodles")
+        self.assertEqual(b.entries[1].points[0], (552, 300))
+        self.assertEqual(b.entries[-1].text, "Draw here, anyone")
+        self.assertEqual(coding.encode_batch(b), face)
+        tick = Batch("AG7EW", 1, 2, [Entry(coding.STROKE, colour=3, width=1, points=[(120, 690), (128, 700), (146, 674)])])
+        self.assertEqual(coding.encode_batch(tick).hex(), "01077a22d80001000216843c564a1512cc")
+        self.assertEqual(coding.encode_have(Have("W1AW", 2, {"AG7EW": (2, {2}), "W1AW": (3, {3})})).hex(),
+                         "0394218fc0000202077a22d800020094218fc0000300")
+        c = coding.decode_any(bytes.fromhex("040194218fc06b0b55e85f") + face)
+        self.assertEqual(c.copies, [("W1AW", 1795905000, face)])
+
+    def test_a_long_title_is_cut(self):
+        i = coding.decode_any(coding.encode_invite(Invite("AG7EW", 1, "x" * 200)))
+        self.assertTrue(i.title and set(i.title) == {"x"} and len(hamtext.encode(i.title)) <= 64)
+
+    def test_what_one_lacks(self):
+        b = board_with(("AG7EW", 100, B(1, OPEN)), ("AG7EW", 110, B(2, stroke(3))), ("K7ABC", 105, B(1, stroke(5))))
+        have = b.have()
+        self.assertEqual(have.authors, {"AG7EW": (2, {1, 2}), "K7ABC": (1, {1})})
+        self.assertEqual(b.lacking(have), [])
+        lacks = b.lacking(Have("AG7EW", 1, {"AG7EW": (2, {2})}))
+        self.assertEqual([(a, n, t) for a, n, t, _ in lacks], [("AG7EW", 1, 100), ("K7ABC", 1, 105)])
+        self.assertEqual(lacks[0][3], coding.encode_batch(B(1, OPEN)))
+
+
+class Station:
+    """One station: a FakeRagtime, the plugin and Telautograph."""
+
+    def __init__(self, call, folder):
+        self.fake = FakeRagtime(call=call, app=3)
+        self.plugin = Plugin(app=3, name="Telautograph", version="0.1")
+        self.app = Telautograph(self.plugin, Store(folder), clock=Clock(self.fake))
+        self.view = View()
+        self.app.views.append(self.view)
+        self.fake.attach(self.plugin)
+
+    def board(self, key):
+        return self.app.boards.get(key)
+
+
+def order(board):
+    return [(a, t, b.batch) for a, t, b in board.batches()]
+
+
+class OnTheAir(unittest.TestCase):
+    def setUp(self):
+        self.dirs = [tempfile.mkdtemp(), tempfile.mkdtemp()]
+        self.a = Station("AG7EW", self.dirs[0])
+        self.b = Station("K7ABC", self.dirs[1])
+        pair(self.a.fake, self.b.fake)
+        pump(self.a.fake)
+
+    def tearDown(self):
+        for d in self.dirs:
+            shutil.rmtree(d)
+
+    def test_a_board_on_d2g(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Net map", show_to="K7ABC")
+        pump(a.fake)
+        # The Open went, and an invitation K7ABC sees in its Broadcast tab.
+        sent = [(s.path, s.to, s.notice) for s in a.fake.sent]
+        self.assertEqual(sent, [("broadcast", None, None), ("broadcast", "K7ABC", "shows K7ABC the board Net map")])
+        theirs = b.board(board.key)
+        self.assertEqual(theirs.title, "Net map")
+        self.assertEqual(theirs.home, "net")
+        self.assertEqual(b.fake.notes[0][0], "broadcast")
+        self.assertIn("Boards from AG7EW", b.fake.notes[0][1])
+        self.assertEqual(b.fake.menu_for["AG7EW"][0]["items"], [{"id": "open:AG7EW:1", "label": "Net map"}])
+        self.assertEqual(b.fake.menu[1]["items"], [{"id": "open:AG7EW:1", "label": "Net map"}])
+        self.assertNotIn("AG7EW", a.fake.menu_for)
+
+        # Each draws; each hears the other's, and both show the same board.
+        a.app.stroke(board, [(10, 10), (200, 40), (300, 300)], 1, 1)
+        advance(QUIET_S / 2, a.fake)
+        b.app.stroke(theirs, [(500, 500), (700, 600)], 2, 2)
+        advance(QUIET_S + 1, a.fake)
+        self.assertEqual(order(board), order(theirs))
+        self.assertEqual(len(board.live()), 2)
+        self.assertEqual(board.authors(), ["AG7EW", "K7ABC"])
+        self.assertEqual(board.unsent, set())
+        self.assertEqual(theirs.unsent, set())
+
+        # Kept on both sides, with the times every station orders it by.
+        self.assertEqual(order(Store(self.dirs[0]).load_all()[0]), order(board))
+        self.assertEqual(order(Store(self.dirs[1]).load_all()[0]), order(theirs))
+
+    def test_ours_take_the_time_their_record_went_with(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Late")
+        a.fake.hold("away", "broadcast")
+        a.app.stroke(board, [(10, 10), (20, 20)], 0, 0)
+        a.app.send_now(board)
+        made_here = order(board)[-1][1]
+        advance(30, a.fake)
+        self.assertIn(("AG7EW", 2), board.unsent)
+        self.assertTrue(any(why == "queued" or why == "held" for _, why in a.app.going(board)))
+        a.fake.release("broadcast")
+        pump(a.fake)
+        self.assertEqual(board.unsent, set())
+        self.assertGreater(order(board)[-1][1], made_here)
+        self.assertEqual(order(board), order(b.board(board.key)))
+        self.assertEqual(Store(self.dirs[0]).load_all()[0].unsent, set())
+
+    def test_what_never_went_goes_next_time(self):
+        a = self.a
+        board = a.app.new_board("Unsent")
+        pump(a.fake)
+        a.fake.set_host(False)
+        a.app.stroke(board, [(10, 10), (20, 20)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        self.assertIn(("AG7EW", 2), board.unsent)
+        again = Station("AG7EW", self.dirs[0])
+        kept = again.board(board.key)
+        self.assertEqual(kept.unsent, {("AG7EW", 2)})
+        pump(again.fake)
+        self.assertEqual([coding.decode(s.data).batch for s in again.fake.sent], [2])
+        self.assertEqual(kept.unsent, set())
+
+    def test_a_ragchew_board(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Just us", home="ragchew", show_to="K7ABC")
+        pump(a.fake)
+        # No ragchew yet: Ragtime is asked to call, and nothing goes.
+        self.assertEqual(a.fake.call_requests, [("K7ABC", "to show the board Just us")])
+        self.assertEqual(a.fake.sent, [])
+        a.app.stroke(board, [(10, 10), (20, 400)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        self.assertEqual(a.fake.sent, [])
+
+        # The ragchew starts: the invitation and our summary go, K7ABC's
+        # summary comes back, and what it lacks follows.
+        start_session(a.fake, b.fake)
+        pump(a.fake)
+        theirs = b.board(board.key)
+        self.assertIsNotNone(theirs)
+        self.assertEqual(theirs.home, "ragchew")
+        self.assertEqual(order(theirs), order(board))
+        self.assertEqual(theirs.title, "Just us")
+        self.assertEqual(board.unsent, set())
+        self.assertTrue(all(s.path == "session" for s in a.fake.sent + b.fake.sent))
+        self.assertEqual(b.fake.notes[0][0], "session")
+        self.assertIn("in the ragchew with K7ABC", a.app.where(board))
+
+        # Live: a shorter pause.
+        b.app.stroke(theirs, [(600, 600), (700, 700)], 3, 1)
+        advance(QUIET_SESSION_S + 0.5, a.fake)
+        self.assertEqual(order(board), order(theirs))
+        self.assertEqual(len(board.live()), 2)
+
+        # The ragchew ends: the board stays, and what is drawn waits.
+        a.fake.end_session()
+        b.fake.end_session()
+        pump(a.fake)
+        a.app.stroke(board, [(5, 5), (9, 9)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        self.assertEqual(len(board.unsent), 1)
+        self.assertEqual(len(board.batches()), len(theirs.batches()) + 1)
+
+    def test_catching_up_in_a_ragchew(self):
+        a, b = self.a, self.b
+        # Each heard part of a net board: the Open and W1AW's, and NA6Q's.
+        t = 1795900000
+        board = a.app.board("W1AW", 2)
+        a.app._take(board, [("W1AW", t, Batch("W1AW", 2, 1, [OPEN]), None)])
+        theirs = b.app.board("W1AW", 2)
+        b.app._take(theirs, [("NA6Q", t + 5, Batch("W1AW", 2, 1, [stroke(4)]), None),
+                             ("W1AW", t + 9, Batch("W1AW", 2, 2, [stroke(3)]), None)])
+        start_session(a.fake, b.fake)
+        pump(a.fake)
+        a.app.show_to(board, "K7ABC")
+        pump(a.fake)
+        self.assertEqual(order(board), order(theirs))
+        self.assertEqual(order(board), [("W1AW", t, 1), ("NA6Q", t + 5, 1), ("W1AW", t + 9, 2)])
+        self.assertEqual(board.title, "Antennas")
+        # A copy says who drew it and when, not who passed it on.
+        copies = [coding.decode_any(s.data) for s in b.fake.sent if s.data[0] == coding.COPIES]
+        self.assertEqual([(au, tm) for c in copies for au, tm, _ in c.copies], [("NA6Q", t + 5), ("W1AW", t + 9)])
+        # Drawn on in the ragchew: in the stream, and on D2G for the net.
+        a.app.stroke(board, [(1, 1), (2, 300)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        self.assertEqual(order(board), order(theirs))
+        last = [s.path for s in a.fake.sent][-2:]
+        self.assertEqual(last, ["broadcast", "session"])
+
+    def test_heard_strokes_are_drawn_out(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Pen")
+        pump(a.fake)
+        theirs = b.board(board.key)
+        a.app.stroke(board, [(0, 0), (400, 0)], 0, 0)
+        a.app.stroke(board, [(0, 100), (400, 100)], 0, 0)
+        a.app.send_now(board)
+        pump(a.fake)
+        out = b.app.drawing_out(theirs)
+        self.assertEqual(sorted(out.values()), [0.0, 0.0])
+        b.fake.clock.now += 0.5
+        out = b.app.drawing_out(theirs)
+        self.assertEqual(sorted(round(v, 2) for v in out.values()), [0.0, 0.5])
+        b.fake.clock.now += 2
+        self.assertEqual(b.app.drawing_out(theirs), {})
+        self.assertEqual(a.app.drawing_out(board), {})      # ours aren't
 
 
 if __name__ == "__main__":
