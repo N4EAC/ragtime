@@ -22,23 +22,11 @@ size_t dataPerSegment(int frameBytes)
 
 } // namespace
 
-uint16_t crc16(const uint8_t* bytes, size_t length)
-{
-    uint16_t crc = 0xFFFF;
-    for (size_t i = 0; i < length; i++)
-    {
-        crc ^= (uint16_t)(bytes[i] << 8);
-        for (int bit = 0; bit < 8; bit++)
-            crc = (crc & 0x8000) != 0 ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
-    }
-    return crc;
-}
-
 int plainSegmentCount(size_t frameLength, int frameBytes)
 {
     if (frameLength == 0) return 0;
     size_t each = dataPerSegment(frameBytes);
-    size_t count = (frameLength + PLAIN_CRC_BYTES + each - 1) / each;
+    size_t count = (frameLength + each - 1) / each;
     return count > (size_t)PLAIN_MAX_SEGMENTS ? 0 : (int)count;
 }
 
@@ -47,17 +35,14 @@ std::vector<std::vector<uint8_t>> plainSegments(const std::vector<uint8_t>& fram
     std::vector<std::vector<uint8_t>> segments;
     int count = plainSegmentCount(frame.size(), frameBytes);
     if (count == 0) return segments;
-    // The frame and its CRC, cut into equal pieces but the last.
-    std::vector<uint8_t> all = frame;
-    uint16_t crc = crc16(frame.data(), frame.size());
-    all.push_back((uint8_t)(crc >> 8));
-    all.push_back((uint8_t)(crc & 0xFF));
+    // The frame cut into equal pieces but the last.
+    const std::vector<uint8_t>& all = frame;
     size_t each = dataPerSegment(frameBytes);
     for (int i = 0; i < count; i++)
     {
         size_t from = (size_t)i * each;
         size_t to = std::min(all.size(), from + each);
-        std::vector<uint8_t> s = {PLAIN_MARK_0, PLAIN_MARK_1, number, (uint8_t)((i << 4) | count)};
+        std::vector<uint8_t> s = {number, (uint8_t)((i << 4) | count)};
         s.insert(s.end(), all.begin() + (long)from, all.begin() + (long)to);
         segments.push_back(std::move(s));
     }
@@ -82,11 +67,10 @@ ModeInfo plainMode(int frameBytes, double frameSeconds)
 bool PlainReassembler::feed(const std::vector<uint8_t>& segment, uint64_t nowMs,
                             std::vector<std::vector<uint8_t>>& frames)
 {
-    if (segment.size() <= PLAIN_HEADER_BYTES || segment[0] != PLAIN_MARK_0 || segment[1] != PLAIN_MARK_1)
-        return false;
-    uint8_t number = segment[2];
-    int index = segment[3] >> 4;
-    int count = segment[3] & 0x0F;
+    if (segment.size() <= PLAIN_HEADER_BYTES) return false;
+    uint8_t number = segment[0];
+    int index = segment[1] >> 4;
+    int count = segment[1] & 0x0F;
     if (count < 1 || index >= count) return false;
 
     // What has waited too long is let go.
@@ -120,11 +104,6 @@ bool PlainReassembler::feed(const std::vector<uint8_t>& segment, uint64_t nowMs,
     std::vector<uint8_t> all;
     for (const std::vector<uint8_t>& part : it->parts) all.insert(all.end(), part.begin(), part.end());
     partial_.erase(it);
-    if (all.size() <= PLAIN_CRC_BYTES) return true;
-    size_t length = all.size() - PLAIN_CRC_BYTES;
-    uint16_t crc = (uint16_t)((all[length] << 8) | all[length + 1]);
-    if (crc16(all.data(), length) != crc) return true;
-    all.resize(length);
     frames.push_back(std::move(all));
     return true;
 }

@@ -15,7 +15,8 @@ D2G net to find them.
 Status: 0.4.0-beta. Ragtime connects to data2g-host,
 chats on the D2G broadcast group. On a KISS modem that isn't Data2G,
 such as Mercury, it chats, ragchews and sends files too: it broadcasts
-plain KISS on the modem's port 0 (docs/PROTOCOL.md, "Plain KISS"), set
+on the modem's port 0 with KISS alone, without Data2G's extensions
+(docs/PROTOCOL.md, "KISS without extensions"), set
 to the modem's frame size in Settings > Station, without the gearshift,
 roll calls or SNRs, and heard only by Ragtimes on the same kind of
 modem. Current features include:
@@ -330,7 +331,7 @@ Set any callsign and locator in Settings > Station; the address
 with its own `--config` file and ports 8110 and 8310 talks to the first.
 
 `ragtime_fake_air --plain-kiss` plays modems that aren't Data2G, as
-Mercury is: Ragtime broadcasts plain KISS on them.
+Mercury is: Ragtime broadcasts KISS without extensions on them.
 
 A tester's report (Help > Save a report) plays back the same way:
 `ragtime_fake_air --replay flight/` gives a Ragtime the host's side of

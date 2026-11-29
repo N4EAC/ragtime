@@ -29,7 +29,8 @@ public:
     explicit ConnectionBar(wxWindow* parent);
 
     void setCallsign(const wxString& callsign);
-    // "Group D2G" on data2g-host, "Plain KISS" on a modem with no groups.
+    // "Group D2G" on data2g-host, "KISS without extensions" on a modem with no
+    // groups.
     void setPlainKiss(bool plain);
     void setNarrow(bool narrow);
     void setPaused(bool paused);

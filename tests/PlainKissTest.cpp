@@ -1,5 +1,5 @@
-// Plain KISS segments (docs/PROTOCOL.md, "Plain KISS"): cut and put back,
-// with losses, repeats, two senders at once and other traffic on port 0.
+// KISS without extensions (docs/PROTOCOL.md, "KISS without extensions"):
+// segments cut and put back, with losses, repeats and two senders at once.
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,22 +19,21 @@ std::vector<uint8_t> frameOf(size_t length, uint8_t seed)
     return f;
 }
 
-void testCrc()
-{
-    const std::string check = "123456789";
-    CHECK_EQ(crc16(reinterpret_cast<const uint8_t*>(check.data()), check.size()), (uint16_t)0x29B1);
-}
-
 void testSegments()
 {
-    // A short frame: one segment, marked, with its CRC at the end.
+    // A short frame: one segment, its number and "0 of 1" ahead of it.
     std::vector<uint8_t> small = frameOf(40, 1);
     std::vector<std::vector<uint8_t>> one = plainSegments(small, 7, 120);
     CHECK_EQ(one.size(), (size_t)1);
-    CHECK(one[0].size() == 4 + 40 + 2);
-    CHECK(one[0][0] == 'R' && one[0][1] == 'T' && one[0][2] == 7 && one[0][3] == 0x01);
+    CHECK(one[0].size() == 2 + 40);
+    CHECK(one[0][0] == 7 && one[0][1] == 0x01);
+    CHECK(std::vector<uint8_t>(one[0].begin() + 2, one[0].end()) == small);
 
-    // A full 255-byte frame in 120-byte segments: 116 data bytes each.
+    // Exactly one segment's worth is still one segment.
+    CHECK_EQ(plainSegments(frameOf(118, 0), 0, 120).size(), (size_t)1);
+    CHECK_EQ(plainSegments(frameOf(119, 0), 0, 120).size(), (size_t)2);
+
+    // A full 255-byte frame in 120-byte segments: 118 data bytes each.
     std::vector<uint8_t> big = frameOf(255, 3);
     std::vector<std::vector<uint8_t>> three = plainSegments(big, 200, 120);
     CHECK_EQ(three.size(), (size_t)3);
@@ -42,7 +41,7 @@ void testSegments()
     for (size_t i = 0; i < three.size(); i++)
     {
         CHECK(three[i].size() <= 120);
-        CHECK_EQ((int)three[i][3], (int)((i << 4) | 3));
+        CHECK_EQ((int)three[i][1], (int)((i << 4) | 3));
     }
 
     // The sizes clamp, and too many segments is none.
@@ -87,24 +86,22 @@ void testReassembly()
     r.feed(segs[2], 3000 + PlainReassembler::PLAIN_HOLD_MS + 1, frames);
     CHECK(frames.empty());
 
-    // Other traffic on port 0 isn't ours.
-    CHECK(!r.feed({0x82, 0xA0, 0x40}, 5000, frames));
-    CHECK(!r.feed({'R', 'T', 1}, 5000, frames));
-    CHECK(!r.feed({'R', 'T', 1, 0x00, 9}, 5000, frames));   // count 0
-    CHECK(!r.feed({'R', 'T', 1, 0x21, 9}, 5000, frames));   // index past count
+    // What can't be a segment is left alone.
+    CHECK(!r.feed({1}, 5000, frames));
+    CHECK(!r.feed({1, 0x01}, 5000, frames));      // no data
+    CHECK(!r.feed({1, 0x00, 9}, 5000, frames));   // count 0
+    CHECK(!r.feed({1, 0x21, 9}, 5000, frames));   // index past count
+    CHECK(frames.empty());
 
-    // Two stations' frames with the same number and count, interleaved and
-    // with losses, never make a wrong frame: the CRC throws it out.
+    // Two stations' frames, interleaved, each heard whole.
     std::vector<uint8_t> a = frameOf(200, 1), b = frameOf(200, 2);
-    auto sa = plainSegments(a, 9, 120), sb = plainSegments(b, 9, 120);
+    auto sa = plainSegments(a, 9, 120), sb = plainSegments(b, 4, 120);
     PlainReassembler mixed;
     mixed.feed(sa[0], 6000, frames);
-    mixed.feed(sb[1], 6000, frames);
-    CHECK(frames.empty());
-    // B heard whole after: B's frame, right.
     mixed.feed(sb[0], 6000, frames);
     mixed.feed(sb[1], 6000, frames);
-    CHECK(frames.size() == 1 && frames[0] == b);
+    mixed.feed(sa[1], 6000, frames);
+    CHECK(frames.size() == 2 && frames[0] == b && frames[1] == a);
     frames.clear();
 
     // A segment heard twice starts its frame again.
@@ -120,9 +117,9 @@ void testMode()
     ModeInfo m = plainMode(120, 4.0);
     CHECK(m.valid());
     CHECK_EQ(m.name, std::string(PLAIN_MODE));
-    CHECK_EQ(m.bytesPerCodeword, 116);
+    CHECK_EQ(m.bytesPerCodeword, 118);
     // One full segment takes about one segment's seconds; three, three.
-    double one = m.burstSeconds({100});
+    double one = m.burstSeconds({110});
     double three = m.burstSeconds({255});
     CHECK(one > 3.9 && one < 4.6);
     CHECK(three > 11.0 && three < 13.5);
@@ -134,7 +131,6 @@ void testMode()
 
 int main()
 {
-    testCrc();
     testSegments();
     testReassembly();
     testMode();

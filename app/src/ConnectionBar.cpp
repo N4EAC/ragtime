@@ -160,10 +160,10 @@ void ConnectionBar::setCallsign(const wxString& callsign)
 
 void ConnectionBar::setPlainKiss(bool plain)
 {
-    wxString label = plain ? "Plain KISS" : "Group D2G";
+    wxString label = plain ? "KISS without extensions" : "Group D2G";
     if (group_->GetLabel() == label) return;
     group_->SetLabel(label);
-    group_->SetToolTip(plain ? "This modem has no Data2G groups: Ragtime broadcasts plain KISS on its port 0, "
+    group_->SetToolTip(plain ? "This modem has no Data2G groups: Ragtime broadcasts KISS without extensions on its port 0, "
                                "heard only by Ragtimes on the same kind of modem"
                              : "The broadcast group Ragtime opens on data2g-host");
     Layout();

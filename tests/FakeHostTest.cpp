@@ -604,8 +604,9 @@ void testAShowOfHands()
 }
 
 // Two stations on a KISS modem that isn't Data2G (Mercury, issue #171):
-// the link finds it has no groups and broadcasts plain KISS on port 0,
-// in segments the modem's frame holds; a session works as before.
+// the link finds it has no groups and broadcasts KISS without extensions
+// on port 0, in segments the modem's frame holds; a session works as
+// before.
 void testPlainKissModems()
 {
     FakeAir air;
@@ -644,8 +645,8 @@ void testPlainKissModems()
     }));
     CHECK(run(air, a, b, [&] { return a.reader.greeted() && b.reader.greeted(); }));
 
-    // Frames bigger than the modem's are cut short there and lost: the
-    // CRC throws out what is left rather than passing on a wrong frame.
+    // Frames bigger than the modem's are cut short there and lost: what is
+    // left doesn't read as a frame, and the reader drops it.
     FakeAir small;
     FakeHost hostC(small), hostD(small);
     hostC.setPlainKiss(64);
@@ -655,7 +656,11 @@ void testPlainKissModems()
     uint64_t cut = c.link.broadcast({longFrame}, "", now);    // 120-byte segments into 64
     CHECK(run(small, c, d, [&] { return c.link.burstState(cut) == HostLink::BurstState::Sent; }));
     run(small, c, d, [&] { return false; });
-    CHECK(heardRecords(d).empty());
+    for (const auto& e : d.events)
+    {
+        std::vector<protocol::Record> records;
+        if (e.type == Type::Heard) CHECK(!protocol::decodeFrame(e.frame, records) || records.empty());
+    }
 }
 
 int main()

@@ -155,7 +155,7 @@ void testTheOpening()
 // A KISS modem that isn't Data2G (Mercury, as issue #171 found it) answers
 // DATA2G ON and BCAST OPEN with WRONG. No KISS commands go to it (Mercury
 // sends KISS command 0x02, KISS P, on the air as data), and broadcasts go
-// as plain KISS on port 0, in segments (link/PlainKiss.h).
+// as KISS without extensions on port 0, in segments (link/PlainKiss.h).
 std::vector<KissFrame> kissWritten(HostLink& link)
 {
     std::vector<uint8_t> out = link.takeKissOutput();
@@ -219,7 +219,8 @@ void testPlainKiss()
     say(link, "PTT ON\rPTT OFF\r", 50);
     CHECK(link.burstState(early) == BurstState::Sent);
 
-    // What is heard on port 0 comes back whole; other traffic doesn't.
+    // What is heard on port 0 comes back whole; what can't be a segment
+    // doesn't.
     std::vector<uint8_t> in;
     for (const auto& seg : plainSegments(big, 77, 120))
     {
@@ -239,7 +240,7 @@ void testPlainKiss()
     }
     CHECK_EQ(heard, 1);
 
-    // No Hands on a plain KISS modem.
+    // No Hands on a modem without extensions.
     CHECK(!link.canListen(5.0, 1, {0}));
     CHECK(!link.handSend(1, 1, 5.0, 0, 0, 70));
     CHECK(link.broadcast({{0x03}}, "", 70, "hello", HostLink::HandWindow{5.0, 1, {0}}) == 0);
@@ -282,13 +283,13 @@ void testPlainKissWithoutPtt()
 
     // A smaller frame size: more segments, each within it; the mode follows.
     HostLink small = plainOpened(0, 40);
-    CHECK_EQ(small.modes()[0].bytesPerCodeword, 36);
+    CHECK_EQ(small.modes()[0].bytesPerCodeword, 38);
     small.broadcast({std::vector<uint8_t>(100, 2)}, "", 10);
     std::vector<KissFrame> kiss = kissWritten(small);
     CHECK_EQ(kiss.size(), (size_t)3);
     for (const KissFrame& f : kiss) CHECK(f.payload.size() <= 40);
     small.setPlainKiss(60, 2.0);
-    CHECK_EQ(small.modes()[0].bytesPerCodeword, 56);
+    CHECK_EQ(small.modes()[0].bytesPerCodeword, 58);
     CHECK(hasEvent(small.takeEvents(), Type::ModesChanged));
 }
 

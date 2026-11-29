@@ -272,7 +272,8 @@ wxWindow* SettingsDialog::stationPage(wxNotebook* book, const StationPrefs& pref
     hostGrid->Add(new wxStaticText(box, wxID_ANY, "TX level"), 0, wxALIGN_CENTER_VERTICAL);
     hostGrid->Add(txRow, 0);
     // A KISS modem that isn't Data2G (Mercury, say) has no groups: Ragtime
-    // then broadcasts plain KISS on port 0, cut to the modem's frame.
+    // then broadcasts KISS without extensions on port 0, cut to the modem's
+    // frame.
     plainBytes_ = new wxSpinCtrl(box, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS,
                                  link::PLAIN_FRAME_BYTES_MIN, link::PLAIN_FRAME_BYTES_MAX, prefs.plainFrameBytes);
     plainSeconds_ = new wxSpinCtrlDouble(box, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS,
@@ -281,7 +282,7 @@ wxWindow* SettingsDialog::stationPage(wxNotebook* book, const StationPrefs& pref
     plainSeconds_->SetDigits(1);
     const char* plainTip =
         "Only for a KISS modem that isn't Data2G, such as Mercury: one with no D2G groups (it answers BCAST OPEN "
-        "with WRONG). Ragtime then broadcasts plain KISS on its port 0, each message cut into frames of at most "
+        "with WRONG). Ragtime then broadcasts KISS without extensions on its port 0, each message cut into frames of at most "
         "this many bytes, and reckons each frame's airtime as these seconds. The frame must fit the modem's: "
         "Mercury cuts a longer one short and it is lost. 120 bytes and 4 s fit Mercury's DATAC3. There are no "
         "Hands, gearshift or SNRs there, and only Ragtimes on the same kind of modem hear you.";
@@ -292,7 +293,7 @@ wxWindow* SettingsDialog::stationPage(wxNotebook* book, const StationPrefs& pref
     plainRow->Add(new wxStaticText(box, wxID_ANY, "bytes a frame,"), 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 6);
     plainRow->Add(plainSeconds_, 0, wxALIGN_CENTER_VERTICAL);
     plainRow->Add(new wxStaticText(box, wxID_ANY, "s each"), 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
-    hostGrid->Add(new wxStaticText(box, wxID_ANY, "Plain KISS modem"), 0, wxALIGN_CENTER_VERTICAL);
+    hostGrid->Add(new wxStaticText(box, wxID_ANY, "KISS without extensions"), 0, wxALIGN_CENTER_VERTICAL);
     hostGrid->Add(plainRow, 0);
     host->Add(hostGrid, 0, wxEXPAND | wxALL, 6);
 

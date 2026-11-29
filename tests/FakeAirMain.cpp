@@ -57,8 +57,8 @@
 // --plain-kiss plays a KISS modem that isn't Data2G, as Mercury is, on
 // every host (tests/FakeHost.h): no groups, no Hands, no SNRs, its frames
 // BYTES long (126 by default, Mercury's DATAC3), so Ragtime broadcasts
-// plain KISS on port 0 (docs/PROTOCOL.md, "Plain KISS"). The bots' links
-// learn it as Ragtime does.
+// KISS without extensions on port 0 (docs/PROTOCOL.md, "KISS without
+// extensions"). The bots' links learn it as Ragtime does.
 //
 // --rig PORT plays a rigctld on that port (pick another than 4532 where a
 // real one runs): it answers "\chk_vfo" with 0, "f" with the dial,

@@ -1069,7 +1069,7 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
             case Event::Type::ModesChanged:
             {
                 std::vector<gearbox::HostMode> modes;
-                // A plain KISS modem's one mode is its own: no gears.
+                // A modem without extensions has one mode, its own: no gears.
                 for (const link::ModeInfo& m : link_.plainKiss() ? std::vector<link::ModeInfo>() : link_.modes())
                 {
                     gearbox::HostMode h;
@@ -1099,7 +1099,7 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
                 note_ = "data2g-host refused \"" + e.text + "\"";
                 break;
             case Event::Type::PlainKiss:
-                note_ = "This modem has no D2G groups (it refused BCAST OPEN): broadcasting plain KISS on its port 0";
+                note_ = "This modem has no D2G groups (it refused BCAST OPEN): broadcasting KISS without extensions on its port 0";
                 showGear();
                 break;
             case Event::Type::TxPower:
@@ -1259,10 +1259,10 @@ void MainFrame::showConnection()
     }
     else if (host_ && host_->state() == HostConnection::State::Connected && link_.plainKiss())
     {
-        state = "Connected, plain KISS";
+        state = "Connected, KISS without extensions";
         tip = wxString::Format(
             "The modem on these ports answered BCAST OPEN with WRONG: it isn't data2g-host and has no D2G "
-            "groups. Ragtime broadcasts plain KISS on its port 0 instead, in frames of %d bytes, %.1f s each "
+            "groups. Ragtime broadcasts KISS without extensions on its port 0 instead, in frames of %d bytes, %.1f s each "
             "(Settings > Station): only Ragtimes on the same kind of modem hear them. No Hands (roll calls), "
             "gearshift or SNRs here. A frame bigger than the modem's is cut short there and lost.",
             prefs_.plainFrameBytes, prefs_.plainFrameSeconds);

@@ -85,8 +85,8 @@ A modem that isn't Data2G but takes VARA-style commands and KISS on
 the same ports (Mercury, for one) answers `DATA2G ON` and `BCAST OPEN`
 with `WRONG`. Ragtime then sends no KISS commands (Mercury reads KISS
 command `0x02`, KISS P, as VARA's raw data and keys the radio with it)
-and broadcasts plain KISS on port 0 instead (`HostLink::plainKiss`,
-PROTOCOL.md "Plain KISS"). A ragchew works there as here, over the
+and broadcasts on port 0 with KISS without extensions instead
+(`HostLink::plainKiss`, PROTOCOL.md "KISS without extensions"). A ragchew works there as here, over the
 command and data ports. data2g-host never refuses `BCAST OPEN`, so
 nothing changes on it.
 
