@@ -83,11 +83,12 @@ included, so a client takes the session's gear from the others;
 
 A modem that isn't Data2G but takes VARA-style commands and KISS on
 the same ports (Mercury, for one) answers `DATA2G ON` and `BCAST OPEN`
-with `WRONG`. Ragtime then sends nothing on the KISS port (Mercury reads
-KISS command `0x02`, KISS P, as VARA's raw data and keys the radio with
-it), says "no D2G broadcast" beside the host, and has every broadcast
-Not sent at once (`HostLink::groupRefused`). A ragchew may still work
-there, over the command and data ports.
+with `WRONG`. Ragtime then sends no KISS commands (Mercury reads KISS
+command `0x02`, KISS P, as VARA's raw data and keys the radio with it)
+and broadcasts on port 0 with KISS without extensions instead
+(`HostLink::plainKiss`, PROTOCOL.md "KISS without extensions"). A ragchew works there as here, over the
+command and data ports. data2g-host never refuses `BCAST OPEN`, so
+nothing changes on it.
 
 Broadcast statuses reach a client only once it has sent a `BCAST`
 command:

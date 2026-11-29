@@ -153,48 +153,144 @@ void testTheOpening()
 }
 
 // A KISS modem that isn't Data2G (Mercury, as issue #171 found it) answers
-// DATA2G ON and BCAST OPEN with WRONG: no KISS commands go to it, and
-// broadcasts are Not sent at once instead of waiting for ever.
-void testAModemWithNoGroups()
+// DATA2G ON and BCAST OPEN with WRONG. No KISS commands go to it (Mercury
+// sends KISS command 0x02, KISS P, on the air as data), and broadcasts go
+// as KISS without extensions on port 0, in segments (link/PlainKiss.h).
+std::vector<KissFrame> kissWritten(HostLink& link)
+{
+    std::vector<uint8_t> out = link.takeKissOutput();
+    KissDecoder decoder;
+    std::vector<KissFrame> kiss;
+    decoder.feed(out.data(), out.size(), kiss);
+    return kiss;
+}
+
+HostLink plainOpened(uint64_t nowMs, int frameBytes = 120)
+{
+    HostLink::Settings settings{"sp2ong", true, false};
+    settings.plainFrameBytes = frameBytes;
+    HostLink link(settings);
+    link.commandUp(nowMs);
+    link.takeCommandOutput();
+    say(link, "OK\rOK\rWRONG\rOK\rOK\rWRONG\rMODE 1 DATAC3\rOK\r", nowMs);
+    link.takeEvents();
+    return link;
+}
+
+void testPlainKiss()
 {
     HostLink link({"sp2ong", true, false});
     link.commandUp(0);
     link.takeCommandOutput();
-    // Nothing on the KISS port until the host opens the group: Mercury
-    // sends KISS command 0x02 (KISS P) on the air as data.
     CHECK(link.takeKissOutput().empty());
-    uint64_t early = link.broadcast({{0x01, 0x02}}, "", 10);
+    std::vector<uint8_t> big(200, 0x5A);
+    uint64_t early = link.broadcast({{0x01, 0x02}, big}, "n10-qpsk-r1/2", 10);
     CHECK(early != 0 && link.burstState(early) == BurstState::Queued);
 
     say(link, "OK\rOK\rWRONG\rOK\rOK\rWRONG\rMODE 1 DATAC3\rOK\r", 20);
-    CHECK(!link.groupOpen());
-    CHECK(link.groupRefused());
+    CHECK(link.plainKiss());
+    CHECK(link.groupOpen() && link.groupPort() == 0);
     std::vector<HostLink::Event> events = link.takeEvents();
-    CHECK(hasEvent(events, Type::GroupRefused));
-    CHECK(hasEvent(events, Type::Refused));
-    CHECK(!hasEvent(events, Type::GroupOpen));
-    CHECK(link.burstState(early) == BurstState::NotSent);
-    CHECK(link.takeKissOutput().empty());
+    CHECK(hasEvent(events, Type::PlainKiss));
+    CHECK(hasEvent(events, Type::GroupOpen));
+    CHECK(hasEvent(events, Type::ModesChanged));
+    // One mode, the modem's own: Mercury's MODES answer doesn't replace it.
+    CHECK(link.modes().size() == 1 && link.modes()[0].name == PLAIN_MODE);
+    CHECK_EQ(link.groupMode(), std::string(PLAIN_MODE));
 
-    // What is broadcast after goes Not sent at once, with nothing written.
-    uint64_t later = link.broadcast({{0x03}}, "qpsk-r1/3", 30);
-    CHECK(later != 0 && link.burstState(later) == BurstState::NotSent);
-    CHECK(link.outgoing().empty());
-    CHECK(link.takeKissOutput().empty());
-    std::string out = link.takeCommandOutput();
-    CHECK(out.find("BCAST MODE") == std::string::npos);
+    // The burst went at once, as plain data on port 0: 1 segment and 2,
+    // never BCAST MODE, and nothing else on the KISS port.
+    CHECK(link.burstState(early) == BurstState::Sending);
+    std::vector<KissFrame> kiss = kissWritten(link);
+    CHECK_EQ(kiss.size(), (size_t)3);
+    PlainReassembler back;
+    std::vector<std::vector<uint8_t>> frames;
+    for (const KissFrame& f : kiss)
+    {
+        CHECK(f.command == KISS_DATA && f.port == 0 && f.payload.size() <= 120);
+        back.feed(f.payload, 30, frames);
+    }
+    CHECK(frames.size() == 2 && frames[0] == std::vector<uint8_t>({0x01, 0x02}) && frames[1] == big);
+    CHECK(link.takeCommandOutput().find("BCAST MODE") == std::string::npos);
 
-    // The ports again, to data2g-host this time: refused no longer.
-    link.commandDown(40);
-    CHECK(!link.groupRefused());
-    link.commandUp(50);
+    // Sent at the PTT OFF after it keyed; a PTT OFF alone doesn't count.
+    say(link, "PTT OFF\r", 40);
+    CHECK(link.burstState(early) == BurstState::Sending);
+    say(link, "PTT ON\rPTT OFF\r", 50);
+    CHECK(link.burstState(early) == BurstState::Sent);
+
+    // What is heard on port 0 comes back whole; what can't be a segment
+    // doesn't.
+    std::vector<uint8_t> in;
+    for (const auto& seg : plainSegments(big, 77, 120))
+    {
+        std::vector<uint8_t> k = kissEncode(0, seg);
+        in.insert(in.end(), k.begin(), k.end());
+    }
+    std::vector<uint8_t> foreign = kissEncode(0, {0x82, 0xA0, 0x40, 0x40});
+    in.insert(in.end(), foreign.begin(), foreign.end());
+    link.kissBytes(in.data(), in.size(), 60);
+    events = link.takeEvents();
+    int heard = 0;
+    for (const auto& e : events)
+    {
+        if (e.type != Type::Heard) continue;
+        heard++;
+        CHECK(e.frame == big && !e.handRef);
+    }
+    CHECK_EQ(heard, 1);
+
+    // No Hands on a modem without extensions.
+    CHECK(!link.canListen(5.0, 1, {0}));
+    CHECK(!link.handSend(1, 1, 5.0, 0, 0, 70));
+    CHECK(link.broadcast({{0x03}}, "", 70, "hello", HostLink::HandWindow{5.0, 1, {0}}) == 0);
+
+    // The ports again, to data2g-host this time: plain no longer.
+    link.commandDown(80);
+    CHECK(!link.plainKiss() && !link.groupOpen());
+    link.commandUp(90);
     link.takeCommandOutput();
-    say(link, "OK\rOK\rOK\rOK\rOK\rBCAST PORT 1\r", 60);
-    CHECK(link.groupOpen() && !link.groupRefused());
+    say(link, "OK\rOK\rOK\rOK\rOK\rBCAST PORT 1\r", 100);
+    CHECK(link.groupOpen() && !link.plainKiss() && link.groupPort() == 1);
     std::vector<uint8_t> up = {0xC0, KISS_PERSIST, HostLink::KISS_P, 0xC0};
     std::vector<uint8_t> refs = kissEncodeRefs(true);
     up.insert(up.end(), refs.begin(), refs.end());
     CHECK(link.takeKissOutput() == up);
+}
+
+void testPlainKissWithoutPtt()
+{
+    // A modem that never says PTT: Sent once the segments' airtime and
+    // the slack have passed, counted only while no session holds it.
+    HostLink link = plainOpened(0);
+    uint64_t id = link.broadcast({std::vector<uint8_t>(200, 1)}, "", 0);   // 2 segments
+    CHECK(link.burstState(id) == BurstState::Sending);
+    link.tick(1000);
+    link.tick(2 * 4000 + HostLink::PLAIN_SENT_SLACK_MS - 1000);
+    CHECK(link.burstState(id) == BurstState::Sending);
+    link.tick(2 * 4000 + HostLink::PLAIN_SENT_SLACK_MS + 1000);
+    CHECK(link.burstState(id) == BurstState::Sent);
+
+    // With PTT reports, the timer doesn't send it: the modem's word does,
+    // or after the long wait, Not sent.
+    HostLink ptt = plainOpened(0);
+    say(ptt, "PTT ON\rPTT OFF\r", 0);
+    uint64_t next = ptt.broadcast({{0x09}}, "", 100);
+    ptt.tick(60000);
+    CHECK(ptt.burstState(next) == BurstState::Sending);
+    ptt.tick(100 + HostLink::NOT_SENT_MS + 1);
+    CHECK(ptt.burstState(next) == BurstState::NotSent);
+
+    // A smaller frame size: more segments, each within it; the mode follows.
+    HostLink small = plainOpened(0, 40);
+    CHECK_EQ(small.modes()[0].bytesPerCodeword, 38);
+    small.broadcast({std::vector<uint8_t>(100, 2)}, "", 10);
+    std::vector<KissFrame> kiss = kissWritten(small);
+    CHECK_EQ(kiss.size(), (size_t)3);
+    for (const KissFrame& f : kiss) CHECK(f.payload.size() <= 40);
+    small.setPlainKiss(60, 2.0);
+    CHECK_EQ(small.modes()[0].bytesPerCodeword, 58);
+    CHECK(hasEvent(small.takeEvents(), Type::ModesChanged));
 }
 
 void testReports()
@@ -1005,7 +1101,8 @@ void testHands()
 int main()
 {
     testTheOpening();
-    testAModemWithNoGroups();
+    testPlainKiss();
+    testPlainKissWithoutPtt();
     testReports();
     testSnrReports();
     testABurstGoesInItsMode();

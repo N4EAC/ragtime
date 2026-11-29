@@ -88,35 +88,86 @@ void HostLink::groupOpened(int port)
         kissOut_.insert(kissOut_.end(), refs.begin(), refs.end());
     }
     groupPort_ = port;
-    groupRefused_ = false;
     Event e;
     e.type = Event::Type::GroupOpen;
     e.number = port;
     emit(e);
 }
 
-void HostLink::groupRefusedByHost()
+void HostLink::becomePlain(uint64_t nowMs)
 {
     // A modem with no Data2G groups (Mercury, say) answers BCAST OPEN with
-    // WRONG. Nothing can be broadcast through it: what waits goes Not sent
-    // now, and so does whatever is broadcast after, rather than waiting
-    // for a port that never comes.
-    if (groupRefused_) return;
-    groupRefused_ = true;
+    // WRONG. Broadcasts go on its KISS port 0 instead, in its own mode.
+    if (plain_ || groupPort_ >= 0) return;
+    plain_ = true;
+    plainIn_.reset();
+    Event p;
+    p.type = Event::Type::PlainKiss;
+    emit(p);
+    groupPort_ = 0;
     Event e;
-    e.type = Event::Type::GroupRefused;
+    e.type = Event::Type::GroupOpen;
+    e.number = 0;
     emit(e);
-    dropRefused();
+    setPlainKiss(settings_.plainFrameBytes, settings_.plainFrameSeconds);
+    pump(nowMs);
 }
 
-void HostLink::dropRefused()
+void HostLink::setPlainKiss(int frameBytes, double frameSeconds)
 {
-    if (!groupRefused_ || groupPort_ >= 0) return;
-    while (!bursts_.empty() && bursts_.front().state == BurstState::Queued)
+    settings_.plainFrameBytes = frameBytes;
+    settings_.plainFrameSeconds = frameSeconds;
+    if (!plain_) return;
+    ModeInfo mode = plainMode(frameBytes, frameSeconds);
+    bool same = modes_.size() == 1 && modes_[0].bytesPerCodeword == mode.bytesPerCodeword
+                && modes_[0].secondsAtMax == mode.secondsAtMax;
+    modes_ = {mode};
+    groupMode_ = mode.name;
+    if (same) return;
+    Event e;
+    e.type = Event::Type::ModesChanged;
+    emit(e);
+}
+
+void HostLink::plainHeard(const KissFrame& frame, uint64_t nowMs)
+{
+    if (frame.command != KISS_DATA || frame.port != 0) return;
+    std::vector<std::vector<uint8_t>> whole;
+    plainIn_.feed(frame.payload, nowMs, whole);
+    for (std::vector<uint8_t>& f : whole)
     {
-        setBurst(bursts_.front(), BurstState::NotSent);
-        bursts_.pop_front();
+        if (f.empty()) continue;
+        Event e;
+        e.type = Event::Type::Heard;
+        e.frame = std::move(f);
+        emit(std::move(e));
     }
+}
+
+void HostLink::plainPtt(bool on, uint64_t nowMs)
+{
+    // Only a burst the modem has, and no session holding it: a ragchew's
+    // own keyings aren't ours to count.
+    Burst* burst = current();
+    if (burst == nullptr || burst->state != BurstState::Sending) return;
+    if (on) burst->keyed = true;
+    else if (burst->keyed) plainSent(nowMs);
+}
+
+void HostLink::plainSent(uint64_t nowMs)
+{
+    Burst* burst = current();
+    if (burst == nullptr) return;
+    lastSentMs_ = std::max<uint64_t>(nowMs, 1);
+    setBurst(*burst, BurstState::Sent);
+    bursts_.pop_front();
+}
+
+uint64_t HostLink::notSentMs(const Burst& burst) const
+{
+    // A slow plain KISS modem may take longer than two minutes over a
+    // long burst.
+    return std::max<uint64_t>(NOT_SENT_MS, 2 * burst.airMs + 60000);
 }
 
 void HostLink::commandDown(uint64_t nowMs)
@@ -142,7 +193,9 @@ void HostLink::commandDown(uint64_t nowMs)
         e.type = Event::Type::GroupClosed;
         emit(e);
     }
-    groupRefused_ = false;
+    plain_ = false;
+    pttSeen_ = false;
+    plainIn_.reset();
     groupMode_.clear();
     // The host may have been keyed: whatever keys with it (the TX lamp,
     // Ragtime keying the rig) hears that it no longer is.
@@ -195,6 +248,11 @@ void HostLink::kissBytes(const uint8_t* bytes, size_t length, uint64_t nowMs)
     kiss_.feed(bytes, length, frames);
     for (KissFrame& frame : frames)
     {
+        if (plain_)
+        {
+            plainHeard(frame, nowMs);
+            continue;
+        }
         if (frame.command == KISS_ACKMODE)
         {
             if (frame.payload.size() < 2) continue;
@@ -267,8 +325,9 @@ void HostLink::tick(uint64_t nowMs)
 {
     advance(nowMs);
 
-    // A host that never answers a command isn't waited on for ever.
-    if (!awaiting_.empty() && nowMs - awaitingSinceMs_ >= ANSWER_MS)
+    // A host that never answers a command isn't waited on for ever. (A
+    // clock behind the one the wait started on is no wait at all.)
+    if (!awaiting_.empty() && nowMs >= awaitingSinceMs_ && nowMs - awaitingSinceMs_ >= ANSWER_MS)
     {
         awaiting_.clear();
         if (modeAsked_) answered(true, nowMs);
@@ -283,7 +342,15 @@ void HostLink::tick(uint64_t nowMs)
 
     Burst* burst = current();
     bool withHost = burst != nullptr && (burst->state == BurstState::Sending || burst->state == BurstState::Held);
-    if (withHost && burst->unsentMs >= NOT_SENT_MS)
+    // A plain KISS modem that never says PTT: Sent once its airtime has
+    // passed with no session holding it.
+    if (withHost && plain_ && !pttSeen_ && burst->state == BurstState::Sending && burst->unsentMs >= burst->airMs)
+    {
+        plainSent(nowMs);
+        burst = nullptr;
+        withHost = false;
+    }
+    if (withHost && burst->unsentMs >= notSentMs(*burst))
     {
         setBurst(*burst, BurstState::NotSent);
         bursts_.pop_front();
@@ -387,7 +454,13 @@ void HostLink::onLine(const std::string& line, uint64_t nowMs)
                 emit(e);
                 break;
             }
-            if (a.answer == MODES && ok)
+            if (a.answer == MODES && ok && plain_)
+            {
+                // A plain KISS modem's own answer, if any, isn't Data2G's.
+                modesComing_.clear();
+                channelsComing_.clear();
+            }
+            else if (a.answer == MODES && ok)
             {
                 modes_ = modesComing_;
                 modesComing_.clear();
@@ -404,7 +477,7 @@ void HostLink::onLine(const std::string& line, uint64_t nowMs)
                 emit(e);
                 if (a.answer == BCAST_PORT)
                 {
-                    groupRefusedByHost();
+                    becomePlain(nowMs);
                     break;
                 }
                 // A call the host won't make.
@@ -442,6 +515,11 @@ void HostLink::onLine(const std::string& line, uint64_t nowMs)
         case Type::Busy:
         {
             bool& flag = c.type == Type::Ptt ? ptt_ : busy_;
+            if (c.type == Type::Ptt)
+            {
+                pttSeen_ = true;
+                if (plain_) plainPtt(c.on, nowMs);
+            }
             if (flag == c.on) break;
             flag = c.on;
             Event e;
@@ -832,6 +910,26 @@ void HostLink::assignTags(Burst& burst)
 
 void HostLink::writeBurst(Burst& burst)
 {
+    if (plain_)
+    {
+        int segments = 0;
+        for (const std::vector<uint8_t>& frame : burst.frames)
+        {
+            std::vector<std::vector<uint8_t>> parts = plainSegments(frame, plainNumber_++, settings_.plainFrameBytes);
+            segments += (int)parts.size();
+            for (const std::vector<uint8_t>& part : parts)
+            {
+                std::vector<uint8_t> kiss = kissEncode(0, part);
+                kissOut_.insert(kissOut_.end(), kiss.begin(), kiss.end());
+            }
+        }
+        double seconds = plainMode(settings_.plainFrameBytes, settings_.plainFrameSeconds).secondsAtMax
+                         / PLAIN_MAX_SEGMENTS;
+        burst.airMs = (uint64_t)(segments * seconds * 1000.0) + PLAIN_SENT_SLACK_MS;
+        burst.keyed = false;
+        setBurst(burst, session_ == SessionState::None ? BurstState::Sending : BurstState::Held);
+        return;
+    }
     // Its tags may be chosen already, the first named by HAND LISTEN.
     assignTags(burst);
     for (size_t i = 0; i < burst.frames.size(); i++)
@@ -879,7 +977,6 @@ bool HostLink::mayGo(const Burst& burst, uint64_t nowMs) const
 // Hands the host the next burst, once it has none of ours.
 void HostLink::pump(uint64_t nowMs)
 {
-    dropRefused();
     Burst* burst = current();
     if (burst == nullptr || burst->state != BurstState::Queued || modeAsked_ || listenAsked_) return;
     if (!commandUp_ || groupPort_ < 0 || paused_) return;
@@ -893,6 +990,13 @@ void HostLink::pump(uint64_t nowMs)
         bursts_.erase(next);
         bursts_.push_front(std::move(ahead));
         burst = current();
+    }
+    if (plain_)
+    {
+        // One mode, the modem's own, and no Hands.
+        burst->listen.reset();
+        writeBurst(*burst);
+        return;
     }
     if (!burst->mode.empty() && burst->mode != groupMode_)
     {
@@ -929,7 +1033,7 @@ int HostLink::handChannels() const
 
 bool HostLink::handSend(int ref, int tag, double delayS, int channel, uint64_t payload, uint64_t nowMs)
 {
-    if (!commandUp_ || ref < 1 || tag < 0 || tag > 255 || channel < 0 || channel >= handChannels()) return false;
+    if (!commandUp_ || plain_ || ref < 1 || tag < 0 || tag > 255 || channel < 0 || channel >= handChannels()) return false;
     if (!(delayS > 0.0 && delayS < HAND_DELAY_MAX_S)) return false;
     sendLine(handSendLine(ref, tag, delayS, channel, payload), OK, nowMs);
     return true;
@@ -937,7 +1041,7 @@ bool HostLink::handSend(int ref, int tag, double delayS, int channel, uint64_t p
 
 bool HostLink::canListen(double delayS, int tag, const std::vector<int>& channels) const
 {
-    if (!commandUp_ || tag < 0 || tag > 255 || channels.empty()) return false;
+    if (!commandUp_ || plain_ || tag < 0 || tag > 255 || channels.empty()) return false;
     if (!(delayS >= HAND_LISTEN_MIN_S && delayS < HAND_DELAY_MAX_S)) return false;
     int fit = handChannels();
     if (std::any_of(channels.begin(), channels.end(), [fit](int c) { return c < 0 || c >= fit; })) return false;

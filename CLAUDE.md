@@ -463,6 +463,17 @@ into the APK, so rebuild it after changing them.
   spell as sotto covers a lost frame; the stop sign on a session voice
   card coming in (FileCancel `0x84`, keeping what came); Save as WAV on
   the cards' menus (`voice::wavFile`).
+- KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
+  name in docs and the window, `PlainKiss` in code): a KISS modem that
+  isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with
+  WRONG, and `HostLink` then broadcasts on its port 0 itself
+  (`plainKiss()`): each frame cut into segments with a 2-byte header,
+  no marker or CRC of our own (Jeff: not this layer's job)
+  (`link/PlainKiss`, PROTOCOL.md "KISS without extensions") of the frame size in
+  Settings > Station, Sent at the modem's PTT OFF, one made-up mode
+  (`kiss`) so the engines' airtimes are the modem's, no KISS commands
+  (KISS P keyed Mercury), no Hands or gearshift. The bench's
+  `--plain-kiss` plays such modems (`FakeHost::setPlainKiss`).
 - Data2G PR #98 (merged 2026-10-23) gives SNRs: on `BCAST HEARD` and
   `MISSED`, and `SN` for the session partner. Ragtime shows them in the
   station list's SNR column and feeds the gearshift's Auto the weakest
