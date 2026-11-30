@@ -477,7 +477,9 @@ into the APK, so rebuild it after changing them.
   `SessionChat::sendApp` carry them, and the Hellos list the apps
   running. In the app, `PluginHost` finds the plugin folders, runs and
   restarts the processes and keeps their stderr; Settings > Plugins
-  (`PluginsDialog`) switches each on and off; each plugin has a submenu
+  (`PluginsDialog`) switches each on and off, installs one (Install
+  plugin...: a plugin.json or a zip, `plugin::installFolder`) and
+  uninstalls one after asking; each plugin has a submenu
   on the callsign menus (station list, Recent work, chat lines); and
   `ragtime --plugin FOLDER` runs one for development. The Python
   package, `ragtime_plugin` (`plugins/python/`, standard library only),

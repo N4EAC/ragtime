@@ -29,6 +29,7 @@ add_library(ragtime_core STATIC
     # Plugins (docs/PLUGINS.md): their JSON-RPC, manifests, menus, and the
     # outbox with its send states and airtime budget.
     src/plugin/Base64.cpp
+    src/plugin/Install.cpp
     src/plugin/Link.cpp
     src/plugin/Manifest.cpp
     src/plugin/Menu.cpp

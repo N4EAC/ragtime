@@ -13,6 +13,7 @@
 
 #include "HostConnection.h"
 #include "Prefs.h"
+#include "ragtime/plugin/Install.h"
 
 using namespace ragtime;
 
@@ -345,6 +346,72 @@ void PluginHost::start(Plugin& p, const std::string& why)
     board_.add(p.link.get());
     logLine(p, "-- started " + why);
     setState(p, State::Starting);
+}
+
+void PluginHost::forget(const std::string& id)
+{
+    for (auto it = plugins_.begin(); it != plugins_.end(); ++it)
+    {
+        Plugin& p = **it;
+        if (p.manifest.id != id) continue;
+        if (p.process != nullptr)
+        {
+            if (p.link) p.link->shutdown();
+            p.process->CloseOutput();
+            for (int i = 0; i < 10 && wxProcess::Exists((int)p.pid); i++) wxMilliSleep(50);
+            if (wxProcess::Exists((int)p.pid)) wxProcess::Kill((int)p.pid, wxSIGTERM, wxKILL_CHILDREN);
+            p.process->orphan();
+            p.process = nullptr;
+        }
+        if (p.link) board_.remove(p.link.get());
+        p.link.reset();
+        plugins_.erase(it);
+        appsMayHaveChanged();
+        if (hooks_.changed) hooks_.changed();
+        return;
+    }
+}
+
+std::string PluginHost::install(const std::string& source, std::string& installed)
+{
+    installed.clear();
+    std::string folder = plugin::findPluginFolder(source);
+    if (folder.empty()) return "there is no plugin.json there, or more than one";
+    // Which plugin it is, so the one running is stopped before its files go.
+    std::string text;
+    plugin::Manifest m;
+    std::string why;
+    wxFileName json(wxString::FromUTF8(folder), "plugin.json");
+    if (!readFile(json.GetFullPath(), text) || !plugin::parseManifest(text, m, why))
+        return why.empty() ? "its plugin.json can't be read" : why;
+    Plugin* there = find(m.id);
+    if (there != nullptr && there->dev) return "it is running from its own folder with --plugin";
+    wxFileName::Mkdir(wxString::FromUTF8(pluginsDir()), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
+    if (there != nullptr) forget(m.id);
+    plugin::Installed done;
+    std::string error;
+    bool ok = plugin::installFolder(folder, pluginsDir(), done, error);
+    scan();
+    if (!ok) return error;
+    installed = done.manifest.id;
+    return std::string();
+}
+
+std::string PluginHost::uninstall(const std::string& id, bool alsoData)
+{
+    Plugin* p = find(id);
+    if (p == nullptr) return "no such plugin";
+    if (p->dev) return "it is running from its own folder with --plugin";
+    forget(id);
+    std::string error;
+    bool ok = plugin::uninstallFolder(pluginsDir(), id, error);
+    if (ok)
+    {
+        setPluginOn(id, false);
+        if (alsoData) ok = plugin::removeData(pluginDataDir(), id, error);
+    }
+    scan();
+    return ok ? std::string() : error;
 }
 
 void PluginHost::stop(Plugin& p, bool restartAfter)
