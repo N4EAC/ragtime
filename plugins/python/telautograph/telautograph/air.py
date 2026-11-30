@@ -102,6 +102,12 @@ class Air:
                 if job.on_lost is not None:
                     job.on_lost(None)
 
+    def drop(self, board):
+        """A board deleted: what waits for it never goes. What Ragtime has
+        already been handed goes on."""
+        for jobs in (self.waiting, self.parked):
+            jobs[:] = [j for j in jobs if j.board is not board]
+
     def going(self, board):
         """The jobs for a board not yet on the air, with why: [(job, why)]."""
         out = []

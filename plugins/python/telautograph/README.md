@@ -19,7 +19,9 @@ seals it: what a station heard is what it has.
 
 - **Opening a board.** Telautograph's submenu, on any callsign's menu
   in Ragtime, has New board..., Open board (the twelve latest), Show
-  this station my board, and All boards... On the menu of a station
+  this station my board, and All boards... (the Session tab's plug
+  button, left of Call or Leave, opens it for the station there). On
+  the menu of a station
   whose boards we have heard, Boards from K7ABC lists them. A new board
   asks for a title, where it lives, whether to show it to the station
   whose menu it came from, and, if wanted, a locator to pin it on Globus
@@ -61,8 +63,15 @@ seals it: what a station heard is what it has.
 - **Drawn out.** Marks heard are drawn out one after another, each
   from its first point to its last, like a pen at the far end.
 - **Boards tab.** All boards... (or Show Telautograph on its submenu)
-  opens a Boards tab listing them: double-click one, or pick it and
-  press Open.
+  opens a Boards tab, a table of them: title, owner, where it lives
+  (D2G or a ragchew), how many drew, its marks, when it last changed and
+  how it stands (closed, locked, sealed, waiting to go). Double-click
+  one, or pick it and press Open. Delete... (or the Delete key, or a
+  right-click on the row) deletes a board from this station after
+  asking: its file goes, and what is heard of it later is let go,
+  unless a station shows it to us again (the deleted ones are listed in
+  `deleted.json` in the boards folder). Others keep their copies, and a
+  number of ours is never used again.
 - **Drawing.** Each board open has a tab of its own. The tools are pen,
   line, arrow, box, ellipse, text, pin, erase and move, with eight
   colours and four widths; Board holds the owner's commands and Request

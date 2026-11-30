@@ -133,6 +133,36 @@ void testLayout()
     CHECK(t.bottom[1].follow);
     CHECK(!parseLayout(J(R"({"title":"x","toolbar":[{"kind":"slider","id":"s","lo":5,"hi":5}]})"), t, error));
     CHECK(!parseLayout(J(R"({"title":"x","toolbar":[{"kind":"list","id":"l","rows":[{"label":"no id"}]}]})"), t, error));
+
+    // A table: headings, a cell per column (short rows filled out, long
+    // ones cut), numbers as words.
+    CHECK(parseLayout(J(R"({"title":"Boards","side":[
+        {"kind":"table","id":"boards","value":"b",
+         "columns":["Board",{"label":"Marks","align":"right"}],
+         "rows":[{"id":"a","cells":["Net map",12]},{"id":"b","cells":["Short"]},{"id":"c","cells":["x","y","z"]}]}]})"),
+                      t, error));
+    const Control& table = t.side[0];
+    CHECK(table.kind == Control::Kind::Table);
+    CHECK_EQ(table.columns.size(), (size_t)2);
+    CHECK(!table.columns[0].right);
+    CHECK(table.columns[1].right);
+    CHECK_EQ(table.columns[1].label, std::string("Marks"));
+    CHECK_EQ(table.rows.size(), (size_t)3);
+    CHECK_EQ(table.rows[0].cells[1], std::string("12"));
+    CHECK_EQ(table.rows[1].cells.size(), (size_t)2);
+    CHECK_EQ(table.rows[1].cells[1], std::string());
+    CHECK_EQ(table.rows[2].cells.size(), (size_t)2);
+    CHECK_EQ(table.value, std::string("b"));
+    // New rows keep the widget; new columns make another.
+    Control more = table;
+    more.rows.pop_back();
+    CHECK(more.sameShape(table));
+    more.columns[1].right = false;
+    CHECK(!more.sameShape(table));
+    CHECK(!parseLayout(J(R"({"title":"x","side":[{"kind":"table","id":"t","rows":[]}]})"), t, error));     // no columns
+    CHECK(!parseLayout(J(R"({"title":"x","side":[{"kind":"table","id":"t","columns":["A"],"rows":[{"cells":["1"]}]}]})"),
+                       t, error));     // a row with no id
+    CHECK(!parseLayout(J(R"({"title":"x","side":[{"kind":"table","columns":["A"]}]})"), t, error));       // no id
 }
 
 void testForm()

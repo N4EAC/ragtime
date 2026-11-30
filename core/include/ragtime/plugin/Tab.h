@@ -24,7 +24,8 @@ constexpr size_t MAX_TABS = 8;
 constexpr size_t MAX_LAYERS = 8;
 constexpr size_t MAX_PAINT_OPS = 200000;
 constexpr size_t MAX_CONTROLS = 64;
-constexpr size_t MAX_LIST_ROWS = 2000;
+constexpr size_t MAX_LIST_ROWS = 2000;     // a list's or a table's
+constexpr size_t MAX_TABLE_COLUMNS = 12;
 constexpr size_t MAX_MEASURE = 200;     // texts tab.measure takes at once
 constexpr size_t MAX_TAB_ID = 32;
 // Pictures a plugin hands Ragtime to draw: each, and all of a plugin's.
@@ -123,6 +124,22 @@ struct PopupItem
     }
 };
 
+// A table's column: its heading, and its cells to the right (numbers).
+struct Column
+{
+    std::string label;
+    bool right = false;
+    bool operator==(const Column& o) const { return label == o.label && right == o.right; }
+};
+
+// A table's row: its id, and a cell for each column.
+struct TableRow
+{
+    std::string id;
+    std::vector<std::string> cells;
+    bool operator==(const TableRow& o) const { return id == o.id && cells == o.cells; }
+};
+
 struct Control
 {
     enum class Kind
@@ -135,6 +152,7 @@ struct Control
         Entry,      // a typing line: Enter sends what was typed
         Slider,     // a number between lo and hi, in steps
         List,       // rows to pick from, scrolling: the row's id
+        Table,      // rows in columns under headings: the row's id
         Space,      // a small gap
         Stretch,    // pushes what follows to the far end
     };
@@ -152,12 +170,14 @@ struct Control
     double number = 0, lo = 0, hi = 100, step = 1;     // Slider
     bool live = false;              // Entry, Slider: sent as it changes too, not only when done
     bool follow = false;            // List: kept scrolled to its last row as rows come
+    std::vector<Column> columns;    // Table
+    std::vector<TableRow> rows;     // Table
     bool operator==(const Control& o) const
     {
         return kind == o.kind && id == o.id && label == o.label && tip == o.tip && enabled == o.enabled
                && checked == o.checked && value == o.value && options == o.options && items == o.items
                && placeholder == o.placeholder && max == o.max && number == o.number && lo == o.lo && hi == o.hi
-               && step == o.step && live == o.live && follow == o.follow;
+               && step == o.step && live == o.live && follow == o.follow && columns == o.columns && rows == o.rows;
     }
     // The same widgets: only words, ticks, values and greying differ.
     bool sameShape(const Control& o) const;

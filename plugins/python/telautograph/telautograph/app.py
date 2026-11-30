@@ -214,6 +214,7 @@ class Telautograph:
         if not self.me:
             raise RuntimeError("no callsign set in Ragtime")
         taken = {n for (o, n) in self.boards if o == self.me}
+        taken |= {n for (o, n) in self.store.deleted if o == self.me}
         number = next(n for n in range(1, 65536) if n not in taken)
         board = Board(self.me, number)
         board.home = home
@@ -236,6 +237,38 @@ class Telautograph:
             self.boards[key] = board
             self.store.note(board, home=home)
         return board
+
+    def delete(self, board):
+        """The board goes from this station: its file, its tab, what of
+        ours on it hasn't gone. Other stations keep their copies, and what
+        is heard of it later is let go, unless it is shown to us again. A
+        number of ours is never used again."""
+        if self.boards.get(board.key) is not board:
+            return
+        key = board.key
+        del self.boards[key]
+        t = self._timers.pop(key, None)
+        if t is not None:
+            t.cancel()
+        self.air.drop(board)
+        for d in (self.pending, self.local_hidden, self.arrivals, self.sealed_ours, self.awaiting_seal,
+                  self.asked, self.requests):
+            d.pop(key, None)
+        self.joined.discard(key)
+        self._have_sent.discard(key)
+        self._on_way = {k for k in self._on_way if k[0] != key}
+        self._resending = {k for k in self._resending if k[0] != key}
+        for call in list(self.to_show):
+            self.to_show[call] = [k for k in self.to_show[call] if k != key]
+            if not self.to_show[call]:
+                del self.to_show[call]
+        self.store.delete(board)
+        for v in self.views:
+            v.board_deleted(board)
+        self.update_menu()
+
+    def is_deleted(self, owner, number):
+        return (owner, number) in self.store.deleted
 
     def changed(self, board):
         for v in self.views:
@@ -405,6 +438,8 @@ class Telautograph:
         return board.sealed and bool(self.plugin.seals)
 
     def _sealed(self, board, number):
+        if self.boards.get(board.key) is not board:
+            return
         self.awaiting_seal.get(board.key, set()).discard(number)
         self.sealed_ours.setdefault(board.key, set()).add(number)
         self.changed(board)
@@ -413,6 +448,8 @@ class Telautograph:
         """A batch of ours is on the air: the time its record carried
         orders it, here as everywhere."""
         self._on_way.discard((board.key, number))
+        if self.boards.get(board.key) is not board:
+            return                  # deleted meanwhile
         if sealed and out.sealed:
             self.awaiting_seal.setdefault(board.key, set()).add(number)
         made = out.made if out.made is not None else out.time
@@ -604,6 +641,8 @@ class Telautograph:
         time = m.time if m.time is not None else self.clock()
         home = "ragchew" if m.path == "session" else "net"
         if isinstance(rec, coding.Batch):
+            if self.is_deleted(rec.owner, rec.board):
+                return
             board = self.board(rec.owner, rec.board, home)
             if m.path == "session":
                 self.joined.add(board.key)
@@ -623,7 +662,7 @@ class Telautograph:
             taken = {}
             for author, t, data in rec.copies:
                 b = coding.decode(data)
-                if b is None:
+                if b is None or self.is_deleted(b.owner, b.board):
                     continue
                 board = self.board(b.owner, b.board, home)
                 if m.path == "session":
@@ -635,6 +674,10 @@ class Telautograph:
             for key, items in taken.items():
                 self._take(self.boards[key], items)
         elif isinstance(rec, coding.Invite):
+            if self.is_deleted(rec.owner, rec.board):
+                if not m.for_me:
+                    return
+                self.store.undelete((rec.owner, rec.board))    # shown to us anew: welcome again
             board = self.board(rec.owner, rec.board, home)
             if rec.title and not board.opened and board.hint != rec.title:
                 board.hint = rec.title
@@ -646,7 +689,7 @@ class Telautograph:
             self.changed(board)
             self.update_menu()
         elif isinstance(rec, coding.Have):
-            if m.path != "session" or m.sender != self.partner:
+            if m.path != "session" or m.sender != self.partner or self.is_deleted(rec.owner, rec.board):
                 return
             board = self.board(rec.owner, rec.board, "ragchew")
             self.joined.add(board.key)

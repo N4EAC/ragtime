@@ -325,7 +325,10 @@ A plugin can't leave a ragchew or keep one open.
 
 Each plugin has one submenu, under its name, on every callsign's
 right-click menu in Ragtime: the station list, Recent work, chat lines,
-roll-call Hands. Ragtime builds the menu at once, without asking the
+roll-call Hands. The Session tab's plug button, left of Call or Leave,
+opens the same submenus for the station the tab shows, at the top of
+its menu; the button is there only while some plugin has a submenu for
+that station. Ragtime builds the menu at once, without asking the
 plugin, from the items the plugin set before:
 
 - `menu.set` (request): `items`, the items every station gets.
@@ -347,7 +350,8 @@ submenu, and items for at most 32 stations.
 
 A click sends `menu.invoked` (notification): `item` (its `id`), `call`
 (the station whose menu it was) and `from` (`stations`, `recent`,
-`chat`, `hands`, or `other`). It counts as the operator using the
+`chat`, `hands`, `session` for the Session tab's plug button, or
+`other`). It counts as the operator using the
 plugin (Budget).
 
 A plugin that stops answering keeps its last menu, greyed, until it
@@ -434,6 +438,7 @@ words; `tip` a tooltip; `enabled: false` greys it.
 | `entry` | `id`, `value`, `placeholder`, `max` (characters, 200 if not given), `live` | Enter sends the text with `what` `done`, and empties the line; with `live`, each change sends it too, with `what` `change` |
 | `slider` | `id`, `lo`, `hi`, `step`, `value`, `label`, `live` | `value` the number, with `what` `done` once it rests a quarter of a second; with `live`, `change` as it moves |
 | `list` | `id`, `rows`, `value`, `follow` | Rows to pick from, scrolling (2000 at most): a click sends the row's `id` with `what` `pick`, a double click with `open`. `value` is the row picked; `follow` keeps the last row in sight as rows come |
+| `table` | `id`, `columns`, `rows`, `value` | Rows in columns under headings (1 to 12 columns, 2000 rows at most), each column as wide as its widest cell: a click sends the row's `id` with `what` `pick`, a double click `open`, a right click `menu` (the row picked first; answer with `tab.popup` for its menu), and the Delete key `delete`. `value` is the row picked |
 | `space` | | A small gap |
 | `stretch` | | Pushes what follows to the far end of the row |
 
@@ -441,12 +446,15 @@ An option is `{"value", "label", "colour", "tip"}`: `colour` gives its
 button a swatch, with or without words. A menu item or popup item is
 `{"id", "label", "enabled", "checked"}`, `checked` true or false for a
 tick box, or `{"separator": true}`; a list's row is `{"id", "label"}`.
+A table's column is its heading's words, or `{"label", "align"}` with
+`align` `"right"` for numbers; its row is `{"id", "cells"}`, a cell
+(words or a number) for each column, missing ones empty.
 A row of controls wraps when the tab is narrower than it.
 
 When the operator uses a control, Ragtime sends `tab.control`
 (notification): `tab`, `control` (its id), `value`, and `what` for an
-entry, a slider or a list. Ragtime keeps the operator's pick in the
-layout it holds, so a `choice`, a `check`, a `slider` or a `list` shows
+entry, a slider, a list or a table. Ragtime keeps the operator's pick in the
+layout it holds, so a `choice`, a `check`, a `slider`, a `list` or a `table` shows
 it until the plugin lays the control out again.
 
 ### Drawing: `tab.paint`
@@ -774,7 +782,7 @@ on_answer)` (True or False), `tell(text)`, `popup(items, tab, on_pick)`,
 are open. `ragtime_plugin.ui` makes the controls, fields and items:
 `ui.button`, `ui.choice` with `ui.option`, `ui.menu` with `ui.item` and
 `ui.separator`, `ui.check`, `ui.label`, `ui.entry`, `ui.slider`,
-`ui.rows` with `ui.row`, `ui.space`, `ui.stretch`, `ui.canvas`, and the
+`ui.rows` with `ui.row`, `ui.table` with `ui.column` and `ui.cells`, `ui.space`, `ui.stretch`, `ui.canvas`, and the
 form's `ui.text_field`, `ui.check_field`, `ui.choice_field` and
 `ui.note_field`.
 

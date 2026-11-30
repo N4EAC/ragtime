@@ -511,7 +511,10 @@ into the APK, so rebuild it after changing them.
   the Session tab's bold and grey drawn there. Plugins hear the theme
   (`theme` in hello and `tab.paint`, `theme.changed`, Jeff 2026-11-30)
   and may name its colours (`"@text"`, `plugin::ThemeColour`), which
-  Ragtime fills in as it draws.
+  Ragtime fills in as it draws. The Session tab's plug button, left of
+  Call or Leave (Jeff, 2026-11-30), opens the plugins' submenus for the
+  station there (`from` `session`). A `table` control (columns under
+  headings, a wxListCtrl) is for lists like Telautograph's Boards tab.
   A plugin's version is its friendly `version` and a git `commit`
   (Jeff, 2026-11-30: "Tank Wars", "3.0-beta", "da438c7"), stamped into
   plugin.json by Install plugin... and install.py from the checkout's
@@ -540,8 +543,11 @@ into the APK, so rebuild it after changing them.
   board's owner for it (Request this board, Jeff 2026-11-29: records
   only, no snapshot file kind and nothing in core): a Request (type 5)
   with a summary of what it holds, and the owner's operator agreeing,
-  the lacking batches go again as copies on D2G. Tic-tac-toe is only the
-  bench's game.
+  the lacking batches go again as copies on D2G. A board deleted on
+  the Boards tab (Jeff, 2026-11-30) goes from this station only: its
+  file goes, `deleted.json` keeps its key so what is heard of it later
+  is let go (unless it is shown to us again) and our numbers aren't
+  reused. Tic-tac-toe is only the bench's game.
 - KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
   name in docs and the window, `PlainKiss` in code): a KISS modem that
   isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with

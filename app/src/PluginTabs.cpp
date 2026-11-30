@@ -21,6 +21,7 @@
 #include <wx/mstream.h>
 #include <wx/panel.h>
 #include <wx/listbox.h>
+#include <wx/listctrl.h>
 #include <wx/radiobut.h>
 #include <wx/scrolwin.h>
 #include <wx/settings.h>
@@ -121,6 +122,7 @@ private:
         timers_.clear();
         labels_.assign(controls.size(), nullptr);
         shownRows_.assign(controls.size(), {});
+        shownTables_.assign(controls.size(), {});
         widgets_.assign(controls.size(), nullptr);
         toggles_.assign(controls.size(), {});
         shown_ = controls;
@@ -228,6 +230,34 @@ private:
                 lb->Bind(wxEVT_LISTBOX_DCLICK, [this, i, lb](wxCommandEvent&) { listUsed(i, lb, "open"); });
                 widgets_[i] = lb;
                 sizer_->Add(lb, 1, vertical_ ? (wxEXPAND | wxBOTTOM) : (wxEXPAND | wxRIGHT), gap);
+                break;
+            }
+            case Control::Kind::Table:
+            {
+                auto* lc = new wxListCtrl(parent_, wxID_ANY, wxDefaultPosition,
+                                          wxSize(-1, parent_->FromDIP(vertical_ ? 160 : 90)),
+                                          wxLC_REPORT | wxLC_SINGLE_SEL);
+                for (const plugin::Column& k : c.columns)
+                    lc->AppendColumn(utf8(k.label), k.right ? wxLIST_FORMAT_RIGHT : wxLIST_FORMAT_LEFT);
+                lc->Bind(wxEVT_LIST_ITEM_SELECTED, [this, i](wxListEvent& e) { tableUsed(i, e.GetIndex(), "pick"); });
+                lc->Bind(wxEVT_LIST_ITEM_ACTIVATED, [this, i](wxListEvent& e) { tableUsed(i, e.GetIndex(), "open"); });
+                // A right click picks the row first, then asks for its menu.
+                lc->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK, [this, i, lc](wxListEvent& e) {
+                    long at = e.GetIndex();
+                    if (at < 0) return;
+                    if ((lc->GetItemState(at, wxLIST_STATE_SELECTED) & wxLIST_STATE_SELECTED) == 0)
+                        lc->SetItemState(at, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED,
+                                         wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED);
+                    tableUsed(i, at, "menu");
+                });
+                lc->Bind(wxEVT_LIST_KEY_DOWN, [this, i, lc](wxListEvent& e) {
+                    int key = e.GetKeyCode();
+                    if (key != WXK_DELETE && key != WXK_NUMPAD_DELETE) return;
+                    long at = lc->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+                    if (at >= 0) tableUsed(i, at, "delete");
+                });
+                widgets_[i] = lc;
+                sizer_->Add(lc, 1, vertical_ ? (wxEXPAND | wxBOTTOM) : (wxEXPAND | wxRIGHT), gap);
                 break;
             }
             case Control::Kind::Choice:
@@ -343,6 +373,9 @@ private:
                 }
             }
             break;
+        case Control::Kind::Table:
+            if (auto* lc = dynamic_cast<wxListCtrl*>(w)) fillTable(i, lc, c);
+            break;
         case Control::Kind::Choice:
             for (size_t k = 0; k < toggles_[i].size() && k < c.options.size(); k++)
             {
@@ -371,6 +404,56 @@ private:
         int at = lb->GetSelection();
         if (i >= shown_.size() || at == wxNOT_FOUND || (size_t)at >= shown_[i].items.size()) return;
         shown_[i].value = shown_[i].items[(size_t)at].id;
+        used_(shown_[i].id, json::Value::of(shown_[i].value), what);
+    }
+
+    // A table's rows, changed in place so its scroll stays, and the
+    // plugin's pick. Picking a row here sends nothing back.
+    void fillTable(size_t i, wxListCtrl* lc, const Control& c)
+    {
+        filling_ = true;
+        if (c.rows != shownTables_[i])
+        {
+            lc->Freeze();
+            long have = lc->GetItemCount();
+            while (have > (long)c.rows.size()) lc->DeleteItem(--have);
+            for (size_t k = 0; k < c.rows.size(); k++)
+            {
+                const plugin::TableRow& r = c.rows[k];
+                if ((long)k >= have) lc->InsertItem((long)k, utf8(r.cells.empty() ? std::string() : r.cells[0]));
+                for (size_t col = 0; col < r.cells.size(); col++)
+                {
+                    if (lc->GetItemText((long)k, (int)col) != utf8(r.cells[col]))
+                        lc->SetItem((long)k, (int)col, utf8(r.cells[col]));
+                }
+            }
+            // Each column as wide as its heading or its widest cell.
+            for (int col = 0; col < lc->GetColumnCount(); col++)
+            {
+                lc->SetColumnWidth(col, wxLIST_AUTOSIZE);
+                int cells = lc->GetColumnWidth(col);
+                lc->SetColumnWidth(col, wxLIST_AUTOSIZE_USEHEADER);
+                int heading = lc->GetColumnWidth(col);
+                lc->SetColumnWidth(col, std::max(cells, heading) + parent_->FromDIP(8));
+            }
+            lc->Thaw();
+            shownTables_[i] = c.rows;
+        }
+        for (size_t k = 0; k < c.rows.size(); k++)
+        {
+            bool picked = !c.value.empty() && c.rows[k].id == c.value;
+            bool is = (lc->GetItemState((long)k, wxLIST_STATE_SELECTED) & wxLIST_STATE_SELECTED) != 0;
+            if (picked != is)
+                lc->SetItemState((long)k, picked ? wxLIST_STATE_SELECTED : 0, wxLIST_STATE_SELECTED);
+            if (picked && !is) lc->EnsureVisible((long)k);
+        }
+        filling_ = false;
+    }
+
+    void tableUsed(size_t i, long at, const char* what)
+    {
+        if (filling_ || i >= shown_.size() || at < 0 || (size_t)at >= shown_[i].rows.size()) return;
+        shown_[i].value = shown_[i].rows[(size_t)at].id;
         used_(shown_[i].id, json::Value::of(shown_[i].value), what);
     }
 
@@ -414,6 +497,8 @@ private:
     std::vector<std::vector<wxToggleButton*>> toggles_;
     std::vector<wxStaticText*> labels_;                                 // a slider's number
     std::vector<std::vector<std::pair<std::string, std::string>>> shownRows_;   // a list's rows
+    std::vector<std::vector<plugin::TableRow>> shownTables_;            // a table's rows
+    bool filling_ = false;                                              // a table being filled: no events out
     std::vector<std::unique_ptr<wxTimer>> timers_;                      // a slider's settle
 };
 

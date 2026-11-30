@@ -508,6 +508,22 @@ class Tabs(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.fake.paint("game")
 
+    def test_a_table(self):
+        table = ui.table("logs", ["Call", ui.column("QSOs", "right")],
+                         [ui.cells("w1aw", "W1AW", 12), ui.cells("k7abc", "K7ABC", 3)], value="w1aw")
+        self.assertEqual(table["columns"], [{"label": "Call"}, {"label": "QSOs", "align": "right"}])
+        self.plugin.open_tab("log", "Log", side=[table])
+        self.fake.pump()
+        self.assertEqual(self.fake.errors, [])
+        self.fake.control("log", "logs", "k7abc", what="menu")
+        self.fake.pump()
+        self.assertEqual(self.events[-1], ("control", "log", "logs", "k7abc", "menu"))
+        # A row with no cells, or a table with no columns, is refused.
+        self.plugin.update_tab("log", side=[{"kind": "table", "id": "logs", "columns": ["A"], "rows": [{"id": "x"}]}])
+        self.plugin.update_tab("log", side=[{"kind": "table", "id": "logs", "columns": []}])
+        self.fake.pump()
+        self.assertEqual(len(self.fake.errors), 2)
+
     def test_a_tab_opens_and_updates(self):
         self.open()
         self.assertEqual(self.fake.errors, [])
