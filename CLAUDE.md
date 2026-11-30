@@ -515,6 +515,10 @@ into the APK, so rebuild it after changing them.
   Call or Leave (Jeff, 2026-11-30), opens the plugins' submenus for the
   station there (`from` `session`). A `table` control (columns under
   headings, a wxListCtrl) is for lists like Telautograph's Boards tab.
+  Games' moves go at once (Jeff, 2026-11-30): `plugin::Outbox` lets a
+  send within 10 s of the operator, or (operator present) within 10 s
+  of a message sent to us by name, skip the 30 s gap between unasked
+  bursts; airtime is counted in full either way.
   A plugin's version is its friendly `version` and a git `commit`
   (Jeff, 2026-11-30: "Tank Wars", "3.0-beta", "da438c7"), stamped into
   plugin.json by Install plugin... and install.py from the checkout's

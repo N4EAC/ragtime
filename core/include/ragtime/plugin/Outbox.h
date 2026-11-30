@@ -5,8 +5,8 @@
 // plugin to hear as send.state.
 //
 // The budget lives here, where a plugin can't reach it: seconds of
-// airtime on D2G in a sliding window, at most one burst the operator
-// didn't just ask for every so often, and nothing (but answers) once
+// airtime on D2G in a sliding window, at most one burst nobody just
+// asked for (the operator, or the far end) every so often, and nothing (but answers) once
 // the operator has been away a while.
 //
 // No clock and no sockets: the time is passed in, and the app hands what
@@ -113,8 +113,10 @@ struct Limits
 {
     double seconds = 60.0;                  // airtime on D2G in the window
     uint64_t windowMs = 10 * 60 * 1000;
-    uint64_t unpromptedGapMs = 30 * 1000;   // between bursts the operator didn't just ask for
-    uint64_t promptedMs = 10 * 1000;        // a send this soon after the operator acted is theirs
+    uint64_t unpromptedGapMs = 30 * 1000;   // between bursts nobody just asked for
+    uint64_t promptedMs = 10 * 1000;        // a send this soon after the operator acted is theirs,
+                                            // and this soon after the far end's message for it, with
+                                            // the operator present, its answer: both go at once
     uint64_t presentMs = 10 * 60 * 1000;    // the operator counts as present this long
     uint64_t answerMs = 2 * 60 * 1000;      // a send this soon after hearing the far end is an answer
     size_t maxWaiting = 8;
@@ -187,7 +189,9 @@ public:
     void operatorActive(uint64_t nowMs);
     // A message for the plugin came from the far end: answers may go for
     // a while, even with the operator away.
-    void heardForMe(uint64_t nowMs);
+    // `addressed`: sent to this station by name (a game's move), which
+    // the plugin may answer at once.
+    void heardForMe(uint64_t nowMs, bool addressed = false);
     bool operatorPresent(uint64_t nowMs) const;
 
     Submitted submit(Send send, const Conditions& now, uint64_t nowMs);
@@ -260,6 +264,8 @@ private:
     uint64_t activeMs_ = 0;
     bool heardEver_ = false;
     uint64_t heardMs_ = 0;
+    bool addressedEver_ = false;
+    uint64_t addressedMs_ = 0;
     bool unpromptedEver_ = false;
     uint64_t unpromptedMs_ = 0;
     std::vector<Change> changes_;

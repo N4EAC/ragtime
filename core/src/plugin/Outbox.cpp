@@ -141,10 +141,15 @@ void Outbox::operatorActive(uint64_t nowMs)
     activeMs_ = nowMs;
 }
 
-void Outbox::heardForMe(uint64_t nowMs)
+void Outbox::heardForMe(uint64_t nowMs, bool addressed)
 {
     heardEver_ = true;
     heardMs_ = nowMs;
+    if (addressed)
+    {
+        addressedEver_ = true;
+        addressedMs_ = nowMs;
+    }
 }
 
 bool Outbox::operatorPresent(uint64_t nowMs) const
@@ -283,6 +288,12 @@ Submitted Outbox::submit(Send send, const Conditions& now, uint64_t nowMs)
     e.state = SendState::Queued;
     e.prompted = activeEver_ && nowMs - activeMs_ < limits_.promptedMs;
     e.answer = heardEver_ && nowMs - heardMs_ < limits_.answerMs;
+    // A reply to a message sent to us by name, as a game's to the far
+    // end's move (Jeff, 2026-11-30: games need their moves at once): the
+    // far end asked for it, and someone is at this end. It pays its
+    // airtime as any send does; with the operator away, answers keep the
+    // gap, so two plugins left alone can't chatter.
+    if (addressedEver_ && nowMs - addressedMs_ < limits_.promptedMs && operatorPresent(nowMs)) e.prompted = true;
     entries_.push_back(std::move(e));
     out.state = SendState::Accepted;
     return out;

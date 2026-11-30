@@ -198,10 +198,22 @@ figures, which the operator may change in Settings > Plugins:
 | Limit | Default |
 | --- | --- |
 | Airtime on D2G | 60 s in any 10 minutes |
-| Bursts the operator didn't just ask for (answers, retries, acknowledgements) | 1 every 30 s |
+| Bursts nobody just asked for (retries, acknowledgements, anything sent on its own) | 1 every 30 s |
 | Operator present | 10 minutes since the operator last used the plugin's menu, tab or window; after that only answers to what the far end sent, within the limits above |
 | Share of a ragchew while a file moves | at most half |
 | Messages waiting | 8 |
+
+Two kinds of send go at once, with no gap, so a game's moves flow
+(Jeff, 2026-11-30): one within 10 s of the operator using the plugin
+(their own move), and, while the operator is present, one within 10 s
+of a message sent to this station by name (`to` our callsign, or in a
+ragchew): the reply to the far end's move. Both pay their full airtime
+from the budget above, as every send does. With the operator away, an
+answer still goes, but no more than one burst every 30 s, so two
+plugins left alone can't chatter. A game should send each move as it
+is made, addressed to the other player, and not gather moves to send
+later: Ragtime puts what several plugins let go at once into one burst
+already.
 
 App records share bursts with chat when they can, and an App record
 costs its own bytes and its share of the burst, not a burst of its own.
