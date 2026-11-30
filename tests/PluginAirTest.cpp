@@ -107,13 +107,6 @@ void start(Link& link, uint16_t app, uint64_t nowMs, bool session = false)
     link.menuInvoked("new", "K7ABC", "stations", nowMs);
 }
 
-struct Notice
-{
-    Path path;
-    std::string from, to, text, name;
-    bool ours;
-};
-
 // The frames HostLink handed the host's KISS port, each with its tag.
 struct Kiss
 {
@@ -163,8 +156,7 @@ void testAppsOnTheGroup()
         labels.push_back(label);
         return chat.sendApps(apps, "", nowMs, label, &seqs);
     };
-    air.notice = [&](Path path, const std::string& from, const std::string& to, const std::string& text,
-                     const std::string& name, bool ours) { notices.push_back({path, from, to, text, name, ours}); };
+    air.notice = [&](const Notice& n) { notices.push_back(n); };
     Switchboard board(air);
     board.setCallsign("AG7EW");
 
@@ -181,6 +173,9 @@ void testAppsOnTheGroup()
     CHECK(labels.size() == 1 && labels[0] == "Tic-tac-toe");
     CHECK(notices.size() == 1 && notices[0].ours && notices[0].from == "AG7EW" && notices[0].to == "K7ABC"
           && notices[0].text == "invites K7ABC to tic-tac-toe" && notices[0].path == Path::Broadcast);
+    // The notice keeps what it came with, for notice.opened when its name is clicked.
+    CHECK(notices.size() == 1 && notices[0].app == 4 && notices[0].time == (uint32_t)(now / 1000)
+          && notices[0].data == std::vector<uint8_t>({1, 2, 3}));
 
     // On the air: a Hello naming the app first, then the App record.
     Kiss k = kissOut(host);
@@ -247,8 +242,7 @@ void testHearingApps()
     std::vector<uint16_t> starts;
     bool canStart = true;
     Switchboard::Air air;
-    air.notice = [&](Path path, const std::string& from, const std::string& to, const std::string& text,
-                     const std::string& name, bool ours) { notices.push_back({path, from, to, text, name, ours}); };
+    air.notice = [&](const Notice& n) { notices.push_back(n); };
     air.startWanted = [&](uint16_t app) {
         starts.push_back(app);
         return canStart;
@@ -284,6 +278,26 @@ void testHearingApps()
     if (!notices.empty())
         CHECK(!notices[0].ours && notices[0].from == "K7ABC" && notices[0].name == "Tic-tac-toe"
               && notices[0].text == "invites AG7EW to tic-tac-toe");
+    if (!notices.empty())
+    {
+        CHECK(notices[0].app == 4 && notices[0].time == r.header.time
+              && notices[0].data == std::vector<uint8_t>({9, 8}));
+        // Its name clicked: the plugin hears notice.opened with the message's bytes.
+        const Notice& n = notices[0];
+        link.noticeOpened(n.path, n.from, n.to, n.text, n.time, n.data, n.ours, now + 6000);
+        std::vector<const json::Value*> opened = p.all("notice.opened");
+        CHECK_EQ(opened.size(), (size_t)1);
+        if (opened.size() == 1)
+        {
+            CHECK_EQ(*opened[0]->stringAt("path"), std::string("broadcast"));
+            CHECK_EQ(*opened[0]->stringAt("from"), std::string("K7ABC"));
+            CHECK_EQ(*opened[0]->stringAt("to"), std::string("AG7EW"));
+            CHECK_EQ(*opened[0]->stringAt("notice"), std::string("invites AG7EW to tic-tac-toe"));
+            CHECK_EQ(*opened[0]->stringAt("data"), std::string("CQg="));
+            CHECK_EQ(*opened[0]->numberAt("time"), (double)r.header.time);
+            CHECK(!*opened[0]->boolAt("ours"));
+        }
+    }
 
     // Another app's notice shows by the table's name; its bytes go nowhere.
     protocol::App arcade;
@@ -380,8 +394,7 @@ void testAppsInARagchew()
     std::vector<Notice> notices;
     Switchboard::Air air;
     air.session = [&](const protocol::App& a, uint64_t nowMs) { return chat.sendApp(a, nowMs); };
-    air.notice = [&](Path path, const std::string& from, const std::string& to, const std::string& text,
-                     const std::string& name, bool ours) { notices.push_back({path, from, to, text, name, ours}); };
+    air.notice = [&](const Notice& n) { notices.push_back(n); };
     Switchboard board(air);
     board.setCallsign("AG7EW");
     Plugin p;

@@ -52,6 +52,22 @@ void Switchboard::remove(Link* link)
                    sealing_.end());
 }
 
+Notice Switchboard::noticeOf(Path path, const std::string& from, const protocol::App& app, uint64_t nowMs,
+                             bool ours) const
+{
+    Notice n;
+    n.path = path;
+    n.from = from;
+    n.to = app.to;
+    n.text = app.notice;
+    n.name = nameFor(app.app);
+    n.ours = ours;
+    n.app = app.app;
+    n.time = (uint32_t)(nowMs / 1000);
+    n.data = app.data;
+    return n;
+}
+
 std::string Switchboard::nameFor(uint16_t app) const
 {
     for (const Link* link : links_)
@@ -121,12 +137,10 @@ void Switchboard::pump(uint64_t nowMs)
                     continue;
                 }
                 session_[id] = {link, r.id, (uint32_t)(nowMs / 1000)};
-                if (!app.notice.empty() && air_.notice)
-                    air_.notice(Path::Session, call_, app.to, app.notice, nameFor(app.app), true);
+                if (!app.notice.empty() && air_.notice) air_.notice(noticeOf(Path::Session, call_, app, nowMs, true));
                 continue;
             }
-            if (!app.notice.empty() && air_.notice)
-                air_.notice(Path::Broadcast, call_, app.to, app.notice, nameFor(app.app), true);
+            if (!app.notice.empty() && air_.notice) air_.notice(noticeOf(Path::Broadcast, call_, app, nowMs, true));
             apps.push_back(std::move(app));
             outs.push_back({link, r.id, (uint32_t)(nowMs / 1000)});
             std::string name = nameFor(link->manifest().app);
@@ -211,7 +225,11 @@ void Switchboard::heard(Path path, const protocol::Record& record, uint32_t hear
     if (!call_.empty() && record.header.callsign == call_) return;
 
     if (!app->notice.empty() && air_.notice && !noticeSeen(record, path))
-        air_.notice(path, record.header.callsign, app->to, app->notice, nameFor(app->app), false);
+    {
+        Notice n = noticeOf(path, record.header.callsign, *app, 0, false);
+        n.time = record.header.time;
+        air_.notice(n);
+    }
 
     Heard h;
     h.path = path;

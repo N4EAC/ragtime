@@ -629,6 +629,23 @@ void Link::raiseWindow(uint64_t nowMs)
     setConditions(conditions_, mode_, nowMs);
 }
 
+void Link::noticeOpened(Path path, const std::string& from, const std::string& to, const std::string& text,
+                        uint32_t time, const std::vector<uint8_t>& data, bool ours, uint64_t nowMs)
+{
+    outbox_.operatorActive(nowMs);
+    if (!started_) return;
+    json::Value v = obj();
+    v.set("path", json::Value::of(pathName(path)));
+    v.set("from", json::Value::of(from));
+    if (!to.empty()) v.set("to", json::Value::of(to));
+    v.set("notice", json::Value::of(text));
+    v.set("time", json::Value::of(time));
+    v.set("data", json::Value::of(base64Encode(data)));
+    v.set("ours", json::Value::of(ours));
+    notify("notice.opened", v);
+    setConditions(conditions_, mode_, nowMs);
+}
+
 std::vector<Release> Link::release(uint64_t nowMs)
 {
     if (!started_ || stopping_) return {};

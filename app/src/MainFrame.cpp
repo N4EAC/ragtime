@@ -894,6 +894,13 @@ void MainFrame::buildLayout()
     broadcast_->pictures([this](uint64_t id, const wxWindow* list, const wxString& href) {
         return pictureHtml("b" + std::to_string(id), list, href);
     });
+    // A notice's plugin name clicked: its plugin opens it in its tab.
+    auto noticeOpens = [this](uint16_t app) { return plugins_ && plugins_->opensNotices(app); };
+    auto openNotice = [this](const plugin::Notice& n) {
+        if (plugins_) plugins_->openNotice(n);
+    };
+    broadcast_->onPluginNotice(noticeOpens, openNotice);
+    sessionPage_->onPluginNotice(noticeOpens, openNotice);
     broadcast_->pastPictures(
         [this](const std::string& path, const wxWindow* list, const wxString& href) {
             return pastPictureHtml(path, list, href);
@@ -5085,17 +5092,16 @@ void MainFrame::setupPlugins()
         if (id != 0) host_->flush();
         return id;
     };
-    h.air.notice = [this](plugin::Path path, const std::string& from, const std::string& to,
-                          const std::string& text, const std::string& name, bool ours) {
+    h.air.notice = [this](const plugin::Notice& n) {
         uint64_t now = HostConnection::nowMs();
-        if (path == plugin::Path::Session)
+        if (n.path == plugin::Path::Session)
         {
-            session_.addNote(from, text, name, ours, now);
+            session_.addNote(n.from, n.text, n.name, n.ours, now, n.app, n.time, n.data);
             refreshSession();
         }
         else
         {
-            chat_.addNote(from, to, text, name, ours, now);
+            chat_.addNote(n.from, n.to, n.text, n.name, n.ours, now, n.app, n.time, n.data);
             refreshMessages();
         }
     };

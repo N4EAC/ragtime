@@ -14,6 +14,7 @@
 #include "FrontWindow.h"
 #include "ragtime/files/FileTraffic.h"
 #include "ragtime/history/History.h"
+#include "ragtime/plugin/Switchboard.h"
 #include "ragtime/session/SessionChat.h"
 
 class wxBoxSizer;
@@ -115,6 +116,14 @@ public:
     void picturesChanged() { shownFiles_ = ~0ull; }
     // A picture under an earlier session's file line, from the file kept
     // (its path in the session log), and that picture clicked.
+    // A plugin's notice line: whether its plugin's name is a link (the
+    // plugin is on), and the name clicked (docs/PLUGINS.md, "notice.opened").
+    void onPluginNotice(std::function<bool(uint16_t app)> opens,
+                        std::function<void(const ragtime::plugin::Notice&)> open)
+    {
+        noticeOpens_ = std::move(opens);
+        onNoticeOpened_ = std::move(open);
+    }
     void pastPictures(std::function<wxString(const std::string& path, const wxWindow* list, const wxString& href)> html,
                       std::function<void(const std::string& path)> view)
     {
@@ -251,6 +260,8 @@ private:
     std::function<wxString(const std::string&, const wxWindow*, bool)> voiceHtml_;
     std::function<void(const std::string&, const std::string&)> onVoice_;
     std::function<void(const std::string&)> onViewPast_;
+    std::function<bool(uint16_t)> noticeOpens_;
+    std::function<void(const ragtime::plugin::Notice&)> onNoticeOpened_;
     std::function<void(const std::vector<std::string>&)> onDropFiles_;
     std::function<void(const std::string&, uint64_t)> onFileAction_;
     std::function<void(uint64_t)> onResend_;

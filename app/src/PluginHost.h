@@ -93,6 +93,8 @@ public:
         std::string errLine;
         uint64_t stopByMs = 0;          // Stopping: killed if still there by then
         bool restartAfterStop = false;
+        // Notices the operator clicked while it started: handed over at its hello.
+        std::vector<ragtime::plugin::Notice> openedNotices;
     };
 
     static constexpr size_t LOG_LINES = 200;
@@ -137,6 +139,11 @@ public:
     void sessionStarted(const std::string& partner, bool greeted, const std::vector<uint16_t>& theirApps);
     void sessionEnded(const std::string& partner, const std::string& reason);
     void setCallsign(const std::string& call);
+    // A plugin switched on for this app number, to open its notices.
+    bool opensNotices(uint16_t app) const;
+    // The operator clicked the plugin's name on a notice: the plugin
+    // hears notice.opened, started first if it isn't running.
+    void openNotice(const ragtime::plugin::Notice& notice);
 
     // The callsign menu: a submenu per plugin that is on.
     struct Submenu

@@ -44,6 +44,21 @@ constexpr size_t NOTICES_REMEMBERED = 256;
 // goes 10 minutes after the oldest item it lists at the latest.
 constexpr uint64_t SEAL_WATCH_MS = 20 * 60 * 1000;
 
+// A plugin's notice for a tab, with what its plugin is handed when the
+// operator clicks its name there (notice.opened, docs/PLUGINS.md).
+struct Notice
+{
+    Path path = Path::Broadcast;
+    std::string from;
+    std::string to;
+    std::string text;
+    std::string name;       // the plugin's, or PROTOCOL.md's for its app
+    bool ours = false;
+    uint16_t app = 0;
+    uint32_t time = 0;      // the record's header time
+    std::vector<uint8_t> data;
+};
+
 class Switchboard
 {
 public:
@@ -62,11 +77,9 @@ public:
         std::function<bool(uint32_t seq)> sealed;
         // One App record into the ragchew: its id, or 0 with none up.
         std::function<uint64_t(const protocol::App& app, uint64_t nowMs)> session;
-        // A notice for the tab of path: from (and to, if any) and its
+        // A notice for the tab of its path: from (and to, if any) and its
         // words, under the plugin's name; ours when we sent it.
-        std::function<void(Path path, const std::string& from, const std::string& to, const std::string& text,
-                           const std::string& name, bool ours)>
-            notice;
+        std::function<void(const Notice& notice)> notice;
         // A record with start wanted came for app, and no plugin for it
         // has started: true if one is installed and switched on and is
         // starting now (the record is held for it).
@@ -126,6 +139,7 @@ private:
     };
 
     std::string nameFor(uint16_t app) const;
+    Notice noticeOf(Path path, const std::string& from, const protocol::App& app, uint64_t nowMs, bool ours) const;
     void deliver(const Heard& h, uint64_t nowMs);
     bool noticeSeen(const protocol::Record& record, Path path);
 

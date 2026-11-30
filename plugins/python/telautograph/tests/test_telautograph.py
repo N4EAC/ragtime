@@ -733,7 +733,7 @@ class OnTheAir(unittest.TestCase):
         pump(a.fake)
         # The Open went, and an invitation K7ABC sees in its Broadcast tab.
         sent = [(s.path, s.to, s.notice) for s in a.fake.sent]
-        self.assertEqual(sent, [("broadcast", None, None), ("broadcast", "K7ABC", "shows K7ABC the board Net map")])
+        self.assertEqual(sent, [("broadcast", None, None), ("broadcast", "K7ABC", "shows K7ABC the board \u201cNet map\u201d")])
         theirs = b.board(board.key)
         self.assertEqual(theirs.title, "Net map")
         self.assertEqual(theirs.home, "net")
@@ -817,7 +817,7 @@ class OnTheAir(unittest.TestCase):
         board = a.app.new_board("Just us", home="ragchew", show_to="K7ABC")
         pump(a.fake)
         # No ragchew yet: Ragtime is asked to call, and nothing goes.
-        self.assertEqual(a.fake.call_requests, [("K7ABC", "to show the board Just us")])
+        self.assertEqual(a.fake.call_requests, [("K7ABC", "to show the board \u201cJust us\u201d")])
         self.assertEqual(a.fake.sent, [])
         a.app.stroke(board, [(10, 10), (20, 400)], 0, 0)
         a.app.send_now(board)
@@ -982,7 +982,7 @@ class OnTheAir(unittest.TestCase):
         b.fake.invoke_menu("ask:AG7EW:1", "AG7EW")
         pump(b.fake)
         sent = b.fake.sent[-1]
-        self.assertEqual((sent.path, sent.to, sent.notice), ("broadcast", "AG7EW", "asks AG7EW for the board Board AG7EW/1"))
+        self.assertEqual((sent.path, sent.to, sent.notice), ("broadcast", "AG7EW", "asks AG7EW for board AG7EW/1"))
         self.assertIsInstance(coding.decode_any(sent.data), Request)
         self.assertEqual(b.app.request(theirs), "wait")
         self.assertEqual(b.app.request_words(theirs), "asked AG7EW for it")
@@ -990,13 +990,29 @@ class OnTheAir(unittest.TestCase):
         # AG7EW's operator is asked, and says yes: what K7ABC lacks goes
         # again as copies, and both show the same board.
         self.assertEqual(a.view.requests, [(board.key, "K7ABC")])
+
+        # Telautograph's name clicked on that notice line, at either end:
+        # the board it is about, in its tab.
+        a.fake.open_notice(sent.data, "K7ABC", notice=sent.notice, to="AG7EW")
+        pump(a.fake)
+        self.assertIs(a.view.shown[-1], board)
+        b.fake.open_notice(sent.data, "K7ABC", notice=sent.notice, to="AG7EW", ours=True)
+        pump(b.fake)
+        self.assertIs(b.view.shown[-1], theirs)
+        # A record about a board not here, or none we read: the Boards list.
+        b.fake.open_notice(coding.encode_invite(coding.Invite("W1AW", 9, "Elsewhere")), "W1AW")
+        pump(b.fake)
+        self.assertIsNone(b.view.shown[-1])
+        b.fake.open_notice(b"\xff\x00", "W1AW")
+        pump(b.fake)
+        self.assertIsNone(b.view.shown[-1])
         self.assertEqual([(c, n) for c, n, _ in a.app.asks(board)], [("K7ABC", 2)])
         self.assertIn("K7ABC asks for it", a.app.request_words(board))
         self.assertEqual(a.app.answer_request(board, "K7ABC"), 2)
         pump(a.fake)
         copies = a.fake.sent[-1]
         self.assertEqual((copies.path, copies.to, copies.notice, copies.sealed),
-                         ("broadcast", "K7ABC", "sends K7ABC the board Late net", False))
+                         ("broadcast", "K7ABC", "sends K7ABC the board \u201cLate net\u201d", False))
         self.assertIsInstance(coding.decode_any(copies.data), Copies)
         self.assertTrue(theirs.opened)
         self.assertEqual(order(theirs), order(board))

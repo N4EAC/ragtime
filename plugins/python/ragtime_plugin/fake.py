@@ -702,6 +702,21 @@ class FakeRagtime:
     def raise_window(self):
         self.notify("window.raise", {})
 
+    def open_notice(self, data, sender, notice="", to=None, path="broadcast", time=None, ours=False):
+        """The operator clicks the plugin's name on a notice line: one
+        heard from `sender`, or ours (`ours`, sender our call)."""
+        p = {
+            "path": path,
+            "from": sender,
+            "notice": notice,
+            "time": self.clock.wall() if time is None else time,
+            "data": b64encode(data),
+            "ours": bool(ours),
+        }
+        if to:
+            p["to"] = to
+        self.notify("notice.opened", p)
+
     def set_host(self, up):
         self.host_up = bool(up)
         self._transport_changed()

@@ -49,16 +49,26 @@ class Arrival:
         return self.start + self.length
 
 
-def _notice(words, title):
-    """A notice of at most NOTICE_BYTES, the title cut to fit."""
-    title = title.replace("\n", " ")
+def _named(board, limit=None):
+    """The board in words: the board “Net map”, its title in quotes so it
+    reads as a name, or (no title known) board AG7EW/1. `limit` cuts the
+    title to fit that many bytes in all."""
+    title = (board.state.title or board.hint).replace("\n", " ")
+    if not title:
+        return "board %s/%d" % (board.owner, board.number)
     while True:
-        text = "%s %s" % (words, title)
-        if len(text.encode("utf-8")) <= NOTICE_BYTES:
+        text = "the board \u201c%s\u201d" % title
+        if limit is None or len(text.encode("utf-8")) <= limit or len(title) <= 1:
             return text
-        if len(title) <= 1:
-            return words[:NOTICE_BYTES]
-        title = title[:-2] + "…"
+        title = title[:-2] + "\u2026"
+
+
+def _notice(words, board):
+    """A notice of at most NOTICE_BYTES: `words` (with %s for the board),
+    the title cut to fit."""
+    room = NOTICE_BYTES - len((words % "").encode("utf-8"))
+    text = words % _named(board, room)
+    return text if len(text.encode("utf-8")) <= NOTICE_BYTES else (words % "board")[:NOTICE_BYTES]
 
 
 class Telautograph:
@@ -91,6 +101,7 @@ class Telautograph:
         plugin.on_window_raise(lambda: self._show(None))
         plugin.on_station(lambda call, locator: self.update_menu())
         plugin.on_message(self._heard)
+        plugin.on_notice_opened(self._opened)
         plugin.on_session(self._session)
         plugin.on_transport(self.air.ready)
         plugin.on_shutdown(self.send_all)
@@ -487,15 +498,15 @@ class Telautograph:
             self.to_show.setdefault(call, [])
             if board.key not in self.to_show[call]:
                 self.to_show[call].append(board.key)
-            self.plugin.request_call(call, why="to show the board %s" % board.title)
+            self.plugin.request_call(call, why="to show %s" % _named(board))
             return "call"
-        notice = _notice("shows %s the board" % call, board.title)
+        notice = _notice("shows " + call + " %s", board)
         data = coding.encode_invite(coding.Invite(board.owner, board.number, board.title))
         self.air.send(Job("broadcast", data, board=board, to=call, notice=notice))
         return "broadcast"
 
     def _share(self, board, call):
-        notice = _notice("shows %s the board" % call, board.title)
+        notice = _notice("shows " + call + " %s", board)
         self.air.send(Job("session", coding.encode_invite(coding.Invite(board.owner, board.number, board.title)),
                           board=board, to=call, notice=notice))
         self.joined.add(board.key)
@@ -568,7 +579,7 @@ class Telautograph:
         self.asked[board.key] = self.clock()
         have = board.have(leave_out=board.unsent)
         data = coding.encode_request(coding.Request(board.owner, board.number, have.authors), self.room())
-        notice = _notice("asks %s for the board" % board.owner, board.title)
+        notice = _notice("asks " + board.owner + " for %s", board)
         self.air.send(Job("broadcast", data, board=board, to=board.owner, notice=notice))
         self.changed(board)
         return "broadcast"
@@ -605,7 +616,7 @@ class Telautograph:
         copies = self.to_resend(board, request)
         records = coding.pack_copies([(a, t, d) for a, n, t, d in copies], self.room())
         sealed = self.seals(board)
-        notice = _notice("sends %s the board" % call, board.title)
+        notice = _notice("sends " + call + " %s", board)
         for i, c in enumerate(records):
             keys = set()
             for author, _, data in c.copies:
@@ -633,6 +644,22 @@ class Telautograph:
         self.changed(board)
 
     # --- Hearing ----------------------------------------------------------
+
+    def _opened(self, m):
+        """Telautograph's name clicked on a notice line: the board it was
+        about, in its tab; the Boards list when that board isn't here."""
+        self._show(self.board_of(m.data))
+
+    def board_of(self, data):
+        """The board a record of ours or a station's is about, if we hold it."""
+        rec = coding.decode_any(data)
+        if isinstance(rec, coding.Copies):
+            rec = next((b for b in (coding.decode(d) for _, _, d in rec.copies) if b is not None), None)
+        if rec is None or not hasattr(rec, "owner"):
+            return None
+        if self.is_deleted(rec.owner, rec.board):
+            return None
+        return self.boards.get((rec.owner, rec.board))
 
     def _heard(self, m):
         rec = coding.decode_any(m.data)
@@ -684,8 +711,8 @@ class Telautograph:
                 self.store.note(board, hint=rec.title)
             if m.for_me:
                 tab = "session" if m.path == "session" else "broadcast"
-                self.plugin.note("%s shows you the board %s: it is on %s's menu, Telautograph > Boards from %s."
-                                 % (m.sender, board.title, rec.owner, rec.owner), tab=tab, call=m.sender)
+                self.plugin.note("%s shows you %s: it is on %s's menu, Telautograph > Boards from %s."
+                                 % (m.sender, _named(board), rec.owner, rec.owner), tab=tab, call=m.sender)
             self.changed(board)
             self.update_menu()
         elif isinstance(rec, coding.Have):

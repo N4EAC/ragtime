@@ -180,6 +180,21 @@ class Hearing(unittest.TestCase):
                          ("broadcast", "K7ABC", "AG7EW", True, b"\x00\xff", "hi", -7.5, "DM43"))
         self.assertFalse(heard[1].for_me)
 
+    def test_a_notice_opened_comes_with_its_bytes(self):
+        fake, plugin = started(call="AG7EW")
+        opened = []
+        plugin.on_notice_opened(opened.append)
+        fake.open_notice(b"\x05\x01", "K7ABC", notice="asks AG7EW for the board", to="AG7EW", time=1234)
+        fake.open_notice(b"\x07", "AG7EW", notice="challenges the net", path="session", ours=True)
+        fake.pump()
+        self.assertEqual(len(opened), 2)
+        m = opened[0]
+        self.assertEqual((m.path, m.sender, m.to, m.data, m.notice, m.time, m.ours),
+                         ("broadcast", "K7ABC", "AG7EW", b"\x05\x01", "asks AG7EW for the board", 1234, False))
+        self.assertEqual((opened[1].path, opened[1].sender, opened[1].to, opened[1].ours),
+                         ("session", "AG7EW", None, True))
+        self.assertEqual(fake.errors, [])
+
     def test_bad_lines_from_ragtime_are_ignored(self):
         fake, plugin = started()
         heard = []

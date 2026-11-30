@@ -188,20 +188,25 @@ big-endian, and words are a byte count and HamText.
 | 5 | Request | as a summary: owner, board, then what the asker holds |
 
 An invitation goes to one station (the App record's `to`) with a
-notice, "shows K7ABC the board Field Day antenna", which every Ragtime
-shows. Summaries go only in a ragchew. A station that hears its
+notice, "shows K7ABC the board “Field Day antenna”", which every Ragtime
+shows (a board with no title known yet is "board K7ABC/1"). Summaries go only in a ragchew. A station that hears its
 partner's summary of a board sends copies of the batches the partner
 lacks, oldest first, and its own summary if it hasn't yet; the partner
 then does the same. Copies carry batches others made, so each names
 its author and its time, which the record's header can't.
 
 A request goes on D2G to the board's owner (the App record's `to`),
-with a notice, "asks K7ABC for the board Field Day antenna". When the
+with a notice, "asks K7ABC for the board “Field Day antenna”". When the
 asker's summary won't fit one record, the authors it holds fewest
 batches of are left out, and the owner sends all of theirs. The owner,
 if its operator agrees, sends the batches the request lacks as copies
-on D2G, to the asker with a notice, "sends W1AW the board Field Day
-antenna", sealed when the board is.
+on D2G, to the asker with a notice, "sends W1AW the board “Field Day
+antenna”", sealed when the board is.
+
+Telautograph's name on any of these notice lines is a link in
+Ragtime: clicking it opens the board the record is about, or the
+Boards list when this station doesn't hold that board
+(`notice.opened`, docs/PLUGINS.md).
 
 ### What a board shows
 
