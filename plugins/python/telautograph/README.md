@@ -60,6 +60,33 @@ seals it: what a station heard is what it has.
   puts what the asker lacks on D2G again as copies, sealed on a sealed
   board, for anyone else who missed it too. Asked in a ragchew with the
   owner, it is the ragchew's catch-up, with no question.
+- **Up to date, or not.** A board on D2G that goes a minute without
+  drawing is tallied: the station that drew last sends each author's
+  last batch number and the board's stamp, four hex digits worked out
+  from the batches held (3F2A). The tally waits up to two minutes to
+  ride in a burst going anyway (a chat line, another plugin's message),
+  so it seldom costs a keying of its own, and a station whose tally
+  would say no more lets its own go. A station that hears a tally
+  naming batches it hasn't got knows it lacks them, and if the board is
+  open in a tab or was drawn on in the last half hour, it asks the
+  owner for them by itself, 5 to 25 s later, unless another station
+  asks first (the copies that answer that one may do), at most three
+  times with nothing new between. The owner answers by itself when the
+  copies take 10 s of airtime or less at the gear in use (counting what
+  it answered by itself on that board in the last two minutes), with a
+  tally riding after them; more than that, and its operator is asked
+  as before. A station holding batches a tally lacks sends its own
+  tally, 5 to 25 s later and at most once in two minutes, unless
+  another station's says it first. A lamp in the board's corner, with
+  the stamp beside it, says how it stands: green when a tally heard
+  matched this station's stamp or came after the last new batch, amber
+  when batches are known to be missing, grey when nothing has
+  confirmed it since; the line under the canvas says the same in words
+  ("up to date with K7ABC's tally at 14:02", "missing 2 batches"), and
+  the Boards tab's State column says "up to date" or "missing 2".
+  Sealed boards need no tallies (their seals do this) and show no lamp
+  unless something is missing. A ragchew board is tallied in the
+  ragchew after 10 s of quiet.
 - **Drawn out.** Marks heard are drawn out one after another, each
   from its first point to its last, like a pen at the far end.
 - **Boards tab.** All boards... (or Show Telautograph on its submenu)
@@ -175,7 +202,7 @@ text sizes 18, 28, 42 and 64.
 A ten-point stroke takes about 13 bytes and a shape about 6, so one
 record holds about fifteen strokes.
 
-### Invitations, summaries and copies
+### Invitations, summaries, copies and tallies
 
 These are whole bytes. A callsign is packed as in a batch, a number is
 big-endian, and words are a byte count and HamText.
@@ -186,6 +213,7 @@ big-endian, and words are a byte count and HamText.
 | 3 | Summary | owner, board (2 bytes), a count of authors (1 byte), then for each author: the callsign, the highest batch number held (2 bytes), and a bitmap of batches 1 to that number less one, a bit each, most significant first, 1 for held, in whole bytes |
 | 4 | Copies | a count (1 byte), then for each batch: its author's callsign, the time that orders it (4 bytes, Unix seconds), its length (1 byte) and the batch's bytes |
 | 5 | Request | as a summary: owner, board, then what the asker holds |
+| 6 | Tally | owner, board (2 bytes), the stamp (2 bytes), a count of authors (1 byte), then for each author, in callsign order: the callsign and the highest batch number held (2 bytes) |
 
 An invitation goes to one station (the App record's `to`) with a
 notice, "shows K7ABC the board “Field Day antenna”", which every Ragtime
@@ -202,6 +230,17 @@ batches of are left out, and the owner sends all of theirs. The owner,
 if its operator agrees, sends the batches the request lacks as copies
 on D2G, to the asker with a notice, "sends W1AW the board “Field Day
 antenna”", sealed when the board is.
+
+A tally goes on D2G, unaddressed and with no notice, unsealed, a
+minute after the board's last batch, from the station that sent that
+batch; in a ragchew, into the stream 10 s after. It lists what the
+sender holds and has sent (not batches of its own still waiting to
+go). When it won't fit one record, the authors with the fewest batches
+are left out, the owner's last. The stamp is the first two bytes of
+SHA-256 over every batch held, written "author/number" (W1AW/3),
+sorted by callsign and then number, joined by ";", in ASCII; 0 for a
+board with no batches. Two stations holding the same batches have the
+same stamp, whatever order they came in.
 
 Telautograph's name on any of these notice lines is a link in
 Ragtime: clicking it opens the board the record is about, or the

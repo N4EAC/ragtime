@@ -203,7 +203,7 @@ public:
 
     // The messages that may go now: the app makes App records of them and
     // hands them to its chat, then reports back below.
-    std::vector<Release> release(uint64_t nowMs);
+    std::vector<Release> release(uint64_t nowMs, bool riding = false);
     // madeS is the record's header time (what the far end's `message`
     // says as `time`), or 0 if unknown.
     void transmitted(uint64_t id, uint32_t timeS, uint32_t madeS = 0);

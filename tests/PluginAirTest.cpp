@@ -665,6 +665,115 @@ void testSealedSends()
     }
 }
 
+// Messages sent with ride_s wait for a burst going anyway: a chat line's,
+// or another message's; with none by their time, they go alone.
+void testRidingAlong()
+{
+    uint64_t now = T0;
+    HostLink host({"AG7EW", true, false});
+    host.commandUp(now);
+    std::string open = "OK\rOK\rWRONG\rOK\rOK\rBCAST PORT 2\rOK\r";
+    host.commandBytes(open.data(), open.size(), now);
+    host.takeKissOutput();
+    broadcast::BroadcastChat chat(host);
+    broadcast::BroadcastChat::Settings s;
+    s.callsign = "AG7EW";
+    s.apps = {3};
+    chat.setSettings(s, 0);
+
+    Switchboard::Air air;
+    air.broadcast = [&](const std::vector<protocol::App>& apps, const std::string& label, uint64_t nowMs,
+                        std::vector<uint32_t>& seqs) { return chat.sendApps(apps, "", nowMs, label, &seqs); };
+    Switchboard board(air);
+    board.setCallsign("AG7EW");
+    chat.onRiders([&](uint64_t nowMs) { return board.takeRiders(nowMs); },
+                  [&](uint64_t burst, const std::vector<uint32_t>& seqs, uint64_t nowMs) {
+                      board.ridersWent(burst, seqs, nowMs);
+                  });
+
+    Plugin p;
+    Link link(manifest(3, "Telautograph"), p.callbacks());
+    board.add(&link);
+    start(link, 3, now);
+    link.outbox().setAirtime([](size_t) { return 2.0; });
+
+    // What went on the air: the App records' data, and the Text lines'.
+    auto aired = [&](uint64_t t, std::vector<std::vector<uint8_t>>& apps, std::vector<std::string>& texts) {
+        Kiss k = kissOut(host);
+        for (const auto& f : k.frames)
+            for (const protocol::Record& r : f)
+            {
+                if (const protocol::App* a = r.as<protocol::App>()) apps.push_back(a->data);
+                if (const protocol::Text* x = r.as<protocol::Text>()) texts.push_back(x->text);
+            }
+        for (uint16_t tag : k.tags)
+        {
+            std::vector<uint8_t> ack = link::kissEncodeAckMode(2, tag, {});
+            host.kissBytes(ack.data(), ack.size(), t);
+        }
+        for (const HostLink::Event& e : host.takeEvents())
+        {
+            chat.onEvent(e, t);
+            if (e.type == HostLink::Event::Type::Burst
+                && (e.burstState == HostLink::BurstState::Sent || e.burstState == HostLink::BurstState::NotSent))
+                board.burstSettled(e.id, e.burstState == HostLink::BurstState::Sent, (uint32_t)(t / 1000), t);
+        }
+        return k.frames.size();
+    };
+
+    // A message that would ride: nothing goes on its own.
+    link.onLine(R"({"jsonrpc":"2.0","id":2,"method":"send","params":{"path":"broadcast","data":"AQ==","ride_s":120}})",
+                now);
+    board.pump(now);
+    std::vector<std::vector<uint8_t>> apps;
+    std::vector<std::string> texts;
+    CHECK_EQ(aired(now, apps, texts), (size_t)0);
+    CHECK_EQ(board.onTheirWay(), (size_t)0);
+    std::vector<std::string> states = p.states(1);
+    CHECK(!states.empty() && states.back() == "queued");
+
+    // A chat line goes: the message rides in its burst.
+    chat.send("CQ D2G", "", now + 5000);
+    aired(now + 5000, apps, texts);
+    CHECK(texts == std::vector<std::string>({"CQ D2G"}));
+    CHECK(apps == std::vector<std::vector<uint8_t>>({{1}}));
+    states = p.states(1);
+    CHECK(!states.empty() && states.back() == "transmitted");
+
+    // Another message goes on its own: one waiting to ride goes with it.
+    apps.clear();
+    link.onLine(R"({"jsonrpc":"2.0","id":3,"method":"send","params":{"path":"broadcast","data":"Ag==","ride_s":60}})",
+                now + 50000);
+    board.pump(now + 50000);
+    CHECK_EQ(aired(now + 50000, apps, texts), (size_t)0);
+    link.onLine(R"({"jsonrpc":"2.0","id":4,"method":"send","params":{"path":"broadcast","data":"Aw=="}})", now + 60000);
+    board.pump(now + 60000);
+    aired(now + 60000, apps, texts);
+    CHECK(apps == std::vector<std::vector<uint8_t>>({{3}, {2}}));
+    CHECK(!p.states(2).empty() && p.states(2).back() == "transmitted");
+
+    // Nothing going by its time: it goes alone then.
+    apps.clear();
+    link.onLine(R"({"jsonrpc":"2.0","id":5,"method":"send","params":{"path":"broadcast","data":"BA==","ride_s":30}})",
+                now + 100000);
+    board.pump(now + 100000);
+    board.pump(now + 120000);
+    CHECK_EQ(aired(now + 120000, apps, texts), (size_t)0);
+    board.pump(now + 131000);
+    aired(now + 131000, apps, texts);
+    CHECK(apps == std::vector<std::vector<uint8_t>>({{4}}));
+
+    // ride_s past 600, or not a number: refused.
+    size_t errors = 0;
+    link.onLine(R"({"jsonrpc":"2.0","id":6,"method":"send","params":{"path":"broadcast","data":"BQ==","ride_s":601}})",
+                now + 140000);
+    link.onLine(R"({"jsonrpc":"2.0","id":7,"method":"send","params":{"path":"broadcast","data":"BQ==","ride_s":"soon"}})",
+                now + 140000);
+    for (const json::Value& v : p.got)
+        if (v.objectAt("error") != nullptr) errors++;
+    CHECK_EQ(errors, (size_t)2);
+}
+
 } // namespace
 
 int main()
@@ -674,5 +783,6 @@ int main()
     testAppsInARagchew();
     testNotesOnTheGroup();
     testSealedSends();
+    testRidingAlong();
     return ragtime_test::finish();
 }

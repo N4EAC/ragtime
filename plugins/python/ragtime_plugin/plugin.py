@@ -128,6 +128,7 @@ class Transport:
         self.session_held = s.get("held")
         self.seconds_left = budget.get("seconds_left")
         self.window_s = budget.get("window_s")
+        self.bytes_per_s = budget.get("bytes_per_s")   # at the gear in use; None when unknown
 
     def ready(self, path):
         """Would a message on `path` ("broadcast" or "session") go now?"""
@@ -751,11 +752,15 @@ class Plugin:
 
     # --- What the plugin asks of Ragtime ----------------------------------
 
-    def send(self, data=b"", path="broadcast", to=None, notice=None, start=False, on_state=None, sealed=False):
+    def send(self, data=b"", path="broadcast", to=None, notice=None, start=False, on_state=None, sealed=False,
+             ride_s=0):
         """Send `data` (bytes) on D2G ("broadcast") or in the ragchew
         ("session"). Returns an `Outgoing`; `on_state(outgoing)` is called
         each time its state changes. `sealed=True` seals it on D2G, when
-        `seals` says this plugin may (docs/PLUGINS.md, "Sealed sends")."""
+        `seals` says this plugin may (docs/PLUGINS.md, "Sealed sends").
+        `ride_s` (D2G, unsealed, up to 600) lets it wait that long for a
+        burst going anyway, a chat line or another message, before it goes
+        on its own."""
         if path not in ("broadcast", "session"):
             raise ValueError('path must be "broadcast" or "session"')
         data = bytes(data)
@@ -769,6 +774,8 @@ class Plugin:
             params["start"] = True
         if out.sealed:
             params["sealed"] = True
+        if ride_s:
+            params["ride_s"] = ride_s
 
         def answered(result):
             result = result or {}

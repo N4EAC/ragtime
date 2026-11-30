@@ -1,12 +1,13 @@
 // Telautograph's bytes (app 3, plugins/python/telautograph/README.md, "The
 // bytes"), as much of them as the bench's drawing bot needs: it writes
-// batches with an Open, strokes and words, and the invitation, summary and
-// copy records, and reads enough of others' to keep their batches and
-// answer a summary. Written from the README, apart from the plugin's
+// batches with an Open, strokes and words, and the invitation, summary,
+// copy and tally records, and reads enough of others' to keep their
+// batches, answer a summary and learn from a tally what it lacks. Written from the README, apart from the plugin's
 // Python, so the bench checks the two agree.
 #ifndef RAGTIME_TESTS_TELAUTOGRAPH_BOT_H
 #define RAGTIME_TESTS_TELAUTOGRAPH_BOT_H
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "ragtime/files/Sha256.h"
 #include "ragtime/protocol/Fields.h"
 #include "ragtime/text/HamText.h"
 
@@ -32,6 +34,7 @@ enum Type : uint8_t
     HAVE = 3,
     COPIES = 4,
     REQUEST = 5,
+    TALLY = 6,
 };
 
 enum Kind : uint8_t
@@ -206,7 +209,7 @@ inline bool readHead(const std::vector<uint8_t>& d, Head& h, size_t& at)
     if (d.empty()) return false;
     h.type = d[at++];
     if (h.type == COPIES) return true;
-    if (h.type != BATCH && h.type != INVITE && h.type != HAVE && h.type != REQUEST) return false;
+    if (h.type != BATCH && h.type != INVITE && h.type != HAVE && h.type != REQUEST && h.type != TALLY) return false;
     if (!readCall(d, at, h.owner) || at + 2 > d.size()) return false;
     h.board = (uint16_t)((d[at] << 8) | d[at + 1]);
     at += 2;
@@ -266,6 +269,83 @@ struct Held
         size_t at = 0;
         if (!readHead(data, h, at) || h.type != BATCH) return;
         batches.emplace(std::make_pair(author, h.number), std::make_pair(time, data));
+    }
+
+    // Each author's highest batch number held.
+    std::map<std::string, uint16_t> tops() const
+    {
+        std::map<std::string, uint16_t> out;
+        for (const auto& b : batches) out[b.first.first] = std::max(out[b.first.first], b.first.second);
+        return out;
+    }
+
+    // The board's stamp: the first 16 bits of SHA-256 over "author/number"
+    // of every batch held, in order, joined by ";".
+    uint16_t stamp() const
+    {
+        if (batches.empty()) return 0;
+        std::string text;
+        for (const auto& b : batches)
+        {
+            if (!text.empty()) text += ';';
+            text += b.first.first + "/" + std::to_string(b.first.second);
+        }
+        ragtime::files::Sha256::Digest d =
+            ragtime::files::Sha256::of(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+        return (uint16_t)((d[0] << 8) | d[1]);
+    }
+
+    // A tally of the board: its stamp and each author's top.
+    std::vector<uint8_t> tally(const std::string& owner, uint16_t board) const
+    {
+        std::vector<uint8_t> out{TALLY};
+        std::vector<uint8_t> c = callBytes(owner);
+        out.insert(out.end(), c.begin(), c.end());
+        put16(out, board);
+        put16(out, stamp());
+        std::map<std::string, uint16_t> t = tops();
+        out.push_back((uint8_t)t.size());
+        for (const auto& a : t)
+        {
+            std::vector<uint8_t> ac = callBytes(a.first);
+            out.insert(out.end(), ac.begin(), ac.end());
+            put16(out, a.second);
+        }
+        return out;
+    }
+
+    // A tally heard (after its head): its stamp and each author's top.
+    static bool readTally(const std::vector<uint8_t>& d, size_t at, uint16_t& stamp,
+                          std::map<std::string, uint16_t>& tops)
+    {
+        if (at + 3 > d.size()) return false;
+        stamp = (uint16_t)((d[at] << 8) | d[at + 1]);
+        int count = d[at + 2];
+        at += 3;
+        for (int i = 0; i < count; i++)
+        {
+            std::string author;
+            if (!readCall(d, at, author) || at + 2 > d.size()) return false;
+            tops[author] = (uint16_t)((d[at] << 8) | d[at + 1]);
+            at += 2;
+        }
+        return true;
+    }
+
+    // Batches a tally names that aren't held, by gaps below its tops.
+    size_t lacking(const std::map<std::string, uint16_t>& named) const
+    {
+        size_t count = 0;
+        for (const auto& a : named)
+        {
+            size_t held = 0;
+            for (const auto& b : batches)
+            {
+                if (b.first.first == a.first && b.first.second <= a.second) held++;
+            }
+            if (a.second > held) count += a.second - held;
+        }
+        return count;
     }
 
     uint16_t next(const std::string& author) const

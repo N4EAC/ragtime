@@ -3,6 +3,7 @@
 // checked in the plugin's tests, test_the_bench_bots_bytes.
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -83,6 +84,17 @@ int main()
     // A record room too small for two: two records.
     Held two = held;
     CHECK_EQ(two.copiesFor({}, 100).size(), (size_t)2);
+    // Its tally: the stamp, and each author's top.
+    CHECK_EQ(held.stamp(), (uint16_t)0x472B);
+    std::vector<uint8_t> tally = held.tally("W1AW", 2);
+    CHECK_EQ(hex(tally), std::string("0694218fc00002472b02077a22d8000294218fc00003"));
+    CHECK(readHead(tally, h, at) && h.type == TALLY && h.owner == "W1AW" && h.board == 2);
+    uint16_t stamp = 0;
+    std::map<std::string, uint16_t> named;
+    CHECK(Held::readTally(tally, at, stamp, named) && stamp == 0x472B);
+    CHECK(named == (std::map<std::string, uint16_t>{{"AG7EW", 2}, {"W1AW", 3}}));
+    CHECK_EQ(held.lacking(named), (size_t)3);      // AG7EW's 1, W1AW's 1 and 2
+    CHECK_EQ(held.lacking({{"AG7EW", 2}}), (size_t)1);
     CHECK_EQ(held.next("AG7EW"), (uint16_t)3);
     CHECK_EQ(held.next("K7ABC"), (uint16_t)1);
     return ragtime_test::finish();

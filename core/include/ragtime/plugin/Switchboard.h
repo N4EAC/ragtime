@@ -101,6 +101,13 @@ public:
     // plugin that has since started are handed over.
     void pump(uint64_t nowMs);
 
+    // A burst of ours is going anyway (a chat line): the App records of
+    // messages waiting to ride along (send's ride_s), to go in it. Then
+    // ridersWent() with the burst's id (0 if it didn't go) and each
+    // record's number, in order.
+    std::vector<protocol::App> takeRiders(uint64_t nowMs);
+    void ridersWent(uint64_t burst, const std::vector<uint32_t>& seqs, uint64_t nowMs);
+
     // A burst of ours settled (HostLink's Burst event, Sent or NotSent).
     void burstSettled(uint64_t burst, bool sent, uint32_t timeS, uint64_t nowMs);
     // The ragchew's progress on an App record (SessionChat::AppProgress).
@@ -125,6 +132,7 @@ private:
         uint64_t id = 0;
         uint32_t madeS = 0;             // the record's header time
         uint32_t seq = 0;               // sent sealed: its item number, else 0
+        bool sealed = false;
     };
     // A sealed message on the air, its seal not yet gone.
     struct Sealing
@@ -137,6 +145,11 @@ private:
         Heard heard;
         uint64_t untilMs = 0;
     };
+    // What the Links let go: D2G's App records with whose they are; the
+    // ragchew's go into it at once.
+    void collect(uint64_t nowMs, bool riding, std::vector<protocol::App>& apps, std::vector<Out>& outs,
+                 std::vector<std::string>& names);
+    std::vector<Out> riders_;           // taken for a chat burst, not yet told it went
 
     std::string nameFor(uint16_t app) const;
     Notice noticeOf(Path path, const std::string& from, const protocol::App& app, uint64_t nowMs, bool ours) const;

@@ -204,6 +204,8 @@ json::Value Link::transportValue(uint64_t nowMs) const
     json::Value budget = obj();
     budget.set("seconds_left", json::Value::of(std::floor(outbox_.secondsLeft(nowMs) * 10.0) / 10.0));
     budget.set("window_s", json::Value::of((uint64_t)(outbox_.limits().windowMs / 1000)));
+    double rate = outbox_.bytesPerSecond();
+    if (rate > 0.0) budget.set("bytes_per_s", json::Value::of(std::floor(rate * 10.0) / 10.0));
     v.set("budget", budget);
     return v;
 }
@@ -464,6 +466,15 @@ void Link::send(const Message& m, uint64_t nowMs)
         }
         s.sealed = sealed->boolean;
     }
+    if (const json::Value* ride = p.member("ride_s"))
+    {
+        if (!ride->isNumber() || ride->number < 0 || ride->number > MAX_RIDE_S)
+        {
+            refuse(m.id, INVALID_PARAMS, "ride_s must be a number of seconds from 0 to 600");
+            return;
+        }
+        s.rideS = (uint32_t)ride->number;
+    }
     Submitted r = outbox_.submit(std::move(s), conditions_, nowMs);
     json::Value v = obj();
     v.set("id", json::Value::of(r.id));
@@ -646,10 +657,10 @@ void Link::noticeOpened(Path path, const std::string& from, const std::string& t
     setConditions(conditions_, mode_, nowMs);
 }
 
-std::vector<Release> Link::release(uint64_t nowMs)
+std::vector<Release> Link::release(uint64_t nowMs, bool riding)
 {
     if (!started_ || stopping_) return {};
-    std::vector<Release> out = outbox_.release(conditions_, nowMs);
+    std::vector<Release> out = outbox_.release(conditions_, nowMs, riding);
     flushChanges();
     return out;
 }

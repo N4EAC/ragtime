@@ -12,8 +12,18 @@ sends what the other lacks, so the two end with the same board. A
 station that tunes in late to a board on D2G asks its owner for it with
 the same kind of summary (a Request), and the owner, once its operator
 says so, sends what it lacks again as copies, sealed on a sealed board.
+
+A board's last batches can be lost with nothing to show for it, so when
+a board goes quiet the station that drew last sends a tally: each
+author's last batch number and the board's stamp. A station that hears
+one learns what it lacks, and asks the owner for it by itself, after a
+few seconds and only if nobody else has asked; the owner answers by
+itself when the copies take little airtime. A tally that rides along
+with a burst going anyway costs no keying of its own. Sealed boards
+need none: their seals do this already.
 """
 
+import random as _random
 import time as _time
 
 from . import coding
@@ -30,6 +40,18 @@ MENU_BOARDS = 12            # boards on each submenu
 MENU_STATIONS = 32          # stations with a Boards from submenu
 NOTICE_BYTES = 48
 REQUEST_GAP_S = 120.0       # a board is asked for at most once in this long
+
+# Tallies, and catching up by ourselves.
+TALLY_QUIET_S = 60.0        # the last to draw tallies after this long without drawing
+TALLY_QUIET_SESSION_S = 10.0    # on a ragchew board in the ragchew up now
+TALLY_RIDE_S = 120          # a tally waits this long for a burst that goes anyway
+TALLY_ANSWER_S = (5.0, 25.0)    # a tally behind ours is answered after this, unless another answers
+TALLY_ANSWER_GAP_S = 120.0  # and at most once in this long per board
+TALLIES_KEPT = 8            # the latest tallies kept per board, by sender
+ASK_S = (5.0, 25.0)         # a board found lacking is asked for after this, unless another asks
+AUTO_ASKS = 3               # times asked by ourselves with nothing new between
+AUTO_ANSWER_S = 10.0        # airtime the owner spends answering by itself, per board in REQUEST_GAP_S
+CATCH_UP_RECENT_S = 1800.0  # a board drawn on this recently is caught up on, open or not
 
 # Far stations see each mark drawn out, one after another.
 DRAW_S_PER_UNIT = 0.0025    # a stroke takes this long per canvas unit of its length
@@ -93,6 +115,15 @@ class Telautograph:
         self.asked = {}                 # board key -> when we last asked its owner for it
         self.requests = {}              # board key -> {call: Request}: asks for a board of ours, unanswered
         self._resending = set()         # (board key, author, number): copies on their way for a request
+        self.tallies = {}               # board key -> {call: (when heard, Tally)}, ours too
+        self.last_new = {}              # board key -> when a batch new here last came or went
+        self._tally_timers = {}         # board key -> Timer: our tally due
+        self._tally_answered = {}       # board key -> when we last answered a tally behind ours
+        self._ask_timers = {}           # board key -> Timer: asking for it by ourselves
+        self._auto_asks = {}            # board key -> times asked by ourselves, nothing new since
+        self._others_asked = {}         # board key -> when another station was heard asking for it
+        self._auto_spent = {}           # board key -> [(when, seconds)] answered by ourselves
+        self.random = _random.Random()
         for board in store.load_all():
             self.boards[board.key] = board
 
@@ -258,12 +289,14 @@ class Telautograph:
             return
         key = board.key
         del self.boards[key]
-        t = self._timers.pop(key, None)
-        if t is not None:
-            t.cancel()
+        for timers in (self._timers, self._tally_timers, self._ask_timers):
+            t = timers.pop(key, None)
+            if t is not None:
+                t.cancel()
         self.air.drop(board)
         for d in (self.pending, self.local_hidden, self.arrivals, self.sealed_ours, self.awaiting_seal,
-                  self.asked, self.requests):
+                  self.asked, self.requests, self.tallies, self.last_new, self._tally_answered, self._auto_asks,
+                  self._others_asked, self._auto_spent):
             d.pop(key, None)
         self.joined.discard(key)
         self._have_sent.discard(key)
@@ -410,6 +443,7 @@ class Telautograph:
             board.add(self.me, now, b, data)
             board.unsent.add((self.me, b.batch))
             self.store.append(board, self.me, now, data, unsent=True)
+        self.last_new[board.key] = now
         for b in batches:
             self._put_on_air(board, b.batch)
         self.changed(board)
@@ -472,6 +506,7 @@ class Telautograph:
         # A partner in a ragchew may not hear D2G meanwhile: a copy for it.
         if out.path == "broadcast" and board.key in self.joined and self.partner:
             self._send_copies(board, [(self.me, number) + board.raw(self.me, number)])
+        self._plan_tally(board, restart=True)
         self.changed(board)
 
     def _send_copies(self, board, copies):
@@ -545,15 +580,22 @@ class Telautograph:
 
     def missing(self, board):
         """Whether the board is known to lack something: its Open entry
-        unheard, or a gap in an author's batches. A batch after the last
-        one heard can't be known of."""
-        if not board.opened:
-            return True
-        for author in {a for a, _ in board.have().authors.items()}:
-            held, top = board.heard_of(author)
-            if held < top:
-                return True
-        return False
+        unheard, a gap in an author's batches, or batches a tally heard
+        names that we haven't."""
+        return not board.opened or self.missing_count(board) > 0
+
+    def missing_count(self, board):
+        """Batches known of and not held: gaps, and those past the last
+        we hold that a tally names."""
+        tops = board.tops()
+        for _, tally in self.tallies.get(board.key, {}).values():
+            for author, top in tally.tops.items():
+                tops[author] = max(tops.get(author, 0), top)
+        count = 0
+        for author, top in tops.items():
+            held, _ = board.heard_of(author)
+            count += max(0, top - held)
+        return count
 
     def request_wait_s(self, board):
         """Seconds until the board may be asked for again; 0 now."""
@@ -617,6 +659,8 @@ class Telautograph:
         records = coding.pack_copies([(a, t, d) for a, n, t, d in copies], self.room())
         sealed = self.seals(board)
         notice = _notice("sends " + call + " %s", board)
+        if records:
+            self._others_asked.pop(board.key, None)
         for i, c in enumerate(records):
             keys = set()
             for author, _, data in c.copies:
@@ -627,21 +671,213 @@ class Telautograph:
             done = (lambda out, keys=keys: self._resending.difference_update(keys))
             self.air.send(Job("broadcast", coding.encode_copies(c), board=board, to=call,
                               notice=notice if i == 0 else None, sealed=sealed, on_gone=done, on_lost=done))
+        if records:
+            # A tally after them, riding with them, says they are all.
+            self._send_tally(board)
         self.changed(board)
         return len(copies)
 
+    def answer_airtime_s(self, board, request):
+        """Seconds of airtime the copies a request lacks would take, at
+        the gear in use; None when Ragtime hasn't said."""
+        bps = getattr(self.plugin.transport, "bytes_per_s", None)
+        if not bps:
+            return None
+        copies = self.to_resend(board, request)
+        records = coding.pack_copies([(a, t, d) for a, n, t, d in copies], self.room())
+        return sum(len(coding.encode_copies(c)) for c in records) / float(bps)
+
+    def _auto_answer(self, board, request):
+        """Whether to answer a request by ourselves: an unsealed board, and
+        its copies within AUTO_ANSWER_S of airtime with what we answered
+        by ourselves on it in the last REQUEST_GAP_S."""
+        if self.seals(board) or board.sealed:
+            return False
+        secs = self.answer_airtime_s(board, request)
+        if secs is None:
+            return False
+        now = self.clock()
+        spent = [(t, s) for t, s in self._auto_spent.get(board.key, []) if t > now - REQUEST_GAP_S]
+        if sum(s for _, s in spent) + secs > AUTO_ANSWER_S:
+            self._auto_spent[board.key] = spent
+            return False
+        spent.append((now, secs))
+        self._auto_spent[board.key] = spent
+        return True
+
     def _asked(self, board, call, request):
-        """A station asks for a board of ours: kept for the operator to
-        answer, unless there is nothing to send."""
+        """A station asks for a board of ours: answered by ourselves when
+        it takes little airtime, else kept for the operator to answer,
+        unless there is nothing to send."""
         self.requests.setdefault(board.key, {})[call] = request
         if not self.to_resend(board, request):
             self.answer_request(board, call, send=False)
+            return
+        if self._auto_answer(board, request):
+            self.answer_request(board, call)
             return
         for v in self.views:
             ask = getattr(v, "request_heard", None)
             if ask is not None:
                 ask(board, call)
         self.changed(board)
+
+    # --- Tallies ----------------------------------------------------------
+
+    def tally_path(self, board):
+        """Where a tally of the board goes: "broadcast" for a board on D2G
+        not sent sealed, "session" for a ragchew board in the ragchew up
+        now; None where none goes."""
+        if board.home == "net":
+            return None if self.seals(board) or board.sealed else "broadcast"
+        if board.key in self.joined and self.partner:
+            return "session"
+        return None
+
+    def tally_quiet_s(self, board):
+        return TALLY_QUIET_SESSION_S if board.home == "ragchew" else TALLY_QUIET_S
+
+    def _cancel_tally(self, board):
+        t = self._tally_timers.pop(board.key, None)
+        if t is not None:
+            t.cancel()
+
+    def _plan_tally(self, board, restart=False):
+        """Our tally falls due when the board has gone quiet and the last
+        batch on it is ours. `restart` (a batch of ours just went) starts
+        the quiet again."""
+        last = board.batches()
+        if self.tally_path(board) is None or not last or last[-1][0] != self.me:
+            self._cancel_tally(board)
+            return
+        if restart:
+            self._cancel_tally(board)
+        if board.key not in self._tally_timers:
+            self._tally_timers[board.key] = self.plugin.after(self.tally_quiet_s(board), self._tally_due, board)
+
+    def _tally_due(self, board):
+        self._tally_timers.pop(board.key, None)
+        if self.boards.get(board.key) is not board:
+            return
+        if self.pending.get(board.key) or board.unsent:
+            return              # more of ours to go: its own tally follows it
+        self._send_tally(board)
+
+    def tally_of(self, board):
+        """Our tally of the board, as we hold it now."""
+        leave = set(board.unsent)
+        return coding.Tally(board.owner, board.number, board.stamp(leave), board.tops(leave))
+
+    def _send_tally(self, board):
+        path = self.tally_path(board)
+        if path is None or not board.batches():
+            return
+        self._cancel_tally(board)
+        tally = self.tally_of(board)
+        data = coding.encode_tally(tally, self.room())
+
+        def gone(out):
+            if self.boards.get(board.key) is board:
+                self._keep_tally(board, self.me, tally)
+                self.changed(board)
+
+        self.air.send(Job(path, data, board=board, ride_s=TALLY_RIDE_S, on_gone=gone))
+
+    def _keep_tally(self, board, call, tally):
+        kept = self.tallies.setdefault(board.key, {})
+        kept[call] = (self.clock(), tally)
+        while len(kept) > TALLIES_KEPT:
+            del kept[min(kept, key=lambda c: kept[c][0])]
+
+    def _tally_heard(self, board, sender, tally, path):
+        """A station's tally: what it names that we lack we ask for; what
+        we hold that it lacks our own tally tells, unless another station
+        tells it first."""
+        if sender == self.me:
+            return
+        self._keep_tally(board, sender, tally)
+        ours = board.tops(board.unsent)
+        behind = any(top > tally.tops.get(author, 0) for author, top in ours.items())
+        if not behind:
+            self._cancel_tally(board)       # it says all we would
+        elif self.tally_path(board) is not None:
+            last = self._tally_answered.get(board.key)
+            if last is None or self.clock() - last >= TALLY_ANSWER_GAP_S:
+                self._tally_answered[board.key] = self.clock()
+                self._cancel_tally(board)
+                wait = self.random.uniform(*TALLY_ANSWER_S)
+                self._tally_timers[board.key] = self.plugin.after(wait, self._tally_due, board)
+        self._maybe_ask(board)
+        self.changed(board)
+
+    def freshness(self, board):
+        """How sure we are we hold the whole board: (state, count, call,
+        when). "missing": `count` batches known of and lacking; "fresh":
+        `call`'s tally at `when` matched ours, or came after the last new
+        batch; "unconfirmed": no such tally (`when` the latest heard, or
+        None); "" for a sealed board lacking nothing, which its seals
+        keep."""
+        count = self.missing_count(board)
+        if count or not board.opened:
+            return ("missing", count, board.owner, None)
+        if board.sealed:
+            return ("", 0, None, None)
+        stamp = board.stamp(board.unsent)
+        since = self.last_new.get(board.key, 0)
+        best = latest = None
+        for call, (when, tally) in self.tallies.get(board.key, {}).items():
+            if latest is None or when > latest:
+                latest = when
+            if (tally.stamp == stamp or when >= since) and (best is None or when > best[1]):
+                best = (call, when)
+        if best is not None:
+            return ("fresh", 0, best[0], best[1])
+        return ("unconfirmed", 0, None, latest)
+
+    # --- Catching up by ourselves ------------------------------------------
+
+    def is_open(self, board):
+        return any(getattr(v, "is_open", lambda b: False)(board) for v in self.views)
+
+    def board_shown(self, board):
+        """A board's tab opened: a board found lacking is caught up on."""
+        self._maybe_ask(board)
+
+    def _catch_up_on(self, board):
+        """Boards we ask for by ourselves: on D2G and another station's,
+        open in a tab or drawn on lately."""
+        if board.home != "net" or not self.can_request(board):
+            return False
+        return self.is_open(board) or self.clock() - self.last_new.get(board.key, -1e18) <= CATCH_UP_RECENT_S
+
+    def _ask_wait_s(self, board):
+        others = self._others_asked.get(board.key)
+        held = max(0.0, others + REQUEST_GAP_S - self.clock()) if others is not None else 0.0
+        return max(self.request_wait_s(board), held)
+
+    def _maybe_ask(self, board):
+        """A board found lacking is asked for after a few seconds, unless
+        another station asks first; at most AUTO_ASKS times with nothing
+        new between."""
+        key = board.key
+        if not self.missing(board) or not self._catch_up_on(board) or self._auto_asks.get(key, 0) >= AUTO_ASKS:
+            t = self._ask_timers.pop(key, None)
+            if t is not None:
+                t.cancel()
+            return
+        if key in self._ask_timers:
+            return
+        wait = self._ask_wait_s(board) + self.random.uniform(*ASK_S)
+        self._ask_timers[key] = self.plugin.after(wait, self._auto_ask, board)
+
+    def _auto_ask(self, board):
+        self._ask_timers.pop(board.key, None)
+        if self.boards.get(board.key) is not board:
+            return
+        if self.missing(board) and self._catch_up_on(board) and self._ask_wait_s(board) == 0:
+            if self.request(board) == "broadcast":
+                self._auto_asks[board.key] = self._auto_asks.get(board.key, 0) + 1
+        self._maybe_ask(board)
 
     # --- Hearing ----------------------------------------------------------
 
@@ -680,11 +916,23 @@ class Telautograph:
                 self.store.note(board, sealed=True)
             self._take(board, [(m.sender, time, rec, m.data)])
         elif isinstance(rec, coding.Request):
-            if m.path != "broadcast" or rec.owner != self.me or not m.for_me:
+            if m.path != "broadcast" or m.sender == self.me:
                 return
             board = self.boards.get((rec.owner, rec.board))
-            if board is not None and board.home == "net":
+            if board is None or board.home != "net":
+                return
+            if rec.owner == self.me and m.for_me:
                 self._asked(board, m.sender, rec)
+            elif rec.owner != self.me:
+                # Another station asks: its copies may bring what we lack.
+                self._others_asked[board.key] = self.clock()
+                t = self._ask_timers.pop(board.key, None)
+                if t is not None:
+                    t.cancel()
+                self._maybe_ask(board)
+        elif isinstance(rec, coding.Tally):
+            if not self.is_deleted(rec.owner, rec.board) and (rec.owner, rec.board) in self.boards:
+                self._tally_heard(self.boards[(rec.owner, rec.board)], m.sender, rec, m.path)
         elif isinstance(rec, coding.Copies):
             taken = {}
             for author, t, data in rec.copies:
@@ -743,6 +991,10 @@ class Telautograph:
                 new.extend(Ref(author, b.batch, i) for i in range(len(b.entries)))
         if not new:
             return
+        self.last_new[board.key] = self.clock()
+        self._auto_asks.pop(board.key, None)
+        self._plan_tally(board)
+        self._maybe_ask(board)
         self._arrive(board, new)
         self.changed(board)
         self.update_menu()
@@ -807,7 +1059,9 @@ class Telautograph:
         if self.request_wait_s(board) > 0:
             return "asked %s for it" % board.owner
         if self.missing(board):
-            return "some of it missing: Board > Request this board"
+            if board.key in self._ask_timers:
+                return "asking %s for it shortly" % board.owner
+            return "Board > Request this board"
         return ""
 
     def ref_of(self, board, entry):

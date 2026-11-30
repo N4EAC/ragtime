@@ -8,7 +8,10 @@ Kind 0, or the record's end, ends the batch; zero padding reads as kind
 
 The other types are whole bytes: an invitation to a board, a summary of
 the batches a station holds of one (for catching up in a ragchew), and
-copies of batches, each with its author and the time that orders it.
+copies of batches, each with its author and the time that orders it; a
+request for a board (a summary, to its owner), and a tally: each
+author's last batch number and the board's stamp, sent when the board
+goes quiet so a station that lost the last batches knows.
 """
 
 from . import hamtext
@@ -22,6 +25,7 @@ INVITE = 2
 HAVE = 3
 COPIES = 4
 REQUEST = 5
+TALLY = 6
 
 # Entry kinds.
 END = 0
@@ -430,6 +434,21 @@ class Copies:
         return "Copies(%d)" % len(self.copies)
 
 
+class Tally:
+    """The last batch number of each author on the board (owner, board)
+    as the sender holds it, {call: top}, and its stamp (Board.stamp)."""
+
+    def __init__(self, owner, board, stamp=0, tops=None):
+        self.owner, self.board, self.stamp = owner, board, stamp
+        self.tops = dict(tops or {})
+
+    def __eq__(self, other):
+        return isinstance(other, Tally) and vars(self) == vars(other)
+
+    def __repr__(self):
+        return "Tally(%s/%d %04X, %s)" % (self.owner, self.board, self.stamp, self.tops)
+
+
 MAX_HAVE_AUTHORS = 255
 MAX_COPIES = 255
 MAX_TITLE_BYTES = 64
@@ -451,6 +470,22 @@ def _title_bytes(title):
 def encode_invite(i):
     coded = _title_bytes(i.title)
     return bytes([INVITE]) + pack_call(i.owner) + _u16(i.board) + bytes([len(coded)]) + coded
+
+
+def encode_tally(t, room=None):
+    """A tally; when it won't fit `room`, the authors with the fewest
+    batches are left out (the owner's last)."""
+    tops = dict(t.tops)
+    while True:
+        if len(tops) > MAX_HAVE_AUTHORS:
+            raise ValueError("at most %d authors in a tally" % MAX_HAVE_AUTHORS)
+        out = bytearray([TALLY]) + pack_call(t.owner) + _u16(t.board) + _u16(t.stamp) + bytes([len(tops)])
+        for author in sorted(tops):
+            out += pack_call(author) + _u16(tops[author])
+        if room is None or len(out) <= room or not tops:
+            return bytes(out)
+        least = min(tops, key=lambda a: (a == t.owner, tops[a], a))
+        del tops[least]
 
 
 def encode_have(h):
@@ -526,8 +561,8 @@ def _reader(data):
 
 
 def decode_any(data):
-    """Any record this version reads: a Batch, Invite, Have, Copies or
-    Request, or None."""
+    """Any record this version reads: a Batch, Invite, Have, Copies,
+    Request or Tally, or None."""
     if not data:
         return None
     kind = data[0]
@@ -555,6 +590,12 @@ def decode_any(data):
                             held.add(n)
                 h.authors[author] = (top, held)
             return h
+        if kind == TALLY:
+            t = Tally(read_call(r), r.get(16), r.get(16))
+            for _ in range(r.get(8)):
+                author = read_call(r)
+                t.tops[author] = r.get(16)
+            return t
         if kind == COPIES:
             c = Copies()
             for _ in range(r.get(8)):
