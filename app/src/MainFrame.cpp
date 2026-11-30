@@ -3407,6 +3407,7 @@ std::vector<PictureGear> MainFrame::pictureGears(bool broadcast, const std::stri
 
     // Then every gear of the ladder the host offers, for the operator to
     // pick instead.
+    const std::size_t firstPick = gears.size();
     for (const gearbox::Gear& gear : gearshift_.ladder())
     {
         link::ModeInfo info = broadcast::findMode(offered, gear.mode);
@@ -3415,6 +3416,20 @@ std::vector<PictureGear> MainFrame::pictureGears(bool broadcast, const std::stri
                                 "Gear " + std::to_string(gear.number) + " \xc2\xb7 " + shortName(gear.mode)
                                     + " (needs about " + gearbox::formatDb(gear.threshold) + ")",
                                 gear.mode));
+    }
+    // No ladder (no thresholds yet, so the Gear button says "host"): the
+    // modes data2g-host offers, slowest first, so a gear can still be
+    // picked rather than the list sitting greyed on its one entry.
+    if (gears.size() == firstPick)
+    {
+        const int maxWidthHz = gearshift_.narrowOnly() ? link::NARROW_MODE_MAX_HZ : 0;
+        for (const link::ModeInfo& m : picture::pickableModes(offered, maxWidthHz))
+        {
+            const double bps =
+                gearbox::payloadBitsPerSecond(m.bytesPerCodeword, m.maxCodewords, m.secondsAtOne, m.secondsAtMax);
+            gears.push_back(gearFor(m, shortName(m.name) + " (" + gearbox::formatSpeed(bps) + ")",
+                                    broadcast ? m.name : std::string()));
+        }
     }
     return gears;
 }
