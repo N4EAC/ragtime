@@ -117,6 +117,14 @@ uint64_t broadcastBytesFor(double seconds, const std::string& name, const std::s
 // rungs, so the dialog shows it on a line of its own.
 double sealSeconds(const std::string& callsign, const link::ModeInfo& mode);
 
+// The modes a picture can be sent in or planned for when the gearshift
+// has no gears to list (no thresholds yet: the Gear button says "host"):
+// the ones data2g-host offers, slowest first, leaving out its ARQ
+// acknowledgement modes, any with no airtimes, and with maxWidthHz over
+// 0, any wider than that (the 500 Hz switch). Empty until the host has
+// listed its modes, as a mode it didn't list may be refused.
+std::vector<link::ModeInfo> pickableModes(const std::vector<link::ModeInfo>& offered, int maxWidthHz);
+
 // A session moves about this many bytes a second: measured, when
 // measuredBytesPerSecond is over 0 (FileTraffic's acknowledged rate),
 // else the mode's longest burst over its airtime, the far end's ACK

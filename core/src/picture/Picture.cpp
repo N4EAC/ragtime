@@ -5,10 +5,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "ragtime/broadcast/Airtime.h"
 #include "ragtime/files/FileTraffic.h"
+#include "ragtime/gearbox/Submodes.h"
 #include "ragtime/protocol/Records.h"
 
 namespace ragtime
@@ -374,6 +377,21 @@ double sealSeconds(const std::string& callsign, const link::ModeInfo& mode)
     record.body = seal;
     std::vector<std::vector<uint8_t>> frames = broadcast::packFrames({record});
     return frames.empty() ? 0.0 : broadcast::burstSeconds(frames, mode);
+}
+
+std::vector<link::ModeInfo> pickableModes(const std::vector<link::ModeInfo>& offered, int maxWidthHz)
+{
+    std::vector<link::ModeInfo> modes;
+    for (const link::ModeInfo& m : offered)
+    {
+        if (!m.valid() || gearbox::isArqControlMode(m.name) || !(m.secondsAtMax > 0)) continue;
+        if (maxWidthHz > 0 && m.bandwidthHz > maxWidthHz) continue;
+        modes.push_back(m);
+    }
+    auto rate = [](const link::ModeInfo& m) { return (double)m.bytesPerCodeword * m.maxCodewords / m.secondsAtMax; };
+    std::stable_sort(modes.begin(), modes.end(),
+                     [&rate](const link::ModeInfo& a, const link::ModeInfo& b) { return rate(a) < rate(b); });
+    return modes;
 }
 
 double sessionBytesPerSecond(const link::ModeInfo& mode, double measuredBytesPerSecond)
