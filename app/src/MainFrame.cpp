@@ -341,6 +341,12 @@ MainFrame::MainFrame()
     dialMenu_ = std::make_unique<DialMenu>(bar_->dial, hotFrequenciesPath(), std::move(dialRig));
 
     // Every broadcast item of ours is sealed once it has gone.
+    // Plugins' messages waiting to ride along go in a chat line's burst.
+    chat_.onRiders(
+        [this](uint64_t nowMs) { return plugins_ ? plugins_->takeRiders(nowMs) : std::vector<protocol::App>(); },
+        [this](uint64_t burst, const std::vector<uint32_t>& seqs, uint64_t nowMs) {
+            if (plugins_) plugins_->ridersWent(burst, seqs, nowMs);
+        });
     chat_.onItems([this](const std::vector<protocol::Record>& items, uint64_t burst, const std::string& mode,
                          uint64_t now) { seals_.going(items, burst, mode, now); });
     // A line of ours can be fixed in place until its seal goes (or would).

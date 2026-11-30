@@ -32,6 +32,10 @@ BOARDS = "boards"                   # the Boards tab's id
 BACKGROUND = "@face"
 LOCATOR_WORDS = "A locator has 4 or 6 characters, such as CN85 or CN85pm."
 
+# The freshness lamp in a board's corner: up to date, lacking some, not
+# confirmed.
+LAMPS = {"fresh": "#2ca02c", "missing": "#e8a317", "unconfirmed": "#a0a0a0"}
+
 _WHY = {"channel": "the next burst", "budget": "airtime budget", "held": "sending held",
         "session": "after a file", "accepted": "handed to Ragtime", "sending": "handed to Ragtime"}
 
@@ -81,6 +85,29 @@ def _when(t):
         return ""
 
 
+def _clock(t):
+    """A time in a board's footer: the local hour and minute."""
+    try:
+        return time.strftime("%H:%M", time.localtime(t))
+    except (OverflowError, OSError, ValueError, TypeError):
+        return ""
+
+
+def freshness_words(app, board):
+    """How sure we are we hold the whole board, in words: "" for none."""
+    state, count, call, when = app.freshness(board)
+    if state == "missing":
+        if count:
+            return "missing %d batch%s" % (count, "" if count == 1 else "es")
+        return "missing its start"
+    if state == "fresh":
+        who = "your" if call == app.me else "%s's" % call
+        return "up to date with %s tally at %s" % (who, _clock(when))
+    if state == "unconfirmed":
+        return "not confirmed since %s" % _clock(when) if when else "not confirmed yet"
+    return ""
+
+
 def _short(title, most=28):
     return title if len(title) <= most else title[:most - 1] + "…"
 
@@ -120,8 +147,12 @@ class TabsView:
             self.boards[tab] = BoardTab(self, tab, board)
             self._by_key[board.key] = tab
             self._lay_out(tab, self.boards[tab].layout(), new=True)
+            self.app.board_shown(board)
         else:
             self._lay_out(tab, self.boards[tab].layout(), focus=True)
+
+    def is_open(self, board):
+        return board.key in self._by_key
 
     def show_list(self):
         if not self._can():
@@ -192,6 +223,11 @@ class TabsView:
                 state.append("locked")
             if b.sealed:
                 state.append("sealed")
+            fresh, count, _, _ = app.freshness(b)
+            if fresh == "missing":
+                state.append("missing %d" % count if count else "missing")
+            elif fresh == "fresh":
+                state.append("up to date")
             waiting = len(app.waiting(b))
             if waiting:
                 state.append("%d waiting" % waiting)
@@ -387,7 +423,7 @@ class BoardTab:
         elif b.unsent and b.home == "ragchew":
             parts.append("%d to go when shown in a ragchew" % len(b.unsent))
         parts.append(app.where(b))
-        for words in (app.seal_words(b), app.request_words(b)):
+        for words in (freshness_words(app, b), app.seal_words(b), app.request_words(b)):
             if words:
                 parts.append(words)
         if b.locator:
@@ -396,6 +432,8 @@ class BoardTab:
             parts.append("closed")
         elif b.locked:
             parts.append("locked")
+        if b.batches():
+            parts.append("stamp %04X" % b.stamp(b.unsent))
         return "  ·  ".join(parts)
 
     def _board_menu(self):
@@ -514,8 +552,25 @@ class BoardTab:
                                        or (moving[0] == "ref" and moving[1] == d.ref)):
                 continue
             self.draw(c, d.entry, d.points, waiting, f)
+        self.paint_lamp(c, s, ox, oy)
         if arriving and self._frame is None:
             self._frame = self.plugin.after(FRAME_S, self._next_frame)
+
+    def paint_lamp(self, c, s, ox, oy):
+        """The freshness lamp in the board's top right corner, with the
+        board's stamp beside it."""
+        b = self.board
+        colour = LAMPS.get(self.app.freshness(b)[0])
+        if colour is None or not b.batches():
+            return
+        r = 5
+        x, y = ox + coding.WIDTH * s - r - 8, oy + r + 8
+        c.pen("#606060", 1)
+        c.brush(colour)
+        c.circle(x, y, r)
+        c.font(10, family="mono")
+        c.text_colour("#808080")
+        c.text(x - r - 5, y, "%04X" % b.stamp(b.unsent), anchor="e")
 
     def _next_frame(self):
         self._frame = None

@@ -100,7 +100,9 @@
 // swaps summaries and sends what the other side lacks; and 90 s in it
 // opens a board of its own on D2G and adds a squiggle every 3 minutes, six
 // times, and sends what a station asking for that board lacks (a
-// Request) as copies. The two can be given together.
+// Request) as copies. A minute after its last batch on an unsealed board
+// on D2G it sends a tally, and a tally naming batches it lacks has it ask
+// the board's owner for them. The two can be given together.
 //
 // --replay plays a flight recording's host side back on host A's ports,
 // instead of the air and its bots (tests/ReplayHost.h,
@@ -587,6 +589,8 @@ struct Bot
         uint64_t lastMarkMs = 0;
         uint16_t nextOwn = 1;
         bool sealed = false;            // a batch on it came sealed: ours go sealed too
+        uint64_t tallyAtMs = 0;         // our tally due, a minute after our last batch
+        uint64_t askedMs = 0;           // when we last asked its owner for it
     };
 
     Bot(FakeAir& air, const Profile& p, int airtimeMs, uint64_t startMs, std::mt19937& random)
@@ -800,6 +804,7 @@ struct Bot
         {
             b.held.add(from, time, app.data);
             if (app.sealed) b.sealed = true;
+            b.tallyAtMs = 0;                // another drew last: its tally, not ours
             // What the station that showed us the board draws: a tick.
             std::optional<std::pair<int, int>> p = telautograph::firstPoint(app.data);
             if (p && b.inviter == from && b.marks < 8 && now >= b.lastMarkMs + 45000)
@@ -830,10 +835,42 @@ struct Bot
             std::set<std::pair<std::string, uint16_t>> theirs;
             if (!telautograph::Held::readHave(app.data, at, theirs)) return;
             std::string notice = std::string("sends ") + from + " the board " + profile.call + "'s doodles";
+            bool any = false;
             for (std::vector<uint8_t>& rec : b.held.copiesFor(theirs, 225))
             {
                 boardRecord(false, from, std::move(rec), now + 3000, notice, b.sealed);
                 notice.clear();
+                any = true;
+            }
+            // A tally after them says they are all (sealed boards need none).
+            if (any && !b.sealed) boardRecord(false, "", b.held.tally(h.owner, h.board), now + 3000);
+        }
+        else if (h.type == telautograph::TALLY && !inSession)
+        {
+            uint16_t stamp = 0;
+            std::map<std::string, uint16_t> named;
+            if (!telautograph::Held::readTally(app.data, at, stamp, named)) return;
+            bool behind = false;
+            for (const auto& t : b.held.tops())
+            {
+                auto it = named.find(t.first);
+                if (it == named.end() || it->second < t.second) behind = true;
+            }
+            if (!behind) b.tallyAtMs = 0;   // it says all ours would
+            // It names batches we lack: we ask the owner for them, as
+            // Telautograph does by itself, after a few seconds.
+            if (h.owner != profile.call && b.held.lacking(named) > 0 && (b.askedMs == 0 || now >= b.askedMs + 120000))
+            {
+                b.askedMs = now;
+                std::vector<uint8_t> request = b.held.have(h.owner, h.board);
+                request[0] = telautograph::REQUEST;
+                Answer a;
+                a.app.app = telautograph::APP;
+                a.app.to = h.owner;
+                a.app.notice = std::string("asks ") + h.owner + " for board " + h.owner + "/" + std::to_string(h.board);
+                a.app.data = std::move(request);
+                a.atMs = now + 5000 + (uint64_t)(random() % 20000);
+                answers.push_back(std::move(a));
             }
         }
         else if (h.type == telautograph::HAVE && inSession)
@@ -867,6 +904,18 @@ struct Bot
         ownStrokes++;
         ownBoardMs = now + 3 * 60 * 1000;
         draw(false, "", out, ownStrokes == 1 ? std::string("opens the board \u201c") + profile.call + "'s doodles\u201d" : "", now);
+    }
+
+    // A minute after its last batch on an unsealed board on D2G, with
+    // nobody drawing since, the bot's tally.
+    void sendTallies(uint64_t now)
+    {
+        for (auto& [key, b] : boards)
+        {
+            if (b.tallyAtMs == 0 || now < b.tallyAtMs) continue;
+            b.tallyAtMs = 0;
+            if (!b.sealed) boardRecord(false, "", b.held.tally(key.first, key.second), now);
+        }
     }
 
     uint16_t ownNumber(DrawnBoard& b)
@@ -998,7 +1047,11 @@ struct Bot
             size_t at = 0;
             if (it->app.app == telautograph::APP && telautograph::readHead(it->app.data, h, at)
                 && h.type == telautograph::BATCH)
-                boards[{h.owner, h.board}].held.add(profile.call, (uint32_t)(now / 1000), it->app.data);
+            {
+                DrawnBoard& b = boards[{h.owner, h.board}];
+                b.held.add(profile.call, (uint32_t)(now / 1000), it->app.data);
+                if (!it->session) b.tallyAtMs = now + 60000;
+            }
             it = answers.erase(it);
         }
     }
@@ -1083,6 +1136,7 @@ struct Bot
         }
         if (session.phase() != session::SessionChat::Phase::Connected) haveSent.clear();
         drawOwnBoard(now);
+        if (drawing) sendTallies(now);
         sendAnswers(now);
 
         if (link.groupOpen() && now >= nextMs)

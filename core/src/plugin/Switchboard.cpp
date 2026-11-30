@@ -117,9 +117,34 @@ void Switchboard::pump(uint64_t nowMs)
     std::vector<protocol::App> apps;
     std::vector<Out> outs;
     std::vector<std::string> names;
+    collect(nowMs, false, apps, outs, names);
+    // A burst goes anyway: what waits to ride along goes in it.
+    if (!apps.empty()) collect(nowMs, true, apps, outs, names);
+    if (apps.empty()) return;
+
+    std::string label;
+    for (const std::string& n : names) label += (label.empty() ? "" : ", ") + n;
+    std::vector<uint32_t> seqs;
+    uint64_t burst = air_.broadcast ? air_.broadcast(apps, label, nowMs, seqs) : 0;
+    if (burst == 0)
+    {
+        for (const Out& o : outs) o.link->failed(o.id, Reason::NotSent, nowMs);
+        return;
+    }
+    for (size_t i = 0; i < outs.size() && i < seqs.size(); i++)
+    {
+        if (apps[i].sealed) outs[i].seq = seqs[i];
+    }
+    auto& carried = bursts_[burst];
+    carried.insert(carried.end(), outs.begin(), outs.end());
+}
+
+void Switchboard::collect(uint64_t nowMs, bool riding, std::vector<protocol::App>& apps, std::vector<Out>& outs,
+                          std::vector<std::string>& names)
+{
     for (Link* link : links_)
     {
-        for (Release& r : link->release(nowMs))
+        for (Release& r : link->release(nowMs, riding))
         {
             protocol::App app;
             app.app = link->manifest().app;
@@ -141,27 +166,34 @@ void Switchboard::pump(uint64_t nowMs)
                 continue;
             }
             if (!app.notice.empty() && air_.notice) air_.notice(noticeOf(Path::Broadcast, call_, app, nowMs, true));
+            outs.push_back({link, r.id, (uint32_t)(nowMs / 1000), 0, app.sealed});
             apps.push_back(std::move(app));
-            outs.push_back({link, r.id, (uint32_t)(nowMs / 1000)});
             std::string name = nameFor(link->manifest().app);
             if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
         }
     }
-    if (apps.empty()) return;
+}
 
-    std::string label;
-    for (const std::string& n : names) label += (label.empty() ? "" : ", ") + n;
-    std::vector<uint32_t> seqs;
-    uint64_t burst = air_.broadcast ? air_.broadcast(apps, label, nowMs, seqs) : 0;
+std::vector<protocol::App> Switchboard::takeRiders(uint64_t nowMs)
+{
+    std::vector<protocol::App> apps;
+    std::vector<std::string> names;
+    riders_.clear();
+    collect(nowMs, true, apps, riders_, names);
+    return apps;
+}
+
+void Switchboard::ridersWent(uint64_t burst, const std::vector<uint32_t>& seqs, uint64_t nowMs)
+{
+    std::vector<Out> outs = std::move(riders_);
+    riders_.clear();
     if (burst == 0)
     {
         for (const Out& o : outs) o.link->failed(o.id, Reason::NotSent, nowMs);
         return;
     }
     for (size_t i = 0; i < outs.size() && i < seqs.size(); i++)
-    {
-        if (apps[i].sealed) outs[i].seq = seqs[i];
-    }
+        if (outs[i].sealed) outs[i].seq = seqs[i];
     auto& carried = bursts_[burst];
     carried.insert(carried.end(), outs.begin(), outs.end());
 }

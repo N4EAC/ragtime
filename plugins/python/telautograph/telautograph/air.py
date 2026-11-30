@@ -9,10 +9,11 @@ IN_FLIGHT = 3       # messages handed to Ragtime and not yet gone, per path
 class Job:
     """One message: its path, bytes and notice, the board it is for, and
     `on_gone(outgoing)` once it is on the air. Sent `sealed` on D2G,
-    `on_sealed(outgoing)` once its seal has gone."""
+    `on_sealed(outgoing)` once its seal has gone. `ride_s` (D2G, unsealed)
+    lets it wait that long for a burst that goes anyway."""
 
     def __init__(self, path, data, board=None, to=None, notice=None, on_gone=None, on_lost=None, sealed=False,
-                 on_sealed=None):
+                 on_sealed=None, ride_s=0):
         self.path = path
         self.data = data
         self.board = board
@@ -22,6 +23,7 @@ class Job:
         self.on_lost = on_lost
         self.sealed = sealed and path == "broadcast"
         self.on_sealed = on_sealed
+        self.ride_s = ride_s if path == "broadcast" else 0
         self.out = None
         self.parked = None      # why it waits for Ragtime: "after" or "when_ready"
 
@@ -44,6 +46,7 @@ class Air:
             self.waiting.remove(job)
             self.flying.append(job)
             job.out = self.plugin.send(job.data, path=job.path, to=job.to, notice=job.notice, sealed=job.sealed,
+                                       ride_s=0 if job.sealed else job.ride_s,
                                        on_state=lambda out, job=job: self._state(job, out))
 
     def _state(self, job, out):

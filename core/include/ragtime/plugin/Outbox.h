@@ -131,7 +131,13 @@ struct Send
     std::string notice;
     bool start = false;
     bool sealed = false;    // D2G only: sealed and repaired as a sealed Text is
+    // D2G only, unsealed: it may wait this long for a burst that goes
+    // anyway (a chat line, another plugin's message), then goes alone.
+    uint32_t rideS = 0;
 };
+
+// The longest a message may wait to ride along (docs/PLUGINS.md, "ride_s").
+constexpr uint32_t MAX_RIDE_S = 600;
 
 // One message let go: the app makes an App record of it.
 struct Release
@@ -197,7 +203,9 @@ public:
     Submitted submit(Send send, const Conditions& now, uint64_t nowMs);
     // The messages that may go now, oldest first on each path. Each stays
     // here, queued, until transmitted() or failed().
-    std::vector<Release> release(const Conditions& now, uint64_t nowMs);
+    // riding: a burst goes now anyway, so messages waiting to ride along
+    // may go in it too, with no gap of their own.
+    std::vector<Release> release(const Conditions& now, uint64_t nowMs, bool riding = false);
     void transmitted(uint64_t id, uint32_t timeS, uint32_t madeS = 0);
     void delivered(uint64_t id);
     // A sealed message transmitted on D2G: the seal listing it has gone.
@@ -216,6 +224,9 @@ public:
     std::vector<Change> takeChanges();
     // Airtime the plugin may still use on D2G, now.
     double secondsLeft(uint64_t nowMs) const;
+    // Data bytes a second of airtime carries at the gear, over a long
+    // message (a short one costs more for its burst); 0 when unknown.
+    double bytesPerSecond() const;
     // Messages not yet on the air.
     size_t waiting() const;
 
@@ -235,6 +246,7 @@ private:
         bool reported = false;      // a Queued change has gone for its current why/held
         double afterS = 0.0;
         uint64_t budgetDueMs = 0;   // when the budget wait last told ends
+        uint64_t rideUntilMs = 0;   // waits for a burst going anyway until then
     };
 
     double costOf(const Send& send) const;

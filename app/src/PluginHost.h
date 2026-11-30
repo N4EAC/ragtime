@@ -128,6 +128,12 @@ public:
     std::string install(const std::string& source, std::string& installed);
     std::string uninstall(const std::string& id, bool alsoData);
 
+    // Messages riding along in a chat line's burst (Switchboard::takeRiders).
+    std::vector<ragtime::protocol::App> takeRiders(uint64_t nowMs) { return board_.takeRiders(nowMs); }
+    void ridersWent(uint64_t burst, const std::vector<uint32_t>& seqs, uint64_t nowMs)
+    {
+        board_.ridersWent(burst, seqs, nowMs);
+    }
     // What the air brought, for the Switchboard.
     void burstSettled(uint64_t burst, bool sent, uint64_t nowMs);
     void sessionTransmitted(uint64_t id, uint64_t nowMs);

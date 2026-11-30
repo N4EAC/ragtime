@@ -8,6 +8,8 @@ slots into its place, so two stations that hold the same batches show
 the same board, whatever order they heard them in.
 """
 
+import hashlib
+
 from . import coding
 from .coding import Ref
 
@@ -108,6 +110,23 @@ class Board:
         """The number for this author's next batch."""
         mine = [n for (a, n) in self._batches if a == author]
         return (max(mine) + 1) if mine else 1
+
+    def tops(self, leave_out=()):
+        """{author: the highest batch number held}, what a tally says."""
+        out = {}
+        for (a, n) in self._batches:
+            if (a, n) not in leave_out:
+                out[a] = max(out.get(a, 0), n)
+        return out
+
+    def stamp(self, leave_out=()):
+        """The board's stamp: 16 bits from the batches held, the same on
+        every station holding the same ones ("3F2A", as `"%04X" % stamp`)."""
+        held = sorted((a, n) for (a, n) in self._batches if (a, n) not in leave_out)
+        if not held:
+            return 0
+        digest = hashlib.sha256(";".join("%s/%d" % k for k in held).encode("ascii")).digest()
+        return (digest[0] << 8) | digest[1]
 
     def heard_of(self, author):
         """(batches held, the highest batch number) for an author: the

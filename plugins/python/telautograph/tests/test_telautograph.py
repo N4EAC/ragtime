@@ -18,13 +18,14 @@ sys.path.insert(0, os.path.dirname(PLUGIN))     # plugins/python: ragtime_plugin
 
 from ragtime_plugin import FakeRagtime, Plugin, advance, pair, pump, start_session  # noqa: E402
 from telautograph import coding, hamtext, hamtext_table  # noqa: E402
-from telautograph.app import QUIET_S, QUIET_SESSION_S, REQUEST_GAP_S, Telautograph  # noqa: E402
+from telautograph.app import (QUIET_S, QUIET_SESSION_S, REQUEST_GAP_S, TALLY_QUIET_S,  # noqa: E402
+                              TALLY_QUIET_SESSION_S, TALLY_RIDE_S, Telautograph)
 from telautograph.bits import pack_call, pack_locator, unpack_locator  # noqa: E402
-from telautograph.coding import Batch, Copies, Entry, Have, Invite, Ref, Request  # noqa: E402
+from telautograph.coding import Batch, Copies, Entry, Have, Invite, Ref, Request, Tally  # noqa: E402
 from telautograph.model import Board  # noqa: E402
 from telautograph.simplify import simplify, split  # noqa: E402
 from telautograph.store import Store  # noqa: E402
-from telautograph.tabs import BOARDS, TabsView  # noqa: E402
+from telautograph.tabs import BOARDS, LAMPS, TabsView  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(PLUGIN)))
 TABLE_H = os.path.join(REPO, "core", "include", "ragtime", "text", "HamTextTable.h")
@@ -437,8 +438,14 @@ class InTabs(unittest.TestCase):
         self.assertEqual(len(self.app.waiting(board)), 1)
         ops = self.fake.paint(tab, "board", 1024, 768)
         self.assertIn("lines", self.kinds(ops))
-        pen = [op for op in ops if op[0] == "pen"][-1]
+        last_line = max(i for i, op in enumerate(ops) if op[0] == "lines")
+        pen = [op for op in ops[:last_line] if op[0] == "pen"][-1]
         self.assertEqual(pen[1], "#7f7f7f")     # black, tinted: not sent yet
+        # The lamp in the corner: not confirmed yet, grey, with the stamp.
+        self.assertIn(["brush", LAMPS["unconfirmed"]], ops)
+        self.assertIn("%04X" % board.stamp(), [op[3] for op in ops if op[0] == "text"])
+        self.assertIn("not confirmed yet", self.fake.tabs[tab]["status"])
+        self.assertIn("stamp %04X" % board.stamp(), self.fake.tabs[tab]["status"])
         self.assertTrue(self.fake.find_control(tab, "send").get("enabled", True))
         self.assertIn("Waiting: 1", self.fake.tabs[tab]["status"])
 
@@ -681,6 +688,13 @@ class OtherRecords(unittest.TestCase):
                          "0394218fc0000202077a22d800020094218fc0000300")
         c = coding.decode_any(bytes.fromhex("040194218fc06b0b55e85f") + face)
         self.assertEqual(c.copies, [("W1AW", 1795905000, face)])
+        # The tally of a board holding W1AW's batch 3 and AG7EW's 2.
+        board = Board("W1AW", 2)
+        board.add("W1AW", 1795905000, b)
+        board.add("AG7EW", 1795905009, Batch("W1AW", 2, 2, tick.entries))
+        self.assertEqual("%04X" % board.stamp(), "472B")
+        tally = coding.encode_tally(Tally("W1AW", 2, board.stamp(), board.tops()))
+        self.assertEqual(tally.hex(), "0694218fc00002472b02077a22d8000294218fc00003")
 
     def test_a_long_title_is_cut(self):
         i = coding.decode_any(coding.encode_invite(Invite("AG7EW", 1, "x" * 200)))
@@ -961,6 +975,7 @@ class OnTheAir(unittest.TestCase):
 
     def test_a_late_joiner_asks_for_the_board(self):
         a, b = self.a, self.b
+        a.fake.set_gear(1.0)        # so slow AG7EW's operator is asked
         # K7ABC misses the Open and the first stroke.
         a.fake.lose_next(2)
         board = a.app.new_board("Late net")
@@ -974,7 +989,7 @@ class OnTheAir(unittest.TestCase):
         theirs = b.board(board.key)
         self.assertFalse(theirs.opened)
         self.assertTrue(b.app.missing(theirs))
-        self.assertIn("Request this board", b.app.request_words(theirs))
+        self.assertEqual(b.app.request_words(theirs), "asking AG7EW for it shortly")
         ask = b.fake.menu_for["AG7EW"][1]
         self.assertEqual(ask["items"], [{"id": "ask:AG7EW:1", "label": theirs.title}])
 
@@ -1010,7 +1025,8 @@ class OnTheAir(unittest.TestCase):
         self.assertIn("K7ABC asks for it", a.app.request_words(board))
         self.assertEqual(a.app.answer_request(board, "K7ABC"), 2)
         pump(a.fake)
-        copies = a.fake.sent[-1]
+        copies, tally = a.fake.sent[-2:]
+        self.assertEqual(coding.decode_any(tally.data), a.app.tally_of(board))
         self.assertEqual((copies.path, copies.to, copies.notice, copies.sealed),
                          ("broadcast", "K7ABC", "sends K7ABC the board \u201cLate net\u201d", False))
         self.assertIsInstance(coding.decode_any(copies.data), Copies)
@@ -1047,6 +1063,7 @@ class OnTheAir(unittest.TestCase):
 
     def test_not_now(self):
         a, b = self.a, self.b
+        a.fake.set_gear(1.0)
         a.fake.lose_next()
         board = a.app.new_board("Busy net")
         pump(a.fake)
@@ -1089,6 +1106,198 @@ class OnTheAir(unittest.TestCase):
             data = coding.encode_batch(b)
             self.assertLessEqual(coding.copy_bytes("AG7EW", data) + 2, room)
         self.assertTrue(any(coding.copy_bytes("AG7EW", coding.encode_batch(b)) + 2 > room - 12 for b in batches))
+
+
+def kinds(sent, kind):
+    return [x for x in sent if isinstance(coding.decode_any(x.data), kind)]
+
+
+class Tallies(unittest.TestCase):
+    """A board gone quiet is tallied, so a station that lost its last
+    batches knows, and catches up by itself."""
+
+    def setUp(self):
+        self.dirs = [tempfile.mkdtemp(), tempfile.mkdtemp()]
+        self.a = Station("AG7EW", self.dirs[0])
+        self.b = Station("K7ABC", self.dirs[1])
+        pair(self.a.fake, self.b.fake)
+        pump(self.a.fake)
+
+    def tearDown(self):
+        for d in self.dirs:
+            shutil.rmtree(d)
+
+    def test_tally_bytes(self):
+        t = Tally("AG7EW", 3, 0x3F2A, {"AG7EW": 4, "K7ABC": 2})
+        data = coding.encode_tally(t)
+        self.assertEqual(data[0], coding.TALLY)
+        self.assertEqual(len(data), 1 + 4 + 2 + 2 + 1 + 2 * (4 + 2))
+        self.assertEqual(coding.decode_any(data), t)
+        # Too long for the room: the authors with the fewest batches go,
+        # the owner last.
+        many = Tally("AG7EW", 3, 1, {"AG7EW": 1, "K7ABC": 9, "W1AW": 5})
+        cut = coding.decode_any(coding.encode_tally(many, room=10 + 2 * 6))
+        self.assertEqual(cut.tops, {"AG7EW": 1, "K7ABC": 9})
+
+    def test_the_stamp(self):
+        one = board_with(("AG7EW", 100, B(1, OPEN)), ("K7ABC", 105, B(1, stroke(5))))
+        two = board_with(("K7ABC", 105, B(1, stroke(5))), ("AG7EW", 100, B(1, OPEN)))
+        self.assertEqual(one.stamp(), two.stamp())
+        self.assertNotEqual(one.stamp(), 0)
+        self.assertEqual(one.tops(), {"AG7EW": 1, "K7ABC": 1})
+        one.add("AG7EW", 110, B(2, stroke(3)))
+        self.assertNotEqual(one.stamp(), two.stamp())
+        self.assertEqual(one.stamp(leave_out={("AG7EW", 2)}), two.stamp())
+        self.assertEqual(Board("AG7EW", 1).stamp(), 0)
+
+    def test_a_lost_last_batch_is_caught_up(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Tally net")
+        pump(a.fake)
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        theirs = b.board(board.key)
+        # K7ABC loses AG7EW's last stroke, and can't tell.
+        a.fake.lose_next()
+        a.app.stroke(board, [(300, 300), (310, 330)], 1, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        self.assertFalse(b.app.missing(theirs))
+        self.assertEqual(b.app.freshness(theirs)[0], "unconfirmed")
+        n = len(a.fake.sent)
+
+        # A minute quiet: AG7EW's tally waits to ride along with a burst...
+        advance(TALLY_QUIET_S + 1, a.fake)
+        tallies = kinds(a.fake.sent[n:], Tally)
+        self.assertEqual(len(tallies), 1)
+        self.assertEqual(tallies[0].state, "queued")
+        self.assertEqual(coding.decode_any(tallies[0].data), a.app.tally_of(board))
+        # ...and goes in the operator's next chat line's.
+        a.fake.chat_line()
+        pump(a.fake)
+        self.assertEqual(tallies[0].state, "transmitted")
+        self.assertEqual(a.app.freshness(board)[:3], ("fresh", 0, "AG7EW"))
+
+        # K7ABC learns what it lacks, and asks AG7EW for it by itself, once.
+        self.assertTrue(b.app.missing(theirs))
+        self.assertEqual(b.app.freshness(theirs)[:2], ("missing", 1))
+        self.assertEqual(b.app.request_words(theirs), "asking AG7EW for it shortly")
+        m = len(b.fake.sent)
+        advance(30, a.fake)
+        asks = kinds(b.fake.sent[m:], Request)
+        self.assertEqual([(x.to, x.notice) for x in asks], [("AG7EW", "asks AG7EW for the board \u201cTally net\u201d")])
+
+        # AG7EW answers by itself, so little it is, with a tally riding
+        # along; both boards are the same, and K7ABC is up to date.
+        self.assertEqual(a.view.requests, [])
+        self.assertEqual(order(theirs), order(board))
+        self.assertEqual(b.app.freshness(theirs)[:3], ("fresh", 0, "AG7EW"))
+        self.assertEqual(theirs.stamp(), board.stamp())
+        # Quiet again: nothing more goes.
+        n, m = len(a.fake.sent), len(b.fake.sent)
+        advance(REQUEST_GAP_S + TALLY_QUIET_S + TALLY_RIDE_S + 10, a.fake)
+        self.assertEqual(kinds(b.fake.sent[m:], Request), [])
+        self.assertEqual(len(a.fake.sent), n)
+
+    def test_one_tally_for_a_quiet_spell(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Two drawing")
+        pump(a.fake)
+        theirs = b.board(board.key)
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        b.app.stroke(theirs, [(500, 500), (520, 540)], 0, 0)
+        b.app.send_now(theirs)
+        pump(a.fake)
+        # K7ABC drew last, so K7ABC tallies; AG7EW's tally is let go.
+        advance(TALLY_QUIET_S + TALLY_RIDE_S + 2, a.fake)
+        self.assertEqual(kinds(a.fake.sent, Tally), [])
+        self.assertEqual(len(kinds(b.fake.sent, Tally)), 1)
+        for app, bd in ((a.app, board), (b.app, theirs)):
+            self.assertEqual(app.freshness(bd)[:3], ("fresh", 0, "K7ABC"))
+
+    def test_a_tally_behind_ours_is_answered(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Behind")
+        pump(a.fake)
+        theirs = b.board(board.key)
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        # K7ABC tallies a board it lost AG7EW's stroke on.
+        theirs_tally = coding.Tally("AG7EW", board.number, 0, {"AG7EW": 1})
+        a.fake.hear(coding.encode_tally(theirs_tally), "K7ABC")
+        pump(a.fake)
+        n = len(a.fake.sent)
+        advance(30, a.fake)
+        answers = kinds(a.fake.sent[n:], Tally)
+        self.assertEqual(len(answers), 1)
+        self.assertEqual(coding.decode_any(answers[0].data).tops, {"AG7EW": 2})
+        # A second one within two minutes isn't answered again.
+        a.fake.hear(coding.encode_tally(theirs_tally), "K7ABC")
+        n = len(a.fake.sent)
+        advance(30, a.fake)
+        self.assertEqual(kinds(a.fake.sent[n:], Tally), [])
+
+    def test_another_asks_first(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Shared ask")
+        pump(a.fake)
+        theirs = b.board(board.key)
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        a.fake.lose_next()
+        a.app.send_now(board)
+        pump(a.fake)
+        a.fake.chat_line()
+        advance(TALLY_QUIET_S + 1, a.fake)
+        a.fake.chat_line()
+        pump(a.fake)
+        self.assertTrue(b.app.missing(theirs))
+        # W1AW asks first: K7ABC holds back, for AG7EW's copies may do.
+        b.fake.hear(coding.encode_request(Request("AG7EW", board.number, {}), 200), "W1AW", to="AG7EW")
+        m = len(b.fake.sent)
+        advance(60, b.fake)
+        self.assertEqual(kinds(b.fake.sent[m:], Request), [])
+        # They didn't come: K7ABC asks, after the wait.
+        advance(REQUEST_GAP_S, b.fake)
+        self.assertEqual(len(kinds(b.fake.sent[m:], Request)), 1)
+
+    def test_a_slow_gear_asks_the_operator(self):
+        a, b = self.a, self.b
+        a.fake.set_gear(1.0)
+        board = a.app.new_board("Slow")
+        pump(a.fake)
+        a.fake.lose_next()
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        a.app.send_now(board)
+        advance(TALLY_QUIET_S + TALLY_RIDE_S + 30, a.fake)
+        theirs = b.board(board.key)
+        self.assertEqual(a.view.requests, [(board.key, "K7ABC")])
+        self.assertTrue(b.app.missing(theirs))
+
+    def test_a_ragchew_board_is_tallied_in_the_ragchew(self):
+        a, b = self.a, self.b
+        start_session(a.fake, b.fake)
+        pump(a.fake)
+        board = a.app.new_board("Chew", home="ragchew", show_to="K7ABC")
+        pump(a.fake)
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        advance(QUIET_SESSION_S + TALLY_QUIET_SESSION_S + 1, a.fake)
+        tallies = kinds(a.fake.sent, Tally)
+        self.assertEqual([x.path for x in tallies], ["session"])
+        self.assertEqual(b.app.freshness(b.board(board.key))[:3], ("fresh", 0, "AG7EW"))
+
+    def test_sealed_boards_need_no_tally(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Sealed", sealed=True)
+        pump(a.fake)
+        a.app.stroke(board, [(10, 10), (200, 20)], 2, 1)
+        a.app.send_now(board)
+        advance(TALLY_QUIET_S + TALLY_RIDE_S + 2, a.fake)
+        self.assertEqual(kinds(a.fake.sent, Tally), [])
+        self.assertEqual(a.app.freshness(board)[0], "")
 
 
 if __name__ == "__main__":

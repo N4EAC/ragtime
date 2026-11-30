@@ -112,6 +112,7 @@ Params:
 | `notice` | string, optional | Words Ragtime shows people in the Broadcast or Session tab, on every Ragtime that hears it, whether it has the plugin or not: "invites K7ABC to tic-tac-toe". At most 48 bytes of UTF-8 |
 | `start` | boolean, optional | Ask a Ragtime that has this plugin, but not running, to start it for this message (it holds the message for up to 2 minutes while it starts). Default false |
 | `sealed` | boolean, optional | On D2G, seal it: stations that miss it ask for it again, as for a sealed chat line (Sealed sends, below). Ignored in a ragchew, whose stream is reliable. Default false |
+| `ride_s` | number, optional | On D2G and unsealed only: it may wait up to this many seconds (0 to 600) for a burst that goes anyway, and rides in it (Riding along, below). Ignored in a ragchew and when sealed. Default 0 |
 
 The result says Ragtime took it, or why not:
 
@@ -215,11 +216,24 @@ is made, addressed to the other player, and not gather moves to send
 later: Ragtime puts what several plugins let go at once into one burst
 already.
 
-App records share bursts with chat when they can, and an App record
-costs its own bytes and its share of the burst, not a burst of its own.
-`transport`'s `budget` says how many seconds are left. A message over
+What several plugins let go at once shares one burst, and a message
+with `ride_s` shares a chat line's (below); otherwise an App record
+goes in a burst of its own. `transport`'s `budget` says how many
+seconds are left. A message over
 the budget waits (`queued`, `why: "budget"`) rather than being
 rejected, unless 8 are waiting.
+
+### Riding along
+
+A message that need not go at once, such as Telautograph's tally,
+can wait for a burst that goes anyway: `ride_s` up to 600. Until then
+it is `queued` (`why: "channel"`), and goes in the burst of the next
+chat line the operator sends on D2G, or with the next message another
+plugin lets go, whichever comes first; if neither has come when its
+time is up, it goes alone. Riding saves the burst's own cost (its
+preamble and headers), not the message's: its bytes are counted
+against the budget as any send's are. A rider is never held by the
+30 s gap between unasked bursts, and doesn't start one.
 
 A plugin with its own acknowledgements and retries (Radio Arcade has
 them) should pace them by `send.state`: send the next try only after
@@ -298,6 +312,7 @@ the same object at any time.
 | `session.held` | string, optional | Why it wouldn't |
 | `budget.seconds_left` | number | Airtime this plugin may still use on D2G in the window |
 | `budget.window_s` | number | The window, in seconds |
+| `budget.bytes_per_s` | number, optional | Bytes a second on D2G at the gear in use, from the mode's airtime: what a plugin can weigh a long send by (Telautograph answers a request by itself under 10 s of it). A burst's own cost is on top, so a short send takes longer than this says. Missing when no mode is known |
 
 `limits` is a notification with a new `max_data` and `seals`, as
 `hello`'s result gives them, when either changes.
@@ -779,7 +794,7 @@ The handlers, each a decorator (several may share one event):
 | --- | --- | --- |
 | `on_ready` | | `hello` is answered: the plugin may send |
 | `on_message` | a `Message`: `path`, `sender`, `to`, `for_me`, `data` (bytes), `notice`, `start`, `sealed`, `repaired`, `time`, `heard`, `snr`, `locator` | `message` |
-| `on_transport` | a `Transport`: `host_up`, `broadcast_ready`, `broadcast_held`, `mode`, `session_up`, `partner`, `session_ready`, `session_held`, `seconds_left`, `window_s`, and `ready(path)`, `held(path)` | `transport` |
+| `on_transport` | a `Transport`: `host_up`, `broadcast_ready`, `broadcast_held`, `mode`, `session_up`, `partner`, `session_ready`, `session_held`, `seconds_left`, `window_s`, `bytes_per_s`, and `ready(path)`, `held(path)` | `transport` |
 | `on_session` | `state`, `partner`, the params | `session` |
 | `on_menu` | `item`, `call`, `source` | `menu.invoked` |
 | `on_window_raise` | | `window.raise`: show the plugin's tab, opening it if need be |
@@ -795,7 +810,7 @@ The handlers, each a decorator (several may share one event):
 | `on_tab_closed` | `tab` | `tab.closed` |
 
 `send(data, path="broadcast", to=None, notice=None, start=False,
-on_state=None, sealed=False)` returns an `Outgoing`, whose `state` follows the
+on_state=None, sealed=False, ride_s=0)` returns an `Outgoing`, whose `state` follows the
 message ("sending" until Ragtime answers, then the states above), with
 `why`, `held`, `reason`, `retry`, `after_s`, `time` and `made` as the last
 `send.state` gave them, `gone` once it is on the air, `lost` when a
@@ -896,9 +911,12 @@ and `pick(item)`, and the air
 with `invoke_menu`, `raise_window`, `open_notice(data, sender, notice,
 to, path, time, ours)`, `hear`, `start_session`,
 `end_session`, `hold` and `release`, `set_host`, `reject_next`,
-`set_station`, `set_room`, `set_seals`, `set_theme(dark, **colours)`
-(the operator switches light or dark; `paint` then asks in that theme),
-`lose_next` (the pair misses
+`set_station`, `set_room`, `set_seals`, `set_gear(bytes_per_s)` (the
+gear changes: `budget.bytes_per_s`, 20 at first), `set_theme(dark,
+**colours)` (the operator switches light or dark; `paint` then asks in
+that theme), `chat_line()` (the operator sends a chat line on D2G, and
+what waits to ride along goes with it; a rider whose time is up goes
+alone), `lose_next` (the pair misses
 the next messages; a sealed one reaches it repaired at its seal), `ping`
 and `shutdown`. `FakeRagtime(seals=True)` lets the plugin seal. Nothing moves by
 itself: `pump()` lets both ends handle what waits, and `advance(seconds)`

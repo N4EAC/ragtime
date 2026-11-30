@@ -320,6 +320,17 @@ public:
     using ItemsFn = std::function<void(const std::vector<protocol::Record>& items, uint64_t burst,
                                        const std::string& mode, uint64_t nowMs)>;
     void onItems(ItemsFn fn) { onItems_ = std::move(fn); }
+    // Plugins' messages that ride along in a chat line's burst
+    // (plugin::Switchboard::takeRiders): take gives their App records as
+    // the burst is made, went its id (0 if it didn't go) and each one's
+    // number, in order.
+    using RidersFn = std::function<std::vector<protocol::App>(uint64_t nowMs)>;
+    using RidersWentFn = std::function<void(uint64_t burst, const std::vector<uint32_t>& seqs, uint64_t nowMs)>;
+    void onRiders(RidersFn take, RidersWentFn went)
+    {
+        takeRiders_ = std::move(take);
+        ridersWent_ = std::move(went);
+    }
 
     // A broadcast file's card among the messages, ours or heard; file is
     // BroadcastFiles' id for it. Returns the card's message id.
@@ -541,6 +552,8 @@ private:
 
     link::HostLink& link_;
     ItemsFn onItems_;
+    RidersFn takeRiders_;
+    RidersWentFn ridersWent_;
     BroadcastLog* log_ = nullptr;
     history::Pages<Message> pages_;     // the log's rows older than the list's
     bool holdingHistory_ = false;

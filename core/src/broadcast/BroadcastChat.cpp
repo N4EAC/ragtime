@@ -399,12 +399,40 @@ std::vector<uint64_t> BroadcastChat::send(const std::string& typed, const std::s
     }
     if (frames.empty()) return ids;
 
+    // Plugins' messages waiting for a burst going anyway ride in this one.
+    std::vector<uint32_t> riderSeqs;
+    bool riders = false;
+    if (takeRiders_)
+    {
+        std::vector<protocol::App> apps = takeRiders_(nowMs);
+        riders = !apps.empty();
+        std::vector<protocol::Record> carried;
+        for (const protocol::App& app : apps)
+        {
+            protocol::Record r;
+            r.body = app;
+            r.header.callsign = settings_.callsign;
+            r.header.time = time;
+            if (protocol::encodeRecord(r).empty())
+            {
+                riderSeqs.push_back(0);
+                continue;
+            }
+            r = numbering_.record(app, time);
+            riderSeqs.push_back(r.header.seq);
+            if (protocol::isItem(r)) items.push_back(r);
+            carried.push_back(std::move(r));
+        }
+        for (std::vector<uint8_t>& frame : packFrames(carried)) frames.push_back(std::move(frame));
+    }
+
     if (!first.empty())
     {
         helloSent_ = true;
         helloMs_ = nowMs;
     }
     uint64_t burst = broadcast(frames, mode, nowMs, link::snippet(typed));
+    if (riders && ridersWent_) ridersWent_(burst, riderSeqs, nowMs);
     if (!first.empty()) helloBurst_ = burst;
     for (Message& m : messages_)
     {

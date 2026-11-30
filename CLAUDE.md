@@ -555,7 +555,17 @@ into the APK, so rebuild it after changing them.
   the Boards tab (Jeff, 2026-11-30) goes from this station only: its
   file goes, `deleted.json` keeps its key so what is heard of it later
   is let go (unless it is shown to us again) and our numbers aren't
-  reused. Tic-tac-toe is only the bench's game.
+  reused. Since 2026-11-30 (Jeff: "if you miss it, you miss it" left
+  people unsure they had the latest board) a quiet board is tallied
+  (type 6: each author's last batch number and the board's 16-bit
+  stamp), by whoever drew last, after 60 s; a station the tally shows
+  lacking asks the owner by itself, and the owner answers by itself
+  under 10 s of airtime (`budget.bytes_per_s`); a lamp and the stamp
+  show how a board stands. The tally rides along with a burst going
+  anyway: a plugin send's `ride_s` (D2G, unsealed, up to 600 s) waits
+  for the next chat line (`BroadcastChat::onRiders`) or another
+  plugin's message (`Switchboard::takeRiders`), PLUGINS.md "Riding
+  along". Tic-tac-toe is only the bench's game.
 - KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
   name in docs and the window, `PlainKiss` in code): a KISS modem that
   isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with
@@ -776,7 +786,9 @@ bench's tic-tac-toe (app 4, `tests/TicTacToe.h`) with anyone
 who invites it, on D2G or in a ragchew; `--app-bot telautograph` has
 it draw a little on Telautograph boards shown to it (sealed on a sealed
 board, so `--loss` brings repairs), and open one of
-its own on D2G, sending what a station that asks for it lacks (`tests/TelautographBot.h`, its bytes checked against
+its own on D2G, sending what a station that asks for it lacks, tallying
+an unsealed board a minute after its last batch and asking the owner
+when a tally shows it lacking (`tests/TelautographBot.h`, its bytes checked against
 the plugin's in `ragtime_telautograph_bot_test`). A call
 from host A or B is answered on its second try, and each host says
 `BUSY ON` and `BUSY OFF` around the others' group bursts. The hosts report SNRs,

@@ -84,6 +84,7 @@ class Sent:
         self.time = None
         self.made = None
         self.lost = False       # the paired fake didn't hear it (lose_next)
+        self.ride_until = None  # waits for a burst going anyway until then
 
     def __repr__(self):
         return "Sent(%d, %s to %s, %r, %s)" % (self.id, self.path, self.to, self.data, self.state)
@@ -128,6 +129,7 @@ class FakeRagtime:
         self.partner_has_app = None
         self.seconds_left = 60.0
         self.window_s = 600
+        self.bytes_per_s = 20.0     # a slow gear's
         self.seals = seals
         self._lose = 0
 
@@ -304,9 +306,12 @@ class FakeRagtime:
         notice = p.get("notice", "")
         start = p.get("start", False)
         sealed = p.get("sealed", False)
+        ride_s = p.get("ride_s", 0)
         if not isinstance(to, str) or not isinstance(notice, str) or not isinstance(start, bool) \
                 or not isinstance(sealed, bool):
             return self._refuse(rid, "send", INVALID_PARAMS, "to, notice, start, sealed")
+        if isinstance(ride_s, bool) or not isinstance(ride_s, (int, float)) or not 0 <= ride_s <= 600:
+            return self._refuse(rid, "send", INVALID_PARAMS, "ride_s must be a number of seconds from 0 to 600")
         sealed = sealed and path == "broadcast"
         mid = self._next_id
         self._next_id += 1
@@ -341,6 +346,8 @@ class FakeRagtime:
             return reject(reason, retry, after_s)
 
         s = Sent(mid, path, to or None, data, notice or None, start, sealed)
+        if ride_s and path == "broadcast" and not sealed:
+            s.ride_until = self.clock.wall() + ride_s
         self.sent.append(s)
         self._answer(rid, {"id": mid, "state": "accepted"})
         self._queue(s)
@@ -587,30 +594,49 @@ class FakeRagtime:
 
     # --- The air ----------------------------------------------------------
 
-    def transmit(self):
+    def transmit(self, riding=False):
         """Send everything waiting that isn't held: transmitted, and in a
-        ragchew delivered too. A paired fake hears it. True if anything
-        went."""
+        ragchew delivered too. A paired fake hears it. A message waiting to
+        ride along (ride_s) goes only with another on D2G, or once its
+        time is up. True if anything went."""
         did = False
-        for s in self.sent:
-            if s.state != "queued" or self.held.get(s.path):
-                continue
-            if not self.host_up or (s.path == "session" and not self.partner):
-                continue
-            did = True
-            s.state = "transmitted"
-            s.time = self.clock.wall()
-            s.made = s.time
-            self.notify("send.state", {"id": s.id, "state": "transmitted", "time": s.time, "made": s.made})
-            if self._lose > 0 and s.path == "broadcast":
-                self._lose -= 1
-                s.lost = True
-            elif self.peer is not None:
-                self.peer._heard_from(self, s)
-            if s.path == "session":
-                s.state = "delivered"
-                self.notify("send.state", {"id": s.id, "state": "delivered"})
+        now = self.clock.wall()
+        burst = riding
+        for rider in (False, True):
+            if rider and not burst:
+                break
+            for s in self.sent:
+                if s.state != "queued" or self.held.get(s.path):
+                    continue
+                if not self.host_up or (s.path == "session" and not self.partner):
+                    continue
+                waits = s.ride_until is not None and now < s.ride_until
+                if waits != rider:
+                    continue
+                if s.path == "broadcast":
+                    burst = True
+                self._go(s)
+                did = True
         return did
+
+    def chat_line(self):
+        """The operator sends a chat line on D2G: what waits to ride along
+        goes in its burst."""
+        return self.transmit(riding=True)
+
+    def _go(self, s):
+        s.state = "transmitted"
+        s.time = self.clock.wall()
+        s.made = s.time
+        self.notify("send.state", {"id": s.id, "state": "transmitted", "time": s.time, "made": s.made})
+        if self._lose > 0 and s.path == "broadcast":
+            self._lose -= 1
+            s.lost = True
+        elif self.peer is not None:
+            self.peer._heard_from(self, s)
+        if s.path == "session":
+            s.state = "delivered"
+            self.notify("send.state", {"id": s.id, "state": "delivered"})
 
     def lose_next(self, n=1):
         """The next `n` messages on D2G go on the air but the paired fake
@@ -689,7 +715,8 @@ class FakeRagtime:
             "host": "up" if self.host_up else "down",
             "broadcast": b,
             "session": s,
-            "budget": {"seconds_left": self.seconds_left, "window_s": self.window_s},
+            "budget": {"seconds_left": self.seconds_left, "window_s": self.window_s,
+                       "bytes_per_s": self.bytes_per_s},
         }
 
     def _transport_changed(self):
@@ -767,6 +794,11 @@ class FakeRagtime:
         for name in Theme.NAMES:
             v[name] = getattr(self.theme, name)
         return v
+
+    def set_gear(self, bytes_per_s):
+        """The gear changes: `budget.bytes_per_s` (None for unknown)."""
+        self.bytes_per_s = bytes_per_s
+        self._transport_changed()
 
     def set_seals(self, may):
         """The operator ticks or unticks May seal."""

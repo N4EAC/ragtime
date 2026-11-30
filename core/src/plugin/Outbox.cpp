@@ -164,6 +164,13 @@ double Outbox::costOf(const Send& send) const
     return (double)bytes;
 }
 
+double Outbox::bytesPerSecond() const
+{
+    if (!airtime_) return 0.0;
+    double s = airtime_(1000);
+    return s > 0.0 ? 1000.0 / s : 0.0;
+}
+
 void Outbox::prune(uint64_t nowMs)
 {
     while (!spent_.empty() && nowMs - spent_.front().ms >= limits_.windowMs) spent_.pop_front();
@@ -280,12 +287,15 @@ Submitted Outbox::submit(Send send, const Conditions& now, uint64_t nowMs)
     // A ragchew's stream is reliable already: no seal there.
     if (send.path == Path::Session) send.sealed = false;
     if (send.sealed && !seals_) return refuse(Reason::NoSeals);
+    if (send.path == Path::Session || send.sealed) send.rideS = 0;
+    send.rideS = std::min(send.rideS, MAX_RIDE_S);
     if (waiting() >= limits_.maxWaiting) return refuse(Reason::QueueFull, 5.0);
 
     Entry e;
     e.id = out.id;
     e.send = std::move(send);
     e.state = SendState::Queued;
+    e.rideUntilMs = e.send.rideS > 0 ? nowMs + (uint64_t)e.send.rideS * 1000 : 0;
     e.prompted = activeEver_ && nowMs - activeMs_ < limits_.promptedMs;
     e.answer = heardEver_ && nowMs - heardMs_ < limits_.answerMs;
     // A reply to a message sent to us by name, as a game's to the far
@@ -299,7 +309,7 @@ Submitted Outbox::submit(Send send, const Conditions& now, uint64_t nowMs)
     return out;
 }
 
-std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs)
+std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs, bool riding)
 {
     prune(nowMs);
     std::vector<Release> out;
@@ -321,6 +331,14 @@ std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs)
     {
         if (e.state != SendState::Queued || e.withHost) continue;
         bool session = e.send.path == Path::Session;
+        // Waiting to ride along: it holds nothing up behind it, and goes
+        // only in a burst going anyway, until its time is up.
+        bool rider = !session && e.rideUntilMs > nowMs;
+        if (rider && !riding)
+        {
+            queue(e, QueuedWhy::Channel, Hold::None, 0.0, nowMs);
+            continue;
+        }
         Block& block = session ? sessionBlock : broadcastBlock;
         auto blockWith = [&](QueuedWhy why, Hold held, double afterS) {
             queue(e, why, held, afterS, nowMs);
@@ -361,7 +379,7 @@ std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs)
             // A message dearer than the whole budget goes once the window is empty.
             double need = std::min(cost, limits_.seconds);
             uint64_t waitMs = waitFor(need, nowMs);
-            if (!e.prompted && !unpromptedOk && !unpromptedGone)
+            if (!e.prompted && !rider && !unpromptedOk && !unpromptedGone)
                 waitMs = std::max<uint64_t>(waitMs, unpromptedMs_ + limits_.unpromptedGapMs - nowMs);
             if (waitMs > 0)
             {
@@ -370,7 +388,7 @@ std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs)
             }
             e.cost = cost;
             spent_.push_back(Spent{nowMs, cost, e.id});
-            if (!e.prompted && !unpromptedGone)
+            if (!e.prompted && !rider && !unpromptedGone)
             {
                 unpromptedGone = true;
                 unpromptedEver_ = true;
