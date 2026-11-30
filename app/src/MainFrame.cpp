@@ -29,7 +29,6 @@
 #include <wx/log.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
-#include <wx/notebook.h>
 #include <wx/notifmsg.h>
 #include <wx/panel.h>
 #include <wx/persist/toplevel.h>
@@ -56,6 +55,7 @@
 #include "PathsDialog.h"
 #include "PluginHost.h"
 #include "PluginTabs.h"
+#include "TabBook.h"
 #include "PluginsDialog.h"
 #include "PictureDialog.h"
 #include "VoiceDeck.h"
@@ -693,7 +693,7 @@ void MainFrame::buildLayout()
     inner_->SetSashGravity(1.0);
 
     middle_ = new wxPanel(inner_);
-    tabs_ = new wxNotebook(middle_, wxID_ANY);
+    tabs_ = new TabBook(middle_);
     broadcast_ = new BroadcastPage(tabs_, chat_);
     // Broadcast, Session, Files, in that order; Search follows them while
     // it is open (CLAUDE.md).
@@ -705,7 +705,8 @@ void MainFrame::buildLayout()
     // The Search tab is made now and put on the strip only while open.
     searchPage_ = new SearchPage(tabs_);
     searchPage_->Hide();
-    canStyleTabs_ = styleTab(tabs_, TAB_SESSION, false, true);
+    tabs_->setClosable(searchPage_, true);
+    tabs_->setStyle(sessionPage_, false, true);
     sessionStyle_ = 2;
     auto* middleSizer = new wxBoxSizer(wxVERTICAL);
     middleSizer->Add(tabs_, 1, wxEXPAND);
@@ -959,7 +960,7 @@ void MainFrame::buildLayout()
         wxFileName::Mkdir(wxString::FromUTF8(receivedFolder()), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
         openWithDesktop(receivedFolder());
     });
-    tabs_->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& e) {
+    tabs_->Bind(wxEVT_AUINOTEBOOK_PAGE_CHANGED, [this](wxAuiNotebookEvent& e) {
         updateTabLabels();
         placeTabToggle();
         e.Skip();
@@ -1683,12 +1684,10 @@ void MainFrame::updateTabLabels()
     else
         session += utf8(session_.peer());
     if (sessionUnread_ > 0) session += wxString::Format(" (%zu)", sessionUnread_);
-    // Bold while it has lines not yet seen (Jeff, 2026-11-13); where a tab
-    // can't be bold, a dot before it. Greyed with no session up, as a lost
+    // Bold while it has lines not yet seen (Jeff, 2026-11-13). Greyed with no session up, as a lost
     // or ended one leaves it, and while reviewing (Jeff, 2026-11-25).
     const bool bold = sessionUnread_ > 0;
     const bool grey = !reviewing.empty() || !session_.active();
-    if (bold && !canStyleTabs_) session = wxString::FromUTF8("\xe2\x97\x8f ") + session;
     bool changed = false;
     if (tabs_->GetPageText(TAB_SESSION) != session)
     {
@@ -1696,9 +1695,9 @@ void MainFrame::updateTabLabels()
         changed = true;
     }
     const int style = (bold ? 1 : 0) | (grey ? 2 : 0);
-    if (canStyleTabs_ && style != sessionStyle_)
+    if (style != sessionStyle_)
     {
-        styleTab(tabs_, TAB_SESSION, bold, grey);
+        tabs_->setStyle(sessionPage_, bold, grey);
         sessionStyle_ = style;
         changed = true;
     }
@@ -5061,6 +5060,13 @@ void MainFrame::setupPlugins()
         return plugins_ ? plugins_->link(id) : nullptr;
     });
     plugins_->setTabs(pluginTabs_.get());
+    // The [x] on a closable tab: Search's, and every plugin's.
+    tabs_->onClose([this](wxWindow* page) {
+        if (page == searchPage_)
+            closeSearch();
+        else if (pluginTabs_)
+            pluginTabs_->closedByOperator(page);
+    });
     plugins_->setCallsign(protocol::normalCallsign(prefs_.callsign));
     plugins_->scan();
 }

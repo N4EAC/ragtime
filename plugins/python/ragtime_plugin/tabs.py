@@ -38,6 +38,36 @@ def radial(cx, cy, r, stops):
     return {"radial": [_n(cx), _n(cy), _n(r)], "stops": [[float(at), c] for at, c in stops]}
 
 
+class Theme:
+    """Ragtime's theme: `dark`, and its colours as "#rrggbb" by name.
+
+    `window` and `text` are a list's or a text field's; `face` and
+    `face_text` the tab's own background and its labels; `grey` greyed
+    text; `highlight` and `highlight_text` a selection. Rather than read
+    them, a plugin may draw with their names, "@window", "@text" and so
+    on: Ragtime fills in the colour as it draws, so they follow the theme.
+    """
+
+    NAMES = ("window", "text", "face", "face_text", "grey", "highlight", "highlight_text")
+    LIGHT = {"dark": False, "window": "#ffffff", "text": "#000000", "face": "#efefef", "face_text": "#000000",
+             "grey": "#808080", "highlight": "#3584e4", "highlight_text": "#ffffff"}
+
+    def __init__(self, p=None):
+        p = p if isinstance(p, dict) else {}
+        self.raw = dict(p)
+        self.dark = bool(p.get("dark", False))
+        for name in self.NAMES:
+            v = p.get(name)
+            setattr(self, name, v if isinstance(v, str) else self.LIGHT[name])
+
+    def __eq__(self, other):
+        return isinstance(other, Theme) and self.dark == other.dark and all(
+            getattr(self, n) == getattr(other, n) for n in self.NAMES)
+
+    def __repr__(self):
+        return "Theme(%s)" % ("dark" if self.dark else "light")
+
+
 class Canvas:
     """One layer's drawing, in answer to Ragtime's paint.
 
@@ -46,11 +76,13 @@ class Canvas:
     is how many screen pixels each holds, for a plugin that wants to draw
     finer on a HiDPI screen. Everything starts with a black pen 1 wide, no
     brush, a 14 pixel font and black text. Colours are "#rgb", "#rrggbb"
-    or "#rrggbbaa", or None for nothing.
+    or "#rrggbbaa", a theme colour's name ("@text", `Theme`), or None for
+    nothing. `theme` is Ragtime's theme as it asked.
     """
 
-    def __init__(self, tab, layer, width, height, pixel_ratio=1.0):
+    def __init__(self, tab, layer, width, height, pixel_ratio=1.0, theme=None):
         self.tab = tab
+        self.theme = theme if isinstance(theme, Theme) else Theme(theme)
         self.layer = layer
         self.width = float(width)
         self.height = float(height)

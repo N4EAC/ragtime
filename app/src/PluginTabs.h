@@ -23,7 +23,7 @@
 #include "ragtime/plugin/Link.h"
 #include "ragtime/plugin/Tab.h"
 
-class wxNotebook;
+class TabBook;
 class wxWindow;
 class PluginTab;
 
@@ -32,8 +32,11 @@ class PluginTabs
 public:
     // linkOf finds a plugin's Link by its id (null when it isn't running);
     // nameOf its name for the tab's tooltip.
-    PluginTabs(wxNotebook* book, std::function<ragtime::plugin::Link*(const std::string& plugin)> linkOf);
+    PluginTabs(TabBook* book, std::function<ragtime::plugin::Link*(const std::string& plugin)> linkOf);
     ~PluginTabs();
+
+    // The theme as plugins are told it: light or dark, and its colours.
+    static ragtime::plugin::Theme theme();
 
     // From the plugin's Link (PluginHost passes them on, with its id).
     void changed(const std::string& plugin, const std::string& tab, const ragtime::plugin::TabLayout& layout,
@@ -61,13 +64,15 @@ public:
     ragtime::plugin::Link* link(const std::string& plugin) const { return linkOf_(plugin); }
     const wxBitmap* bitmap(const std::string& plugin, const std::string& id) const;
     void closedByOperator(PluginTab* tab);
+    // The [x] on a tab of the book: a plugin tab's, if it is one.
+    void closedByOperator(wxWindow* page);
 
 private:
     using Key = std::pair<std::string, std::string>;   // plugin, tab
     PluginTab* find(const std::string& plugin, const std::string& tab) const;
     void remove(const Key& key);
 
-    wxNotebook* book_;
+    TabBook* book_;
     std::function<ragtime::plugin::Link*(const std::string&)> linkOf_;
     std::map<Key, PluginTab*> tabs_;
     std::map<std::string, std::map<std::string, wxBitmap>> images_;

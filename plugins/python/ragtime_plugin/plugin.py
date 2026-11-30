@@ -28,7 +28,7 @@ import sys
 import threading
 import time
 
-from .tabs import Canvas, Key, Pointer
+from .tabs import Canvas, Key, Pointer, Theme
 
 API_VERSION = 1
 
@@ -295,6 +295,8 @@ class Plugin:
       changed.
     - `on_limits(max_data)`: the most a message may hold changed, or
       whether it may send sealed (`seals`).
+    - `on_theme(theme)`: Ragtime went light or dark (`Theme`, also
+      `plugin.theme`). Every layer painted is asked for again after it.
     - `on_shutdown()`: Ragtime is stopping the plugin, or went away.
 
     Tabs (docs/PLUGINS.md, "Tabs"):
@@ -343,6 +345,7 @@ class Plugin:
         self.partner = None
         self.partner_has_app = None
         self.has_tabs = False       # this Ragtime shows plugins' tabs: hello's answer says
+        self.theme = Theme()        # light or dark: hello's answer and theme.changed say
         self.open_tabs = set()      # tabs opened and not closed since
         self.plugin_dir = os.environ.get("RAGTIME_PLUGIN_DIR") or os.getcwd()
         self.data_dir = os.environ.get("RAGTIME_DATA_DIR")
@@ -376,6 +379,9 @@ class Plugin:
 
     def on_limits(self, fn):
         return self._register("limits", fn)
+
+    def on_theme(self, fn):
+        return self._register("theme", fn)
 
     def on_shutdown(self, fn):
         return self._register("shutdown", fn)
@@ -613,8 +619,9 @@ class Plugin:
 
     def _paint(self, item):
         p = item.get("params") or {}
+        theme = Theme(p["theme"]) if isinstance(p.get("theme"), dict) else self.theme
         canvas = Canvas(p.get("tab", ""), p.get("layer", "main"), p.get("width", 0), p.get("height", 0),
-                        p.get("scale", 1.0))
+                        p.get("scale", 1.0), theme)
         for fn in list(self._handlers.get("paint", ())):
             try:
                 fn(canvas)
@@ -635,6 +642,8 @@ class Plugin:
         self._set_max_data(result.get("max_data"))
         self.seals = bool(result.get("seals", False))
         self.has_tabs = bool(result.get("tabs", False))
+        if isinstance(result.get("theme"), dict):
+            self.theme = Theme(result["theme"])
         self.ready = True
         self._fire("ready")
 
@@ -662,6 +671,9 @@ class Plugin:
             self.call = p.get("call", self.call)
             self.locator = p.get("locator", self.locator)
             self._fire("station", self.call, self.locator)
+        elif method == "theme.changed":
+            self.theme = Theme(p.get("theme"))
+            self._fire("theme", self.theme)
         elif method == "message":
             try:
                 m = Message(p)

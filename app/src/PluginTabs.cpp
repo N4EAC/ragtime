@@ -1,4 +1,5 @@
 #include "PluginTabs.h"
+#include "TabBook.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,7 +19,6 @@
 #include <wx/log.h>
 #include <wx/menu.h>
 #include <wx/mstream.h>
-#include <wx/notebook.h>
 #include <wx/panel.h>
 #include <wx/listbox.h>
 #include <wx/radiobut.h>
@@ -53,9 +53,28 @@ std::string utf8(const wxString& s)
     return std::string(s.utf8_str());
 }
 
+wxColour themeColour(plugin::ThemeColour c)
+{
+    switch (c)
+    {
+        case plugin::ThemeColour::Window: return wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
+        case plugin::ThemeColour::Text: return wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
+        case plugin::ThemeColour::Face: return wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
+        case plugin::ThemeColour::FaceText: return wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+        case plugin::ThemeColour::Grey: return wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT);
+        case plugin::ThemeColour::Highlight: return wxSystemSettings::GetColour(wxSYS_COLOUR_HIGHLIGHT);
+        case plugin::ThemeColour::HighlightText: return wxSystemSettings::GetColour(wxSYS_COLOUR_HIGHLIGHTTEXT);
+        case plugin::ThemeColour::None: break;
+    }
+    return *wxBLACK;
+}
+
+// A theme colour is the theme's as it is drawn.
 wxColour colourOf(const plugin::Colour& c)
 {
-    return c.none ? wxTransparentColour : wxColour(c.r, c.g, c.b, c.a);
+    if (c.none) return wxTransparentColour;
+    if (c.theme != plugin::ThemeColour::None) return themeColour(c.theme);
+    return wxColour(c.r, c.g, c.b, c.a);
 }
 
 uint64_t now()
@@ -860,11 +879,7 @@ public:
         // Rows wrap when the tab is narrower than their controls.
         toolbarSizer_ = new wxWrapSizer(wxHORIZONTAL, wxREMOVE_LEADING_SPACES);
         top->Add(toolbarSizer_, 1, wxALIGN_CENTER_VERTICAL);
-        auto* close = new wxButton(this, wxID_ANY, wxString::FromUTF8("\xe2\x9c\x95"), wxDefaultPosition,
-                                   wxDefaultSize, wxBU_EXACTFIT | wxBORDER_NONE);
-        close->SetToolTip("Close this tab");
-        close->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { tabs_.closedByOperator(this); });
-        top->Add(close, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(6));
+        // Closed by the [x] on its tab (TabBook).
         sizer->Add(top, 0, wxEXPAND | wxALL, FromDIP(4));
 
         auto* middle = new wxBoxSizer(wxHORIZONTAL);
@@ -1132,13 +1147,26 @@ private:
 // PluginTabs
 //-------------------------------------------------------------------------
 
-PluginTabs::PluginTabs(wxNotebook* book, std::function<plugin::Link*(const std::string&)> linkOf)
+PluginTabs::PluginTabs(TabBook* book, std::function<plugin::Link*(const std::string&)> linkOf)
     : book_(book), linkOf_(std::move(linkOf))
 {
     wxImage::AddHandler(new wxPNGHandler);
 }
 
 PluginTabs::~PluginTabs() = default;
+
+plugin::Theme PluginTabs::theme()
+{
+    plugin::Theme t;
+    t.dark = wxSystemSettings::GetAppearance().IsUsingDarkBackground();
+    for (size_t i = 1; i <= plugin::THEME_COLOURS; i++)
+    {
+        wxColour c = themeColour((plugin::ThemeColour)i);
+        plugin::Colour& out = t.of((plugin::ThemeColour)i);
+        out.r = c.Red(), out.g = c.Green(), out.b = c.Blue(), out.a = 255;
+    }
+    return t;
+}
 
 PluginTab* PluginTabs::find(const std::string& plugin, const std::string& tab) const
 {
@@ -1155,6 +1183,7 @@ void PluginTabs::changed(const std::string& plugin, const std::string& tab, cons
         (void)opened;
         t = new PluginTab(book_, *this, plugin, tab);
         tabs_[{plugin, tab}] = t;
+        book_->setClosable(t, true);
         book_->AddPage(t, utf8(layout.title), focus);
     }
     t->set(layout);
@@ -1187,6 +1216,16 @@ void PluginTabs::closedByOperator(PluginTab* tab)
     if (plugin::Link* link = linkOf_(key.first)) link->closeTab(key.second, now());
     // Not straight away: the button that asked is the tab's own.
     book_->CallAfter([this, key]() { remove(key); });
+}
+
+void PluginTabs::closedByOperator(wxWindow* page)
+{
+    for (const auto& [key, t] : tabs_)
+        if (t == page)
+        {
+            closedByOperator(t);
+            return;
+        }
 }
 
 void PluginTabs::refresh(const std::string& plugin, const std::string& tab, const std::vector<std::string>& layers)

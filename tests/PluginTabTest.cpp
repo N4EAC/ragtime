@@ -40,6 +40,22 @@ void testColours()
     CHECK(validTabId("board:3.W1AW-2"));
     CHECK(!validTabId(""));
     CHECK(!validTabId("a b"));
+
+    // The theme's colours, by name.
+    CHECK(parseColour(J("\"@text\""), c));
+    CHECK(c.theme == ThemeColour::Text);
+    CHECK_EQ(colourString(c), std::string("@text"));
+    CHECK(parseColour(J("\"@highlight_text\""), c));
+    CHECK(c.theme == ThemeColour::HighlightText);
+    CHECK(!parseColour(J("\"@paper\""), c));
+    CHECK(!parseColour(J("\"@\""), c));
+    Colour a, b;
+    CHECK(parseColour(J("\"@face\""), a));
+    CHECK(parseColour(J("\"#efefef\""), b));
+    CHECK(a != b);          // a name is not the colour it names now
+    CHECK_EQ(colourString(b), std::string("#efefef"));
+    for (size_t i = 1; i <= THEME_COLOURS; i++)
+        CHECK(themeColourNamed(themeColourName((ThemeColour)i)) == (ThemeColour)i);
     CHECK(!validTabId(std::string(33, 'a')));
 }
 
@@ -457,6 +473,62 @@ void testLinkTabs()
     CHECK_EQ(b.link.tabs().count("boards"), (size_t)0);
 }
 
+// Light or dark: in the hello answer and each paint, and a change told,
+// with every painted layer asked again.
+void testTheme()
+{
+    Theme dark;
+    dark.dark = true;
+    dark.of(ThemeColour::Window) = Colour{30, 30, 30};
+    dark.of(ThemeColour::Text) = Colour{238, 238, 238};
+
+    {
+        Bench b;
+        const json::Value* theme = b.answer(1)->objectAt("result")->objectAt("theme");
+        CHECK(theme != nullptr && !*theme->boolAt("dark"));
+        CHECK_EQ(*theme->stringAt("window"), std::string("#ffffff"));
+        CHECK_EQ(*theme->stringAt("highlight_text"), std::string("#ffffff"));
+    }
+
+    Bench b;
+    b.say(R"({"jsonrpc":"2.0","id":2,"method":"tab.open","params":{"tab":"b:1","title":"Board",
+        "canvas":{"background":"@face","layers":["board","live"]}}})");
+    CHECK(b.ok(2));
+    CHECK(b.link.tabs().at("b:1").canvas.background.theme == ThemeColour::Face);
+    b.link.paint("b:1", "board", 800, 600, 1, 1000);
+    const json::Value* p = b.last("tab.paint");
+    CHECK(p != nullptr && !*p->objectAt("params")->objectAt("theme")->boolAt("dark"));
+    b.say(R"({"jsonrpc":"2.0","id":)" + std::to_string((int)*p->numberAt("id"))
+          + R"(,"result":{"ops":[["pen","@text",2],["lines",[0,0,5,5]]]}})", 1010);
+    CHECK_EQ(b.painted.size(), (size_t)1);
+    CHECK(b.lastOps[0].colour.theme == ThemeColour::Text);
+
+    size_t paints = b.count("tab.paint");
+    b.link.setTheme(dark, 2000);
+    const json::Value* changed = b.last("theme.changed");
+    CHECK(changed != nullptr && *changed->objectAt("params")->objectAt("theme")->boolAt("dark"));
+    CHECK_EQ(*changed->objectAt("params")->objectAt("theme")->stringAt("window"), std::string("#1e1e1e"));
+    // The board was painted: asked again, in the dark. Live never was.
+    CHECK_EQ(b.count("tab.paint"), paints + 1);
+    const json::Value* again = b.last("tab.paint");
+    CHECK_EQ(*again->objectAt("params")->stringAt("layer"), std::string("board"));
+    CHECK(*again->objectAt("params")->objectAt("theme")->boolAt("dark"));
+    // The same theme again: nothing said.
+    b.link.setTheme(dark, 2100);
+    CHECK_EQ(b.count("theme.changed"), (size_t)1);
+
+    // Set before the hello: the answer has it, and nothing else is said.
+    std::vector<std::string> lines;
+    Link::Callbacks cb;
+    cb.write = [&lines](const std::string& line) { lines.push_back(line); };
+    Link early(Bench::manifest(std::string()), cb);
+    early.setTheme(dark, 0);
+    CHECK(lines.empty());
+    early.onLine(R"({"jsonrpc":"2.0","id":1,"method":"hello","params":{"api":1,"app":3}})", 0);
+    CHECK(!lines.empty() && lines[0].find(R"("dark":true)") != std::string::npos);
+    for (const std::string& line : lines) CHECK(line.find("theme.changed") == std::string::npos);
+}
+
 } // namespace
 
 int main()
@@ -467,5 +539,6 @@ int main()
     testPaint();
     testLinkTabs();
     testHelloCommit();
+    testTheme();
     return ragtime_test::finish();
 }

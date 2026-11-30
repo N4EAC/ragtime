@@ -33,19 +33,63 @@ constexpr size_t MAX_IMAGES_BYTES = 16u * 1024 * 1024;
 // Forms and popup menus a plugin may have up at once.
 constexpr size_t MAX_ASKS = 3;
 
+// The theme's colours, which a plugin may name instead of giving one
+// ("@window", docs/PLUGINS.md "Light and dark"): Ragtime fills in the
+// colour of the moment as it draws, so they follow the theme with no
+// repaint. Window and Text are a list's or a text field's; Face and
+// FaceText the tab's own background and its labels; Grey greyed text;
+// Highlight and HighlightText a selection.
+enum class ThemeColour : uint8_t
+{
+    None = 0,
+    Window,
+    Text,
+    Face,
+    FaceText,
+    Grey,
+    Highlight,
+    HighlightText,
+};
+constexpr size_t THEME_COLOURS = 7;
+// "window", "text", "face", "face_text", "grey", "highlight",
+// "highlight_text"; "" for None.
+const char* themeColourName(ThemeColour c);
+// The name without its "@"; None when it isn't one.
+ThemeColour themeColourNamed(const std::string& name);
+
 struct Colour
 {
     uint8_t r = 0, g = 0, b = 0, a = 255;
     bool none = false;      // null: nothing drawn
+    ThemeColour theme = ThemeColour::None;  // named: the theme's, as drawn
     bool operator==(const Colour& o) const
     {
-        return none == o.none && (none || (r == o.r && g == o.g && b == o.b && a == o.a));
+        if (none || o.none) return none == o.none;
+        if (theme != ThemeColour::None || o.theme != ThemeColour::None) return theme == o.theme;
+        return r == o.r && g == o.g && b == o.b && a == o.a;
     }
     bool operator!=(const Colour& o) const { return !(*this == o); }
 };
 
-// "#rgb", "#rrggbb" or "#rrggbbaa", or JSON null for none.
+// "#rgb", "#rrggbb" or "#rrggbbaa", a theme colour's name ("@text"), or
+// JSON null for none.
 bool parseColour(const json::Value& v, Colour& out);
+std::string colourString(const Colour& c);
+
+// What a plugin is told of the theme: dark or light, and its colours, in
+// the hello answer, each tab.paint and theme.changed.
+struct Theme
+{
+    bool dark = false;
+    Colour colours[THEME_COLOURS] = {
+        {255, 255, 255}, {0, 0, 0}, {239, 239, 239}, {0, 0, 0}, {128, 128, 128}, {53, 132, 228}, {255, 255, 255},
+    };
+    const Colour& of(ThemeColour c) const;
+    Colour& of(ThemeColour c);
+    bool operator==(const Theme& o) const;
+    bool operator!=(const Theme& o) const { return !(*this == o); }
+};
+json::Value themeValue(const Theme& theme);
 
 // A tab's id, the plugin's own: 1 to MAX_TAB_ID of letters, digits and
 // "-_.:".

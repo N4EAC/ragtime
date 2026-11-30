@@ -26,7 +26,9 @@ TOOLS = (("pen", "Pen"), ("line", "Line"), ("arrow", "Arrow"), ("box", "Box"), (
 SHAPES = {"line": coding.LINE, "arrow": coding.ARROW, "box": coding.BOX, "ellipse": coding.ELLIPSE}
 FRAME_S = 0.04                      # while marks heard are drawn out
 BOARDS = "boards"                   # the Boards tab's id
-BACKGROUND = "#e4e4e4"
+# Round the paper, the theme's own colour, light or dark; the paper stays
+# white, as a whiteboard's would.
+BACKGROUND = "@face"
 LOCATOR_WORDS = "A locator has 4 or 6 characters, such as CN85 or CN85pm."
 
 _WHY = {"channel": "the next burst", "budget": "airtime budget", "held": "sending held",
@@ -434,7 +436,7 @@ class BoardTab:
 
     def paint_board(self, c):
         s, ox, oy = self._fit()
-        c.pen("#bbbbbb", 1)
+        c.pen("@grey", 1)
         c.brush("#ffffff")
         c.rect(ox, oy, coding.WIDTH * s, coding.HEIGHT * s)
         c.clip(ox, oy, coding.WIDTH * s, coding.HEIGHT * s)

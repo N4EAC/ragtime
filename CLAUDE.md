@@ -489,6 +489,13 @@ into the APK, so rebuild it after changing them.
   passes the mouse, keys and controls on, and `app/src/PluginTabs`
   makes the standard widgets, replays the ops with wxGraphicsContext
   and shows forms and popups; Ragtime draws nothing of a plugin's own.
+  The main window's tabs are `app/src/TabBook` (wxAuiNotebook with its
+  own tab drawer, the same on every platform; Jeff 2026-11-30: an [x]
+  on a plugin's tab), with an [x] only on plugin tabs and Search, and
+  the Session tab's bold and grey drawn there. Plugins hear the theme
+  (`theme` in hello and `tab.paint`, `theme.changed`, Jeff 2026-11-30)
+  and may name its colours (`"@text"`, `plugin::ThemeColour`), which
+  Ragtime fills in as it draws.
   A plugin's version is its friendly `version` and a git `commit`
   (Jeff, 2026-11-30: "Tank Wars", "3.0-beta", "da438c7"), stamped into
   plugin.json by Install plugin... and install.py from the checkout's

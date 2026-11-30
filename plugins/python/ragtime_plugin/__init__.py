@@ -24,11 +24,11 @@ from .plugin import (
     Transport,
     menu_item,
 )
-from .tabs import Canvas, Key, Pointer, linear, radial
+from .tabs import Canvas, Key, Pointer, Theme, linear, radial
 from . import ui
 from .fake import FakeClock, FakeRagtime, Sent, advance, pair, pump, start_session
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = [
     "API_VERSION",
@@ -44,6 +44,7 @@ __all__ = [
     "Canvas",
     "Key",
     "Pointer",
+    "Theme",
     "linear",
     "radial",
     "ui",

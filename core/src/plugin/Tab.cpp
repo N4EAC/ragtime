@@ -424,6 +424,75 @@ bool parseFontSpec(const json::Value& v, FontSpec& out)
     return true;
 }
 
+namespace {
+
+const char* const THEME_NAMES[THEME_COLOURS] = {
+    "window", "text", "face", "face_text", "grey", "highlight", "highlight_text",
+};
+
+} // namespace
+
+const char* themeColourName(ThemeColour c)
+{
+    size_t i = (size_t)c;
+    return i >= 1 && i <= THEME_COLOURS ? THEME_NAMES[i - 1] : "";
+}
+
+ThemeColour themeColourNamed(const std::string& name)
+{
+    for (size_t i = 0; i < THEME_COLOURS; i++)
+        if (name == THEME_NAMES[i]) return (ThemeColour)(i + 1);
+    return ThemeColour::None;
+}
+
+const Colour& Theme::of(ThemeColour c) const
+{
+    size_t i = (size_t)c;
+    return colours[i >= 1 && i <= THEME_COLOURS ? i - 1 : 0];
+}
+
+Colour& Theme::of(ThemeColour c)
+{
+    size_t i = (size_t)c;
+    return colours[i >= 1 && i <= THEME_COLOURS ? i - 1 : 0];
+}
+
+bool Theme::operator==(const Theme& o) const
+{
+    if (dark != o.dark) return false;
+    for (size_t i = 0; i < THEME_COLOURS; i++)
+        if (colours[i] != o.colours[i]) return false;
+    return true;
+}
+
+std::string colourString(const Colour& c)
+{
+    if (c.none) return std::string();
+    if (c.theme != ThemeColour::None) return std::string("@") + themeColourName(c.theme);
+    static const char* const hex = "0123456789abcdef";
+    std::string s = "#";
+    for (uint8_t x : {c.r, c.g, c.b})
+    {
+        s += hex[x >> 4];
+        s += hex[x & 15];
+    }
+    if (c.a != 255)
+    {
+        s += hex[c.a >> 4];
+        s += hex[c.a & 15];
+    }
+    return s;
+}
+
+json::Value themeValue(const Theme& theme)
+{
+    json::Value v = json::Value::object();
+    v.set("dark", json::Value::of(theme.dark));
+    for (size_t i = 0; i < THEME_COLOURS; i++)
+        v.set(THEME_NAMES[i], json::Value::of(colourString(theme.colours[i])));
+    return v;
+}
+
 bool parseColour(const json::Value& v, Colour& out)
 {
     out = Colour();
@@ -434,6 +503,11 @@ bool parseColour(const json::Value& v, Colour& out)
     }
     if (!v.isString()) return false;
     const std::string& s = v.string;
+    if (!s.empty() && s[0] == '@')
+    {
+        out.theme = themeColourNamed(s.substr(1));
+        return out.theme != ThemeColour::None;
+    }
     if (s.empty() || s[0] != '#') return false;
     std::vector<int> d;
     for (size_t i = 1; i < s.size(); i++)

@@ -81,6 +81,7 @@ Result:
 | `max_data` | object | `broadcast` and `session`: the most bytes of `data` one `send` may carry on each path (below) |
 | `seals` | boolean | Whether it may send sealed (Sealed sends, below): its manifest asks for seals and the operator lets it |
 | `tabs` | boolean | Whether this Ragtime shows plugins' tabs (Tabs, below). A Ragtime without them leaves it out |
+| `theme` | object | Light or dark, and the theme's colours (Light and dark, below) |
 
 An `api` Ragtime doesn't speak gets error `-32003`, and Ragtime says so
 in Settings > Plugins. An `app` other than the manifest's gets `-32004`.
@@ -394,8 +395,11 @@ rest of Ragtime. A tab has, each part optional:
   which works out what they meant.
 
 A tab with no canvas gives its side column all the room, for a plugin
-whose tab is a list. Every tab has a ✕ at its top right: the operator
-closes it there, and the plugin hears `tab.closed`.
+whose tab is a list. A plugin's tab has an [x] on the tab itself, as
+Search's has (Ragtime's own three have none), and a middle click on the
+tab closes it too: the operator closes it there, and the plugin hears
+`tab.closed`. Ragtime draws its tab strip itself, the same on Linux,
+Windows and the Mac, since no platform's own tabs have a close button.
 
 ### Opening one: `tab.open`, `tab.update`, `tab.close`
 
@@ -454,8 +458,9 @@ it until the plugin lays the control out again.
 When a layer of a canvas needs a picture (the tab is first shown, the
 canvas changes size, or the plugin asked with `tab.refresh`), Ragtime
 sends `tab.paint` (request): `tab`, `layer`, `width` and `height` (the
-layer's size, in the units pointer events use) and `scale` (screen
-pixels per unit, more than 1 on a HiDPI screen). The plugin answers
+layer's size, in the units pointer events use), `scale` (screen
+pixels per unit, more than 1 on a HiDPI screen) and `theme` (Light and
+dark, below). The plugin answers
 `{"ops": [...]}`, the drawing, and Ragtime keeps it for that layer and
 replays it whenever the window repaints, until the next. Only one paint
 of a layer is asked at a time: one asked for meanwhile waits for the
@@ -471,8 +476,10 @@ one above.
 
 Each op is a list, its name first. Coordinates are in the layer's
 units, from its top left; numbers are JSON numbers. A colour is
-`"#rgb"`, `"#rrggbb"` or `"#rrggbbaa"` (the last pair its opacity), or
-`null` for none.
+`"#rgb"`, `"#rrggbb"` or `"#rrggbbaa"` (the last pair its opacity), a
+theme colour's name such as `"@text"` (Light and dark, below), or
+`null` for none. The same goes for a canvas's `background` and a
+choice's swatches.
 
 | Op | Draws or sets |
 | --- | --- |
@@ -500,6 +507,34 @@ a side; all of a plugin's pictures together are 16 MB at most. The same
 id again replaces it. `tab.measure` (request) says how big words come
 out: `font` (`{"size", "bold", "italic", "family"}`) and `texts`, a
 list of 200 at most, answered by `{"sizes": [[width, height], ...]}`.
+
+### Light and dark: `theme`, `theme.changed`
+
+The operator may run Ragtime light or dark (the button at the status
+bar's right, or the system's own setting), and a plugin's drawing
+should sit well in either. Ragtime tells it the theme in the `hello`
+answer and in every `tab.paint`, as `theme`:
+
+| Field | Meaning |
+| --- | --- |
+| `dark` | `true` when the theme is dark |
+| `window`, `text` | A list's or a text field's background, and its text |
+| `face`, `face_text` | The tab's own background, and its labels |
+| `grey` | Greyed text |
+| `highlight`, `highlight_text` | A selection, and the text on it |
+
+Each colour is `"#rrggbb"`. When the theme changes, Ragtime sends
+`theme.changed` (notification) with `theme`, and asks again for every
+layer painted, so a plugin that picks its colours from `theme` needs
+nothing more.
+
+Simpler still, a plugin may name a theme colour wherever it gives one:
+`"@window"`, `"@text"`, `"@face"`, `"@face_text"`, `"@grey"`,
+`"@highlight"` or `"@highlight_text"`. Ragtime fills in the theme's
+colour as it draws, so those follow the theme at once, before the
+plugin has painted again. A name Ragtime doesn't know is refused as a
+bad colour is. A whiteboard keeps its white paper either way, and
+draws the frame round it in `"@face"`.
 
 ### The mouse and keys: `tab.pointer`, `tab.key`
 
@@ -709,8 +744,9 @@ The handlers, each a decorator (several may share one event):
 | `on_window_raise` | | `window.raise`: show the plugin's tab, opening it if need be |
 | `on_station` | `call`, `locator` | `station` |
 | `on_limits` | the new `max_data` (and `seals` has been set) | `limits` |
+| `on_theme` | a `Theme`: `dark`, `window`, `text`, `face`, `face_text`, `grey`, `highlight`, `highlight_text`; also `plugin.theme` | `theme.changed` |
 | `on_shutdown` | | `shutdown`, or stdin closed |
-| `on_paint` | a `Canvas` (below) | `tab.paint`: draw on it, and the ops are the answer |
+| `on_paint` | a `Canvas` (below), with the theme it was asked in as `canvas.theme` | `tab.paint`: draw on it, and the ops are the answer |
 | `on_pointer` | a `Pointer`: `tab`, `what`, `button`, `x`, `y`, `wheel`, `shift`, `ctrl`, `alt` | `tab.pointer` |
 | `on_key` | a `Key`: `tab`, `key`, `text`, `shift`, `ctrl`, `alt`, `repeat` | `tab.key` |
 | `on_control` | `tab`, `control`, `value`, `what` | `tab.control` |
@@ -817,7 +853,9 @@ what)`, `find_control`, `close_tab`, `answer_ask(values)`, `cancel_ask`
 and `pick(item)`, and the air
 with `invoke_menu`, `raise_window`, `hear`, `start_session`,
 `end_session`, `hold` and `release`, `set_host`, `reject_next`,
-`set_station`, `set_room`, `set_seals`, `lose_next` (the pair misses
+`set_station`, `set_room`, `set_seals`, `set_theme(dark, **colours)`
+(the operator switches light or dark; `paint` then asks in that theme),
+`lose_next` (the pair misses
 the next messages; a sealed one reaches it repaired at its seal), `ping`
 and `shutdown`. `FakeRagtime(seals=True)` lets the plugin seal. Nothing moves by
 itself: `pump()` lets both ends handle what waits, and `advance(seconds)`
