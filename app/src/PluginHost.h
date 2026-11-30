@@ -117,6 +117,13 @@ public:
     void restart(const std::string& id);
     static const char* stateName(State state);
 
+    // Install plugin... and Uninstall (plugin::installFolder): the plugin
+    // with that id is stopped and forgotten first, and the plugins folder
+    // read again after. "" when done, else why not. `installed` is the
+    // id that went in.
+    std::string install(const std::string& source, std::string& installed);
+    std::string uninstall(const std::string& id, bool alsoData);
+
     // What the air brought, for the Switchboard.
     void burstSettled(uint64_t burst, bool sent, uint64_t nowMs);
     void sessionTransmitted(uint64_t id, uint64_t nowMs);
@@ -155,6 +162,9 @@ private:
     void tick();
     void start(Plugin& p, const std::string& why);
     void stop(Plugin& p, bool restartAfter);
+    // Ends its process now (a moment to go on its own first) and takes it
+    // off the list.
+    void forget(const std::string& id);
     void readOutput(Plugin& p, uint64_t nowMs);
     void logLine(Plugin& p, const std::string& line);
     void ended(Plugin& p, int status);

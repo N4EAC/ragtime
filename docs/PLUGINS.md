@@ -434,15 +434,27 @@ each one in Settings > Plugins. A new one starts switched off.
 | `url` | Where people can get it, shown with notices on a Ragtime without it |
 | `seals` | `true` if it sends some messages sealed (Sealed sends). Optional, default `false`: a sealed send from a plugin without it is refused |
 
-An installer (pip, pipx, uv) puts the program where it likes; the
-plugin then writes its own folder and `plugin.json` with the path to its
-own interpreter, so Ragtime never has to find "a Python". For the
+Settings > Plugins' **Install plugin...** takes a plugin's `plugin.json`,
+or a zip holding the plugin (at its top, or in the one folder there),
+and copies the plugin's folder to `plugins/<id>/`, leaving out
+`__pycache__`, `*.pyc` and `.git`. One already there with that id is
+stopped and replaced; what it saved, in its data folder (below), stays.
+A Python plugin (`run` starting with `python3`, `python` or `py`) with
+no `ragtime_plugin` package beside its program gets the one next to its
+folder or a folder further up, as in Ragtime's source, where the plugins
+sit in `plugins/python/` beside the package. **Uninstall...** asks, stops
+the plugin and removes its folder, and removes its data folder too only
+when that box is ticked. Settings > Plugins also reads the plugins
+folder each time it opens, so a folder put there by hand (Open the
+plugins folder shows where) appears without a restart.
+
+An installer (pip, pipx, uv) may instead put the program where it likes;
+the plugin then writes its own folder and `plugin.json` with the path to
+its own interpreter, so Ragtime never has to find "a Python". For the
 Python plugins in Ragtime's source, `plugins/python/install.py FOLDER`
-does that: it copies the plugin's folder into the plugins folder (or
-`--config FILE`'s), puts the `ragtime_plugin` package beside it, and
-sets `run` to the Python that ran it. Settings > Plugins looks for new
-folders each time it opens, and Open the plugins folder there shows
-where they go.
+is the terminal's way: it copies the plugin as Install plugin... does
+(or into `--config FILE`'s plugins folder), and sets `run` to the Python
+that ran it.
 
 For working on a plugin, `ragtime --plugin FOLDER` runs the plugin in
 that folder as if installed and switched on, for that run only.

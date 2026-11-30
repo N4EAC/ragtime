@@ -83,14 +83,15 @@ layer on Globus.
 
 Telautograph needs Python 3.8 or later with tkinter (Debian and Ubuntu:
 `sudo apt install python3-tk`; the python.org installers for Windows
-and the Mac include it). From Ragtime's source tree:
+and the Mac include it). In Ragtime, open Settings > Plugins, press
+Install plugin... and pick `plugins/python/telautograph/plugin.json` in
+Ragtime's source tree; or, from a terminal there:
 
     python3 plugins/python/install.py plugins/python/telautograph
 
-It goes into Ragtime's plugins folder, with the `ragtime_plugin`
-package beside it and its `plugin.json` set to run that Python. In
-Ragtime, open Settings > Plugins and tick Telautograph. It starts the
-first time its submenu is used: right-click any callsign, then
+Either puts it in Ragtime's plugins folder with the `ragtime_plugin`
+package beside it. Tick Telautograph in Settings > Plugins. It starts
+the first time its submenu is used: right-click any callsign, then
 Telautograph > New board... Installing again updates it and keeps its
 boards.
 

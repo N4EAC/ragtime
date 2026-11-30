@@ -28,6 +28,7 @@ ragtime_test(ragtime_data2g_link_test Data2GLinkTest.cpp)
 ragtime_test(ragtime_protocol_test ProtocolTest.cpp)
 ragtime_test(ragtime_plugin_test PluginTest.cpp)
 ragtime_test(ragtime_plugin_air_test PluginAirTest.cpp)
+ragtime_test(ragtime_plugin_install_test PluginInstallTest.cpp)
 ragtime_test(ragtime_tictactoe_test TicTacToeTest.cpp)
 ragtime_test(ragtime_telautograph_bot_test TelautographBotTest.cpp)
 
