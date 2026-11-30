@@ -560,6 +560,53 @@ void testOutboxBudget()
     quiet.submit(bytes(1), c, t + 32000);
     CHECK_EQ(quiet.release(c, t + 32000).size(), (size_t)1);
 
+    // A game: the far end's moves, sent to us by name, are answered at
+    // once, move after move, with the operator present; each pays its
+    // airtime all the same.
+    Outbox game(limits);
+    game.setAirtime([](size_t) { return 0.5; });
+    game.operatorActive(0);
+    uint64_t g = 60000;
+    for (int move = 0; move < 4; move++)
+    {
+        uint64_t at = g + (uint64_t)move * 5000;
+        game.heardForMe(at, true);
+        game.submit(bytes(1), c, at + 1000);
+        CHECK_EQ(game.release(c, at + 1000).size(), (size_t)1);
+    }
+    CHECK(std::fabs(game.secondsLeft(g + 20000) - (limits.seconds - 2.0)) < 1e-9);
+    // A broadcast to nobody in particular is no move of ours to answer,
+    // and an answer sent 10 s or more after the move is unprompted.
+    Outbox open(limits);
+    open.setAirtime([](size_t) { return 0.5; });
+    open.operatorActive(0);
+    open.heardForMe(g, false);
+    open.submit(bytes(1), c, g + 1000);
+    CHECK_EQ(open.release(c, g + 1000).size(), (size_t)1);
+    open.heardForMe(g + 2000, false);
+    open.submit(bytes(1), c, g + 3000);
+    CHECK(open.release(c, g + 3000).empty());
+    Outbox late(limits);
+    late.setAirtime([](size_t) { return 0.5; });
+    late.operatorActive(0);
+    late.submit(bytes(1), c, g);
+    CHECK_EQ(late.release(c, g).size(), (size_t)1);
+    late.heardForMe(g + 1000, true);
+    late.submit(bytes(1), c, g + 1000 + limits.promptedMs);
+    CHECK(late.release(c, g + 1000 + limits.promptedMs).empty());
+    // With the operator away, answers keep the 30 s gap.
+    Outbox away(limits);
+    away.setAirtime([](size_t) { return 0.5; });
+    away.operatorActive(0);
+    uint64_t gone = limits.presentMs + 1000;
+    away.heardForMe(gone, true);
+    away.submit(bytes(1), c, gone + 500);
+    CHECK_EQ(away.release(c, gone + 500).size(), (size_t)1);
+    away.heardForMe(gone + 2000, true);
+    away.submit(bytes(1), c, gone + 2500);
+    CHECK(away.release(c, gone + 2500).empty());
+    CHECK_EQ(away.release(c, gone + 500 + limits.unpromptedGapMs).size(), (size_t)1);
+
     // Stopping rejects what hasn't gone.
     Outbox stopping;
     stopping.operatorActive(0);

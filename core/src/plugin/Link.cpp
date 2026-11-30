@@ -562,7 +562,8 @@ void Link::heard(const Heard& h, uint64_t nowMs)
     while (heardOrder_.size() > HEARD_REMEMBERED) heardOrder_.pop_front();
 
     bool forMe = h.app.to.empty() || h.app.to == station_.call;
-    if (forMe && h.header.callsign != station_.call) outbox_.heardForMe(nowMs);
+    if (forMe && h.header.callsign != station_.call)
+        outbox_.heardForMe(nowMs, !h.app.to.empty() || h.path == Path::Session);
     json::Value v = obj();
     v.set("path", json::Value::of(pathName(h.path)));
     v.set("from", json::Value::of(h.header.callsign));
