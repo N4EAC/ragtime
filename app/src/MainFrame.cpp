@@ -66,6 +66,7 @@
 #include "SearchPage.h"
 #include "SessionPage.h"
 #include "SettingsDialog.h"
+#include "Spelling.h"
 #include "StationList.h"
 #include "Theme.h"
 #include "Thresholds.h"
@@ -519,6 +520,8 @@ void MainFrame::buildMenus()
                      "Lets Ragtime send and key the rig again after the SWR went over 3:1");
     settings->Append(ID_GEARSHIFT, "&Gearshift...\tCtrl+G");
     settings->AppendCheckItem(ID_NARROW, "&500 Hz only\tCtrl+5");
+    settings->AppendSeparator();
+    Spelling::get().addMenu(this, settings);
 
     auto* help = new wxMenu;
     help->Append(ID_SAVE_REPORT, "Save a &report...",

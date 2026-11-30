@@ -182,6 +182,8 @@ private:
     // The review's next page back, put in front: how many rows came.
     size_t reviewOlder();
     void send();
+    // The ham phrases and misspelled words in the entry line, marked.
+    void showPhrases();
     void showMenu(int row);
     void rebuild(uint64_t nowMs);
     void refreshQueue();
