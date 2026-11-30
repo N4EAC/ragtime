@@ -8,6 +8,7 @@
 
 #include "Check.h"
 #include "ragtime/plugin/Install.h"
+#include "ragtime/plugin/Manifest.h"
 
 namespace fs = std::filesystem;
 using namespace ragtime;
@@ -141,6 +142,76 @@ void testFindPluginFolder()
     CHECK_EQ(plugin::findPluginFolder(root.string()), std::string());    // two: which?
 }
 
+void testCommits()
+{
+    const std::string A = "da438c7e0f1b2a3c4d5e6f708192a3b4c5d6e7f8";
+    const std::string B = "0123456789abcdef0123456789abcdef01234567";
+    CHECK(plugin::validCommit("da43"));
+    CHECK(plugin::validCommit(A));
+    CHECK(!plugin::validCommit("da4"));
+    CHECK(!plugin::validCommit(A + "0"));
+    CHECK(!plugin::validCommit("da438cz"));
+    CHECK_EQ(plugin::shortCommit(A), std::string("da438c7"));
+    CHECK_EQ(plugin::describe("Tank Wars", "3.0-beta", A), std::string("Tank Wars 3.0-beta (da438c7)"));
+    CHECK_EQ(plugin::describe("Tank Wars", "3.0-beta", ""), std::string("Tank Wars 3.0-beta"));
+    CHECK_EQ(plugin::describe("", "3.0", A), std::string("3.0 (da438c7)"));
+
+    plugin::Manifest m;
+    std::string error;
+    std::string text = manifest("tanks", "3.0-beta");
+    CHECK(plugin::parseManifest(text.substr(0, 1) + "\"commit\":\"DA438C7\"," + text.substr(1), m, error));
+    CHECK_EQ(m.commit, std::string("da438c7"));
+    CHECK(!plugin::parseManifest(text.substr(0, 1) + "\"commit\":\"main\"," + text.substr(1), m, error));
+    CHECK(!plugin::parseManifest(text.substr(0, 1) + "\"commit\":7," + text.substr(1), m, error));
+
+    // A checkout's HEAD: on a branch, in packed-refs, detached, and a worktree's .git file.
+    fs::path repo = scratch("git-repo");
+    put(repo / ".git" / "HEAD", "ref: refs/heads/main\n");
+    put(repo / ".git" / "refs" / "heads" / "main", A + "\n");
+    put(repo / "plugins" / "tanks" / "plugin.json", text);
+    CHECK_EQ(plugin::gitCommit((repo / "plugins" / "tanks").string()), A);
+    put(repo / ".git" / "HEAD", "ref: refs/heads/packed\n");
+    put(repo / ".git" / "packed-refs", "# pack-refs with: peeled fully-peeled sorted\n" + B + " refs/heads/packed\n");
+    CHECK_EQ(plugin::gitCommit((repo / "plugins").string()), B);
+    put(repo / ".git" / "HEAD", B + "\n");
+    CHECK_EQ(plugin::gitCommit(repo.string()), B);
+    put(repo / ".git" / "HEAD", "ref: refs/heads/gone\n");
+    CHECK_EQ(plugin::gitCommit(repo.string()), std::string());
+
+    fs::path tree = scratch("git-worktree");
+    put(repo / ".git" / "HEAD", "ref: refs/heads/main\n");
+    put(repo / ".git" / "worktrees" / "wt" / "HEAD", "ref: refs/heads/main\n");
+    put(repo / ".git" / "worktrees" / "wt" / "commondir", "../..\n");
+    put(tree / ".git", "gitdir: " + (repo / ".git" / "worktrees" / "wt").string() + "\n");
+    put(tree / "tanks" / "plugin.json", text);
+    CHECK_EQ(plugin::gitCommit((tree / "tanks").string()), A);
+
+    // Installed from the checkout: plugin.json gets the commit, the rest kept.
+    fs::path plugins = scratch("git-plugins");
+    plugin::Installed done;
+    CHECK(plugin::installFolder((repo / "plugins" / "tanks").string(), plugins.string(), done, error));
+    CHECK(done.stamped);
+    CHECK_EQ(done.manifest.commit, A);
+    CHECK(plugin::parseManifest(read(plugins / "tanks" / "plugin.json"), m, error));
+    CHECK_EQ(m.commit, A);
+    CHECK_EQ(m.version, std::string("3.0-beta"));
+    // One that names its own commit keeps it.
+    put(repo / "plugins" / "own" / "plugin.json",
+        "{\"commit\":\"" + B + "\"," + manifest("own", "1").substr(1));
+    CHECK(plugin::installFolder((repo / "plugins" / "own").string(), plugins.string(), done, error));
+    CHECK(!done.stamped);
+    CHECK_EQ(done.manifest.commit, B);
+    // Outside any checkout: none.
+    fs::path loose = scratch("git-loose");
+    put(loose / "plain" / "plugin.json", manifest("plain", "1"));
+    if (plugin::gitCommit(loose.string()).empty())     // the temp folder isn't in a checkout
+    {
+        CHECK(plugin::installFolder((loose / "plain").string(), plugins.string(), done, error));
+        CHECK(!done.stamped);
+        CHECK(done.manifest.commit.empty());
+    }
+}
+
 } // namespace
 
 int main()
@@ -149,5 +220,6 @@ int main()
     testNotAPythonPlugin();
     testRefused();
     testFindPluginFolder();
+    testCommits();
     return ragtime_test::finish();
 }

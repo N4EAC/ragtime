@@ -1,6 +1,7 @@
 #include "ragtime/plugin/Link.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <utility>
 
@@ -204,6 +205,7 @@ void Link::setConditions(const Conditions& conditions, const std::string& mode, 
 void Link::onLine(const std::string& line, uint64_t nowMs)
 {
     if (line.empty()) return;
+    lastNowMs_ = nowMs;
     Message m = parseMessage(line);
     switch (m.kind)
     {
@@ -270,6 +272,7 @@ void Link::handleRequest(const Message& m, uint64_t nowMs)
         answer(m.id, obj());
         setConditions(conditions_, mode_, nowMs);
     }
+    else if (m.method.compare(0, 4, "tab.") == 0) tabMethod(m, nowMs, true);
     else refuse(m.id, METHOD_NOT_FOUND, "no method " + m.method);
 }
 
@@ -283,12 +286,22 @@ void Link::handleNotification(const Message& m, uint64_t nowMs)
         outbox_.operatorActive(nowMs);
         setConditions(conditions_, mode_, nowMs);
     }
+    else if (m.method.compare(0, 4, "tab.") == 0 && (m.params.isNull() || m.params.isObject()))
+    {
+        tabMethod(m, nowMs, false);
+    }
 }
 
 void Link::handleAnswer(const Message& m)
 {
     if (!m.id.isNumber()) return;
     uint64_t id = (uint64_t)m.id.number;
+    if (paintAsked_.count(id) != 0)
+    {
+        pending_.erase(id);
+        painted(id, m, lastNowMs_);
+        return;
+    }
     auto it = pending_.find(id);
     if (it == pending_.end()) return;
     std::string method = it->second;
@@ -342,6 +355,16 @@ void Link::hello(const Message& m)
     }
     if (const std::string* name = m.params.stringAt("name")) name_ = *name;
     if (const std::string* version = m.params.stringAt("version")) version_ = *version;
+    commit_.clear();
+    if (const std::string* commit = m.params.stringAt("commit"))
+    {
+        if (!validCommit(*commit))
+        {
+            refuse(m.id, INVALID_PARAMS, "commit must be a git commit: 4 to 40 hex digits");
+            return;
+        }
+        for (char c : *commit) commit_ += (char)std::tolower((unsigned char)c);
+    }
     if (name_.empty()) name_ = manifest_.name;
     updateRoom();
     started_ = true;
@@ -354,7 +377,16 @@ void Link::hello(const Message& m)
     r.set("locator", json::Value::of(station_.locator));
     r.set("max_data", maxDataValue());
     r.set("seals", json::Value::of(outbox_.seals()));
+    // It has tabs (docs/PLUGINS.md, "Tabs").
+    r.set("tabs", json::Value::of(true));
     answer(m.id, r);
+}
+
+bool Link::commitDiffers() const
+{
+    if (commit_.empty() || manifest_.commit.empty()) return false;
+    size_t n = std::min(commit_.size(), manifest_.commit.size());
+    return commit_.compare(0, n, manifest_.commit, 0, n) != 0;
 }
 
 void Link::send(const Message& m, uint64_t nowMs)
@@ -627,6 +659,352 @@ void Link::tick(uint64_t nowMs)
     }
     // The budget and presence change with time alone.
     setConditions(conditions_, mode_, nowMs);
+}
+
+// --- Tabs ---------------------------------------------------------------------
+
+void Link::tabMethod(const Message& m, uint64_t nowMs, bool isRequest)
+{
+    const json::Value& p = m.params;
+    std::string tab = p.isObject() && p.stringAt("tab") != nullptr ? *p.stringAt("tab") : std::string();
+    std::string error;
+    json::Value result = obj();
+    bool deferred = false;      // answered later: a form or a popup
+    if (m.method == "tab.open")
+    {
+        bool opened = false;
+        error = tabOpen(p, opened);
+    }
+    else if (m.method == "tab.update")
+    {
+        error = tabUpdate(p);
+    }
+    else if (m.method == "tab.close")
+    {
+        if (tabs_.erase(tab) == 0) error = "no tab " + tab;
+        else
+        {
+            for (auto it = paints_.begin(); it != paints_.end();)
+                it = it->first.first == tab ? paints_.erase(it) : std::next(it);
+            if (callbacks_.tabGone) callbacks_.tabGone(tab);
+        }
+    }
+    else if (m.method == "tab.refresh")
+    {
+        auto it = tabs_.find(tab);
+        std::vector<std::string> layers;
+        if (it == tabs_.end()) error = "no tab " + tab;
+        else if (const json::Value* list = p.arrayAt("layers"))
+        {
+            for (const json::Value& l : list->items)
+            {
+                const auto& known = it->second.canvas.layers;
+                if (l.isString() && std::find(known.begin(), known.end(), l.string) != known.end())
+                    layers.push_back(l.string);
+                else error = "no such layer";
+            }
+        }
+        if (error.empty() && callbacks_.tabRefresh) callbacks_.tabRefresh(tab, layers);
+    }
+    else if (m.method == "tab.image")
+    {
+        const std::string* id = p.stringAt("image");
+        const std::string* png = p.stringAt("png");
+        std::vector<uint8_t> bytes;
+        if (id == nullptr || !validTabId(*id)) error = "image needs an id";
+        else if (png == nullptr || !base64Decode(*png, bytes) || bytes.empty()) error = "png isn't base64";
+        else if (bytes.size() > MAX_IMAGE_BYTES) error = "a picture is 2 MB at most";
+        else
+        {
+            size_t total = bytes.size();
+            for (const auto& [other, size] : images_)
+                if (other != *id) total += size;
+            if (total > MAX_IMAGES_BYTES) error = "a plugin's pictures are 16 MB at most";
+            else
+            {
+                error = callbacks_.image ? callbacks_.image(*id, bytes) : std::string("no pictures here");
+                if (error.empty()) images_[*id] = bytes.size();
+            }
+        }
+    }
+    else if (m.method == "tab.ask" || m.method == "tab.popup")
+    {
+        if (!isRequest) error = m.method + " wants an answer: send it as a request";
+        else if (!tab.empty() && tabs_.count(tab) == 0) error = "no tab " + tab;
+        else if (asks_.size() >= MAX_ASKS) error = "busy: " + std::to_string(MAX_ASKS) + " are up already";
+        else if (m.method == "tab.ask")
+        {
+            Form form;
+            if (parseForm(p, form, error) && callbacks_.ask)
+            {
+                uint64_t token = nextToken_++;
+                asks_[token] = m.id;
+                deferred = true;
+                callbacks_.ask(token, tab, form);
+            }
+            else if (error.empty()) error = "no forms here";
+        }
+        else
+        {
+            std::vector<PopupItem> items;
+            const json::Value* list = p.arrayAt("items");
+            if (list == nullptr) error = "popup needs items";
+            else if (parsePopup(*list, items, error) && callbacks_.popup)
+            {
+                uint64_t token = nextToken_++;
+                asks_[token] = m.id;
+                deferred = true;
+                callbacks_.popup(token, tab, items);
+            }
+            else if (error.empty()) error = "no popups here";
+        }
+    }
+    else if (m.method == "tab.measure")
+    {
+        FontSpec font;
+        const json::Value* texts = p.arrayAt("texts");
+        if (!isRequest) error = "tab.measure wants an answer: send it as a request";
+        else if (!p.isObject() || p.member("font") == nullptr || !parseFontSpec(*p.member("font"), font))
+            error = "measure needs a font: {size, bold, italic, family}";
+        else if (texts == nullptr || texts->items.size() > MAX_MEASURE) error = "measure needs texts, 200 at most";
+        else
+        {
+            std::vector<std::string> words;
+            for (const json::Value& t : texts->items)
+                words.push_back(t.isString() ? (t.string.size() > 4000 ? t.string.substr(0, 4000) : t.string)
+                                             : std::string());
+            std::vector<std::pair<double, double>> sizes =
+                callbacks_.measure ? callbacks_.measure(font, words) : std::vector<std::pair<double, double>>();
+            if (sizes.size() != words.size()) error = "can't measure here";
+            json::Value list = json::Value::array();
+            for (const auto& [w, h] : sizes)
+            {
+                json::Value one = json::Value::array();
+                one.push(json::Value::of(w));
+                one.push(json::Value::of(h));
+                list.push(one);
+            }
+            result.set("sizes", list);
+        }
+    }
+    else if (m.method == "tab.bell")
+    {
+        if (callbacks_.bell) callbacks_.bell();
+    }
+    else
+    {
+        if (isRequest) refuse(m.id, METHOD_NOT_FOUND, "no method " + m.method);
+        return;
+    }
+    (void)nowMs;
+    if (deferred) return;
+    if (isRequest)
+    {
+        if (error.empty()) answer(m.id, result);
+        else refuse(m.id, INVALID_PARAMS, error);
+    }
+    else if (!error.empty())
+    {
+        problem_ = m.method + ": " + error;
+    }
+}
+
+std::string Link::tabOpen(const json::Value& p, bool& opened)
+{
+    const std::string* tab = p.isObject() ? p.stringAt("tab") : nullptr;
+    if (tab == nullptr || !validTabId(*tab)) return "a tab needs an id: letters, digits and -_.: (32 at most)";
+    TabLayout layout;
+    std::string error;
+    if (!parseLayout(p, layout, error)) return error;
+    auto it = tabs_.find(*tab);
+    opened = it == tabs_.end();
+    if (opened && tabs_.size() >= MAX_TABS) return "a plugin has 8 tabs at most";
+    bool focus = p.boolAt("focus").value_or(opened);
+    tabs_[*tab] = layout;
+    if (!opened)
+    {
+        // Layers it no longer has are forgotten.
+        for (auto pit = paints_.begin(); pit != paints_.end();)
+        {
+            const auto& layers = layout.canvas.layers;
+            bool gone = pit->first.first == *tab
+                        && std::find(layers.begin(), layers.end(), pit->first.second) == layers.end();
+            pit = gone ? paints_.erase(pit) : std::next(pit);
+        }
+    }
+    if (callbacks_.tabChanged) callbacks_.tabChanged(*tab, tabs_[*tab], opened, focus);
+    return std::string();
+}
+
+std::string Link::tabUpdate(const json::Value& p)
+{
+    const std::string* tab = p.isObject() ? p.stringAt("tab") : nullptr;
+    if (tab == nullptr) return "which tab?";
+    auto it = tabs_.find(*tab);
+    if (it == tabs_.end()) return "no tab " + *tab;
+    std::string error;
+    if (!applyUpdate(p, it->second, error)) return error;
+    if (callbacks_.tabChanged) callbacks_.tabChanged(*tab, it->second, false, p.boolAt("focus").value_or(false));
+    return std::string();
+}
+
+void Link::paint(const std::string& tab, const std::string& layer, double width, double height, double scale,
+                 uint64_t nowMs)
+{
+    if (!started_ || stopping_ || tabs_.count(tab) == 0) return;
+    LayerPaint& lp = paints_[{tab, layer}];
+    lp.width = width, lp.height = height, lp.scale = scale;
+    if (lp.asked != 0 && nowMs - lp.askedMs < PAINT_WAIT_MS)
+    {
+        lp.again = true;
+        return;
+    }
+    sendPaint(tab, layer, nowMs);
+}
+
+void Link::sendPaint(const std::string& tab, const std::string& layer, uint64_t nowMs)
+{
+    LayerPaint& lp = paints_[{tab, layer}];
+    if (lp.asked != 0) paintAsked_.erase(lp.asked);
+    json::Value v = obj();
+    v.set("tab", json::Value::of(tab));
+    v.set("layer", json::Value::of(layer));
+    v.set("width", json::Value::of(lp.width));
+    v.set("height", json::Value::of(lp.height));
+    v.set("scale", json::Value::of(lp.scale));
+    lp.again = false;
+    lp.askedMs = nowMs;
+    lp.asked = request("tab.paint", v);
+    paintAsked_[lp.asked] = {tab, layer};
+}
+
+void Link::painted(uint64_t id, const Message& m, uint64_t nowMs)
+{
+    auto asked = paintAsked_.find(id);
+    std::pair<std::string, std::string> key = asked->second;
+    paintAsked_.erase(asked);
+    auto lp = paints_.find(key);
+    if (lp == paints_.end() || lp->second.asked != id) return;     // the tab or layer went meanwhile
+    lp->second.asked = 0;
+    std::vector<PaintOp> ops;
+    if (m.kind == Message::Kind::Error)
+    {
+        problem_ = "its paint of " + key.first + " failed: " + m.errorMessage;
+    }
+    else
+    {
+        const json::Value* list = m.result.isObject() ? m.result.arrayAt("ops") : nullptr;
+        std::string error;
+        if (list == nullptr) problem_ = "its paint of " + key.first + " gave no ops";
+        else if (!parsePaint(*list, ops, error)) problem_ = "its paint of " + key.first + ": " + error;
+    }
+    if (callbacks_.painted) callbacks_.painted(key.first, key.second, std::move(ops));
+    if (lp->second.again) sendPaint(key.first, key.second, nowMs);
+}
+
+void Link::touched(uint64_t nowMs)
+{
+    outbox_.operatorActive(nowMs);
+    setConditions(conditions_, mode_, nowMs);
+}
+
+void Link::pointer(const std::string& tab, const PointerEvent& e, uint64_t nowMs)
+{
+    if (!started_ || stopping_ || tabs_.count(tab) == 0) return;
+    if (e.what != "move" && e.what != "leave") touched(nowMs);
+    json::Value v = obj();
+    v.set("tab", json::Value::of(tab));
+    v.set("what", json::Value::of(e.what));
+    static const char* const buttons[] = {"", "left", "middle", "right"};
+    v.set("button", json::Value::of(std::string(e.button >= 1 && e.button <= 3 ? buttons[e.button] : "")));
+    v.set("x", json::Value::of(e.x));
+    v.set("y", json::Value::of(e.y));
+    if (e.what == "wheel") v.set("wheel", json::Value::of(e.wheel));
+    v.set("shift", json::Value::of(e.shift));
+    v.set("ctrl", json::Value::of(e.ctrl));
+    v.set("alt", json::Value::of(e.alt));
+    notify("tab.pointer", v);
+}
+
+void Link::key(const std::string& tab, const KeyEvent& e, uint64_t nowMs)
+{
+    if (!started_ || stopping_ || tabs_.count(tab) == 0) return;
+    touched(nowMs);
+    json::Value v = obj();
+    v.set("tab", json::Value::of(tab));
+    v.set("key", json::Value::of(e.key));
+    if (!e.text.empty()) v.set("text", json::Value::of(e.text));
+    v.set("shift", json::Value::of(e.shift));
+    v.set("ctrl", json::Value::of(e.ctrl));
+    v.set("alt", json::Value::of(e.alt));
+    v.set("repeat", json::Value::of(e.repeat));
+    notify("tab.key", v);
+}
+
+void Link::control(const std::string& tab, const std::string& id, const json::Value& value, uint64_t nowMs,
+                   const std::string& what)
+{
+    auto it = tabs_.find(tab);
+    if (!started_ || stopping_ || it == tabs_.end()) return;
+    touched(nowMs);
+    // The operator's choice is kept, so a layout sent again before the
+    // plugin hears of it shows it still.
+    for (std::vector<Control>* row : {&it->second.toolbar, &it->second.side, &it->second.bottom})
+    {
+        for (Control& c : *row)
+        {
+            if (c.id != id) continue;
+            if (c.kind == Control::Kind::Choice && value.isString()) c.value = value.string;
+            if (c.kind == Control::Kind::Check && value.isBool()) c.checked = value.boolean;
+            if (c.kind == Control::Kind::Slider && value.isNumber()) c.number = value.number;
+            if (c.kind == Control::Kind::List && value.isString()) c.value = value.string;
+        }
+    }
+    json::Value v = obj();
+    v.set("tab", json::Value::of(tab));
+    v.set("control", json::Value::of(id));
+    v.set("value", value);
+    if (!what.empty()) v.set("what", json::Value::of(what));
+    notify("tab.control", v);
+}
+
+void Link::closeTab(const std::string& tab, uint64_t nowMs)
+{
+    if (tabs_.erase(tab) == 0) return;
+    for (auto it = paints_.begin(); it != paints_.end();)
+        it = it->first.first == tab ? paints_.erase(it) : std::next(it);
+    if (!started_ || stopping_) return;
+    touched(nowMs);
+    json::Value v = obj();
+    v.set("tab", json::Value::of(tab));
+    notify("tab.closed", v);
+}
+
+void Link::answerAsk(uint64_t token, const std::optional<json::Value>& values, uint64_t nowMs)
+{
+    auto it = asks_.find(token);
+    if (it == asks_.end()) return;
+    json::Value id = it->second;
+    asks_.erase(it);
+    if (!started_ || stopping_) return;
+    touched(nowMs);
+    json::Value r = obj();
+    if (values) r.set("values", *values);
+    else r.set("cancelled", json::Value::of(true));
+    answer(id, r);
+}
+
+void Link::answerPopup(uint64_t token, const std::string& item, uint64_t nowMs)
+{
+    auto it = asks_.find(token);
+    if (it == asks_.end()) return;
+    json::Value id = it->second;
+    asks_.erase(it);
+    if (!started_ || stopping_) return;
+    touched(nowMs);
+    json::Value r = obj();
+    r.set("item", item.empty() ? json::Value::null() : json::Value::of(item));
+    answer(id, r);
 }
 
 void Link::shutdown()

@@ -102,7 +102,7 @@ PluginsDialog::PluginsDialog(wxWindow* parent, PluginHost& host)
     list_ = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(720, 180)),
                            wxLC_REPORT | wxLC_SINGLE_SEL);
     list_->AppendColumn("Plugin", wxLIST_FORMAT_LEFT, FromDIP(160));
-    list_->AppendColumn("Version", wxLIST_FORMAT_LEFT, FromDIP(70));
+    list_->AppendColumn("Version", wxLIST_FORMAT_LEFT, FromDIP(120));
     list_->AppendColumn("App", wxLIST_FORMAT_RIGHT, FromDIP(50));
     list_->AppendColumn("State", wxLIST_FORMAT_LEFT, FromDIP(130));
     list_->AppendColumn("Problem", wxLIST_FORMAT_LEFT, FromDIP(300));
@@ -205,7 +205,11 @@ void PluginsDialog::refresh()
         std::string name = p.manifest.name.empty() ? p.manifest.id : p.manifest.name;
         if (p.dev) name += " (--plugin)";
         set((long)i, COL_NAME, utf8(name));
-        set((long)i, COL_VERSION, utf8(p.manifest.version));
+        // "3.0-beta (da438c7)": the commit its hello named, else plugin.json's.
+        std::string commit = p.link ? p.link->commit() : p.manifest.commit;
+        std::string version = ragtime::plugin::describe(std::string(), p.manifest.version, commit);
+        if (p.link && p.link->commitDiffers()) version += " *";
+        set((long)i, COL_VERSION, utf8(version));
         set((long)i, COL_APP, p.manifest.app != 0 ? wxString::Format("%u", (unsigned)p.manifest.app) : wxString());
         set((long)i, COL_STATE, PluginHost::stateName(p.state));
         set((long)i, COL_PROBLEM, utf8(p.problem));
@@ -232,6 +236,8 @@ void PluginsDialog::showPicked()
     {
         about = utf8(p->folder);
         if (!p->manifest.url.empty()) about += "   " + utf8(p->manifest.url);
+        if (!p->manifest.commit.empty()) about += "   commit " + utf8(p->manifest.commit);
+        if (p->link && p->link->commitDiffers()) about += ", but it says it is " + utf8(p->link->commit());
     }
     if (about_->GetLabel() != about) about_->SetLabel(about);
 
@@ -301,7 +307,8 @@ void PluginsDialog::installPicked()
     select(id);
     PluginHost::Plugin* p = host_.find(id);
     if (p == nullptr) return;
-    wxString what = utf8((p->manifest.name.empty() ? id : p->manifest.name) + " " + p->manifest.version);
+    wxString what = utf8(ragtime::plugin::describe(p->manifest.name.empty() ? id : p->manifest.name,
+                                                   p->manifest.version, p->manifest.commit));
     if (p->state == PluginHost::State::Broken)
         wxMessageBox("Installed " + what + ", but it can't run: " + utf8(p->problem) + ".", "Install plugin",
                      wxOK | wxICON_WARNING, this);

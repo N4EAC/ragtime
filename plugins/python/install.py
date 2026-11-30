@@ -43,6 +43,59 @@ def plugins_dir(config=None):
     return os.path.join(data_dir(), "plugins")
 
 
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def _full(commit):
+    return commit if commit and len(commit) == 40 and all(c in "0123456789abcdef" for c in commit) else None
+
+
+def git_commit(folder):
+    """The commit checked out in the git checkout holding `folder`, read
+    from git's files (no git run), or None: as Ragtime's Install plugin...
+    finds it."""
+    d = os.path.abspath(folder)
+    while True:
+        git = os.path.join(d, ".git")
+        if os.path.isdir(git):
+            git_dir = git
+            break
+        text = _read(git) if os.path.isfile(git) else None
+        if text is not None:
+            if not text.startswith("gitdir: "):
+                return None
+            git_dir = os.path.join(d, text[8:].strip())
+            break
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+    head = _read(os.path.join(git_dir, "HEAD"))
+    if not head:
+        return None
+    if not head.startswith("ref: "):
+        return _full(head)
+    ref = head[5:].strip()
+    common = git_dir
+    commondir = _read(os.path.join(git_dir, "commondir"))
+    if commondir:
+        common = os.path.join(git_dir, commondir)
+    for base in (git_dir, common):
+        found = _full(_read(os.path.join(base, *ref.split("/"))))
+        if found:
+            return found
+    for line in (_read(os.path.join(common, "packed-refs")) or "").splitlines():
+        parts = line.split(" ")
+        if len(parts) == 2 and parts[1] == ref and _full(parts[0]):
+            return parts[0]
+    return None
+
+
 def install(folder, plugins):
     """Copies the plugin in `folder` to `plugins`/<id>/; returns its
     manifest and where it went."""
@@ -57,9 +110,18 @@ def install(folder, plugins):
     shutil.copytree(folder, target, ignore=LEFT_OUT)
     shutil.copytree(PACKAGE, os.path.join(target, "ragtime_plugin"), ignore=LEFT_OUT)
     run = manifest.get("run") or []
+    changed = False
     if run and run[0] in PYTHONS:
         # This Python, by its full path: Ragtime never has to find one.
         manifest["run"] = [sys.executable] + run[1:]
+        changed = True
+    if not manifest.get("commit"):
+        # The commit it was built from, so Ragtime can say which build runs.
+        commit = git_commit(folder)
+        if commit:
+            manifest = dict([("commit", commit)] + list(manifest.items()))
+            changed = True
+    if changed:
         with open(os.path.join(target, "plugin.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
             f.write("\n")
@@ -80,13 +142,10 @@ def main(argv=None):
     except (OSError, ValueError) as e:
         print("Not installed: %s" % e, file=sys.stderr)
         return 1
-    print("Installed %s %s in %s" % (manifest.get("name", manifest["id"]), manifest.get("version", ""), target))
+    commit = manifest.get("commit")
+    print("Installed %s %s%s in %s" % (manifest.get("name", manifest["id"]), manifest.get("version", ""),
+                                       " (%s)" % commit[:7] if commit else "", target))
     print("In Ragtime, open Settings > Plugins and tick it to switch it on.")
-    try:
-        import tkinter  # noqa: F401
-    except ImportError:
-        print("This Python has no tkinter, so a plugin with windows (Telautograph) can't open them. "
-              "On Debian or Ubuntu: sudo apt install python3-tk", file=sys.stderr)
     return 0
 
 

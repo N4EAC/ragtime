@@ -2,6 +2,7 @@
 #define RAGTIME_REPORT_H
 
 #include <string>
+#include <vector>
 
 #include "ragtime/link/FlightRecorder.h"
 
@@ -14,6 +15,7 @@ struct ReportFacts
     std::string host;           // data2g-host's address
     std::string hostState;      // "Connected", "Reconnecting in 8 s"
     std::string lastError;      // why the last try failed
+    std::vector<std::string> plugins;   // "Telautograph 0.2.0 (da438c7), on, Running", one each
 };
 
 // Help > Save a report (docs/FLIGHT_RECORDER.md): asks where, then zips

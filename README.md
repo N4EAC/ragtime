@@ -333,8 +333,10 @@ the recording, at the spacing the tester saw (docs/FLIGHT_RECORDER.md).
 A plugin is a program of its own that sends and hears through Ragtime,
 such as Telautograph, the shared whiteboard
 ([plugins/python/telautograph](plugins/python/telautograph/README.md)).
-Plugins are Python for now, and need Python 3.8 or later; Telautograph
-also needs tkinter (`python3-tk` on Debian and Ubuntu). To install one,
+Plugins are Python for now, and need Python 3.8 or later and nothing
+else: a plugin shows itself in tabs of Ragtime's window, after Files,
+with Ragtime's own buttons and lists, and paints its own pictures there.
+To install one,
 open Settings > Plugins, press Install plugin... and pick its
 `plugin.json`, or a zip holding the plugin: for Telautograph,
 `plugins/python/telautograph/plugin.json` in this source tree. Ragtime
@@ -342,7 +344,8 @@ copies it into its plugins folder (`~/.local/share/ragtime/plugins` on
 Linux, `%APPDATA%\Ragtime\plugins` on Windows,
 `~/Library/Application Support/Ragtime/plugins` on a Mac). Tick it, and
 its submenu appears on every callsign's menu: right-click a station,
-then Telautograph > New board... Uninstall... there takes it out again,
+then Telautograph > New board..., and the board opens in a tab of its
+own. Uninstall... there takes it out again,
 after asking, and keeps what it saved unless you tick that away too.
 From a terminal, `python3 plugins/python/install.py
 plugins/python/telautograph` does the same copying (add `--config FILE`

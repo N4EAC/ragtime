@@ -7,6 +7,12 @@ a test play the operator (`invoke_menu`, `raise_window`) and the air
 (`hear`, `start_session`, `hold`). `pair(a, b)` joins two of them, so
 what one transmits the other hears, as two stations on the bench.
 
+It keeps the plugin's tabs as Ragtime would (`tabs`), checks their
+controls and the drawing the plugin paints as Ragtime checks them, and
+plays the operator on them: `paint` asks for a layer and gives back its
+ops, `pointer`, `key`, `control` and `close_tab` use the tab, and forms
+and popups wait in `asks` until `answer_ask` or `pick`.
+
     fake = FakeRagtime(call="AG7EW")
     plugin = make_my_plugin()
     fake.attach(plugin)
@@ -134,6 +140,13 @@ class FakeRagtime:
         self.errors = []         # (method, code) of requests refused
         self.answers = {}        # id of a request of ours -> result or error
 
+        # The plugin's tabs, as Ragtime keeps them.
+        self.tabs = {}           # tab id -> its layout (the params of tab.open, with updates)
+        self.refreshed = []      # (tab, [layers]) asked for by tab.refresh
+        self.images = {}         # image id -> PNG bytes
+        self.asks = []           # FakeAsk: forms and popups up, unanswered
+        self.bells = 0
+
         self._from_plugin = []
         self._deliver = None
         self._next_id = 1
@@ -223,10 +236,13 @@ class FakeRagtime:
             self.answers[rid] = msg.get("error") or msg.get("result")
             return
         rid = msg.get("id")
-        if rid is None:
-            return                       # a notification: Ragtime takes none from plugins
         method = msg["method"]
         p = msg.get("params") or {}
+        if rid is None:
+            # Ragtime takes notifications only for tabs.
+            if method.startswith("tab.") and self.started and isinstance(p, dict):
+                self._tab(None, method, p)
+            return
         if method != "hello" and not self.started:
             return self._refuse(rid, method, NOT_STARTED, "hello first")
         handler = {
@@ -240,6 +256,8 @@ class FakeRagtime:
             "session.request_call": self._request_call,
             "operator.active": self._operator_active,
         }.get(method)
+        if handler is None and method.startswith("tab."):
+            handler = lambda rid, p: self._tab(rid, method, p)     # noqa: E731
         if handler is None:
             return self._refuse(rid, method, METHOD_NOT_FOUND, "no such method")
         if not isinstance(p, dict):
@@ -263,6 +281,7 @@ class FakeRagtime:
             "locator": self.locator,
             "max_data": self.limits(),
             "seals": bool(self.seals),
+            "tabs": True,
         })
         self.notify("transport", self.transport())
 
@@ -380,6 +399,188 @@ class FakeRagtime:
     def _operator_active(self, rid, p):
         self.active += 1
         self._answer(rid, {})
+
+    # --- Tabs ---------------------------------------------------------------
+
+    def _tab(self, rid, method, p):
+        def fail(why):
+            if rid is not None:
+                self._refuse(rid, method, INVALID_PARAMS, why)
+            else:
+                self.errors.append((method, INVALID_PARAMS))
+
+        def ok(result=None):
+            if rid is not None:
+                self._answer(rid, {} if result is None else result)
+
+        tab = p.get("tab")
+        if method == "tab.open":
+            if not _valid_id(tab):
+                return fail("a tab needs an id")
+            why = _check_layout(p, new=True)
+            if why:
+                return fail(why)
+            if tab not in self.tabs and len(self.tabs) >= MAX_TABS:
+                return fail("8 tabs at most")
+            self.tabs[tab] = {k: v for k, v in p.items() if k not in ("tab", "focus")}
+            self.tabs[tab].setdefault("canvas", None)
+            return ok()
+        if method in ("tab.update", "tab.close", "tab.refresh") and tab not in self.tabs:
+            return fail("no tab %s" % tab)
+        if method == "tab.update":
+            why = _check_layout(p, new=False)
+            if why:
+                return fail(why)
+            for k, v in p.items():
+                if k not in ("tab", "focus"):
+                    self.tabs[tab][k] = v
+            return ok()
+        if method == "tab.close":
+            del self.tabs[tab]
+            return ok()
+        if method == "tab.refresh":
+            layers = p.get("layers") or []
+            known = _layers(self.tabs[tab])
+            if not isinstance(layers, list) or any(l not in known for l in layers):
+                return fail("no such layer")
+            self.refreshed.append((tab, list(layers)))
+            return ok()
+        if method == "tab.image":
+            try:
+                png = b64decode(p.get("png", ""))
+            except ValueError:
+                return fail("png isn't base64")
+            if not _valid_id(p.get("image")) or not png or len(png) > MAX_IMAGE_BYTES:
+                return fail("an image needs an id and a PNG of 2 MB at most")
+            self.images[p["image"]] = png
+            return ok()
+        if method in ("tab.ask", "tab.popup"):
+            if rid is None:
+                return fail("wants an answer")
+            if tab and tab not in self.tabs:
+                return fail("no tab %s" % tab)
+            if len(self.asks) >= MAX_ASKS:
+                return fail("busy")
+            why = _check_form(p) if method == "tab.ask" else _check_popup(p.get("items"))
+            if why:
+                return fail(why)
+            self.asks.append(FakeAsk(rid, method[4:], p))
+            return
+        if method == "tab.measure":
+            font = p.get("font")
+            texts = p.get("texts")
+            if rid is None or not isinstance(font, dict) or not _number(font.get("size")) \
+                    or not isinstance(texts, list) or len(texts) > MAX_MEASURE:
+                return fail("measure needs a font and texts")
+            size = float(font["size"])
+            # Roughly as a sans font comes out.
+            return ok({"sizes": [[round(0.55 * size * len(t if isinstance(t, str) else ""), 1),
+                                  round(1.25 * size, 1)] for t in texts]})
+        if method == "tab.bell":
+            self.bells += 1
+            return ok()
+        if rid is not None:
+            self._refuse(rid, method, METHOD_NOT_FOUND, "no such method")
+
+    def paint(self, tab, layer=None, width=800, height=600, scale=1.0):
+        """Ask the plugin to paint a layer of the tab (its first when not
+        named), as Ragtime does when it shows it: returns the ops, checked
+        as Ragtime checks them."""
+        assert tab in self.tabs, "no tab %s" % tab
+        if layer is None:
+            layer = _layers(self.tabs[tab])[0]
+        rid = self.request("tab.paint", {"tab": tab, "layer": layer, "width": width, "height": height,
+                                         "scale": scale})
+        self.pump()
+        answer = self.answers.pop(rid, None)
+        assert answer is not None, "the plugin didn't answer the paint"
+        assert "ops" in answer, "the paint failed: %r" % (answer,)
+        why = check_ops(answer["ops"])
+        assert why is None, why
+        return answer["ops"]
+
+    def pointer(self, tab, what, x, y, button="left", wheel=0, shift=False, ctrl=False, alt=False):
+        """The operator's mouse on the tab's canvas."""
+        assert tab in self.tabs, "no tab %s" % tab
+        p = {"tab": tab, "what": what, "button": button,
+             "x": x, "y": y, "shift": shift, "ctrl": ctrl, "alt": alt}
+        if what == "wheel":
+            p["wheel"] = wheel
+        self.notify("tab.pointer", p)
+
+    def drag(self, tab, points, button="left"):
+        """Down at the first point, moves through the rest, up at the
+        last."""
+        (x, y), rest = points[0], points[1:]
+        self.pointer(tab, "down", x, y, button)
+        for x, y in rest:
+            self.pointer(tab, "move", x, y, button)
+        self.pointer(tab, "up", x, y, button)
+
+    def key(self, tab, key, text=None, shift=False, ctrl=False, alt=False, repeat=False):
+        assert tab in self.tabs, "no tab %s" % tab
+        p = {"tab": tab, "key": key, "shift": shift, "ctrl": ctrl, "alt": alt, "repeat": repeat}
+        if text:
+            p["text"] = text
+        self.notify("tab.key", p)
+
+    def control(self, tab, control, value=None, what=None):
+        """The operator uses a control: presses a button (no value), picks
+        an option or a menu's item, ticks a box, types into an entry."""
+        assert tab in self.tabs, "no tab %s" % tab
+        found = self.find_control(tab, control)
+        assert found is not None, "tab %s has no control %s" % (tab, control)
+        assert found.get("enabled", True), "control %s is greyed" % control
+        p = {"tab": tab, "control": control, "value": value}
+        if what:
+            p["what"] = what
+        self.notify("tab.control", p)
+
+    def find_control(self, tab, control):
+        """A control of the tab by its id, as last laid out."""
+        layout = self.tabs.get(tab) or {}
+        for section in ("toolbar", "side", "bottom"):
+            for c in layout.get(section) or ():
+                if c.get("id") == control:
+                    return c
+        return None
+
+    def close_tab(self, tab):
+        """The operator closes the tab."""
+        assert tab in self.tabs, "no tab %s" % tab
+        del self.tabs[tab]
+        self.notify("tab.closed", {"tab": tab})
+
+    def answer_ask(self, values=None, ask=None):
+        """The operator presses OK on the oldest form up (or `ask`), with
+        these values over the form's own."""
+        ask = ask or self._oldest("ask")
+        self.asks.remove(ask)
+        out = ask.values()
+        out.update(values or {})
+        self._answer(ask.rid, {"values": out})
+
+    def cancel_ask(self, ask=None):
+        """The operator presses Cancel, or closes the form."""
+        ask = ask or self._oldest("ask")
+        self.asks.remove(ask)
+        self._answer(ask.rid, {"cancelled": True})
+
+    def pick(self, item, ask=None):
+        """The operator picks an item of the oldest popup up (None: clicks
+        away)."""
+        ask = ask or self._oldest("popup")
+        if item is not None:
+            ids = [i.get("id") for i in ask.params.get("items") or () if not i.get("separator")]
+            assert item in ids, "the popup has no item %s: %s" % (item, ids)
+        self.asks.remove(ask)
+        self._answer(ask.rid, {"item": item})
+
+    def _oldest(self, kind):
+        for a in self.asks:
+            if a.kind == kind:
+                return a
+        raise AssertionError("no %s is up" % kind)
 
     # --- The air ----------------------------------------------------------
 
@@ -580,6 +781,233 @@ class FakeRagtime:
         if not self.stopped:
             self._deliver(None)
             self.stopped = True
+
+
+class FakeAsk:
+    """A form (`kind` "ask") or popup up, waiting for the operator."""
+
+    def __init__(self, rid, kind, params):
+        self.rid = rid
+        self.kind = kind
+        self.params = params
+
+    @property
+    def title(self):
+        return self.params.get("title", "")
+
+    @property
+    def text(self):
+        return self.params.get("text", "")
+
+    def field(self, id):
+        for f in self.params.get("fields") or ():
+            if f.get("id") == id:
+                return f
+        return None
+
+    def values(self):
+        """What the form says before the operator changes anything."""
+        out = {}
+        for f in self.params.get("fields") or ():
+            kind = f.get("kind")
+            if kind == "check":
+                out[f["id"]] = bool(f.get("checked", False))
+            elif kind in ("text", "choice"):
+                out[f["id"]] = f.get("value", "")
+        return out
+
+    def __repr__(self):
+        return "FakeAsk(%s %r)" % (self.kind, self.title or self.params.get("items"))
+
+
+# What Ragtime takes (core's plugin/Tab.h).
+MAX_TABS = 8
+MAX_LAYERS = 8
+MAX_PAINT_OPS = 200000
+MAX_CONTROLS = 64
+MAX_LIST_ROWS = 2000
+MAX_MEASURE = 200
+MAX_ASKS = 3
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
+
+_ID = re.compile(r"^[A-Za-z0-9._:-]{1,32}$")
+_COLOUR = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_KINDS = ("button", "choice", "menu", "check", "label", "entry", "slider", "list", "space", "stretch")
+_NEEDS_ID = ("button", "choice", "menu", "check", "entry", "slider", "list")
+_ANCHORS = ("nw", "n", "ne", "w", "c", "e", "sw", "s", "se")
+
+
+def _valid_id(v):
+    return isinstance(v, str) and bool(_ID.match(v))
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
+
+
+def _colour(v, none=True):
+    return (v is None and none) or (isinstance(v, str) and bool(_COLOUR.match(v)))
+
+
+def _layers(layout):
+    canvas = layout.get("canvas") or {}
+    return list(canvas.get("layers") or ["main"])
+
+
+def _check_popup(items):
+    if not isinstance(items, list) or len(items) > MAX_CONTROLS:
+        return "items isn't a list of at most 64"
+    for i in items:
+        if not isinstance(i, dict):
+            return "an item isn't an object"
+        if i.get("separator"):
+            continue
+        if not isinstance(i.get("id"), str) or not i["id"] or not isinstance(i.get("label"), str) or not i["label"]:
+            return "an item needs an id and a label"
+    return None
+
+
+def _check_controls(controls, where):
+    if not isinstance(controls, list) or len(controls) > MAX_CONTROLS:
+        return "%s: not a list of at most 64 controls" % where
+    for c in controls:
+        if not isinstance(c, dict) or c.get("kind") not in _KINDS:
+            return "%s: no such control kind: %r" % (where, c.get("kind") if isinstance(c, dict) else c)
+        kind = c["kind"]
+        if kind in _NEEDS_ID and not (isinstance(c.get("id"), str) and c["id"]):
+            return "%s: a %s needs an id" % (where, kind)
+        for o in c.get("options") or ():
+            if not isinstance(o, dict) or ("colour" in o and not _colour(o["colour"])):
+                return "%s: an option's colour isn't #rrggbb" % where
+        if kind == "slider":
+            lo, hi, step = c.get("lo", 0), c.get("hi", 100), c.get("step", 1)
+            if not (_number(lo) and _number(hi) and _number(step)) or hi <= lo or step <= 0 \
+                    or (hi - lo) / step > 100000:
+                return "%s: a slider needs lo < hi and a step" % where
+        if kind == "list":
+            rows = c.get("rows") or []
+            if len(rows) > MAX_LIST_ROWS or any(not isinstance(r, dict) or not r.get("id") for r in rows):
+                return "%s: a list's rows need ids, 2000 at most" % where
+        elif "items" in c:
+            why = _check_popup(c["items"])
+            if why:
+                return "%s: %s" % (where, why)
+    return None
+
+
+def _check_layout(p, new):
+    if new and not (isinstance(p.get("title"), str) and p["title"]):
+        return "a tab needs a title"
+    if "title" in p and not (isinstance(p["title"], str) and p["title"]):
+        return "a tab needs a title"
+    for section in ("toolbar", "side", "bottom"):
+        if p.get(section) is not None:
+            why = _check_controls(p[section], section)
+            if why:
+                return why
+    canvas = p.get("canvas")
+    if canvas is not None:
+        if not isinstance(canvas, dict):
+            return "canvas isn't an object"
+        if "background" in canvas and not _colour(canvas["background"]):
+            return "canvas background isn't #rrggbb"
+        layers = canvas.get("layers", ["main"])
+        if not isinstance(layers, list) or not 1 <= len(layers) <= MAX_LAYERS \
+                or any(not _valid_id(l) for l in layers) or len(set(layers)) != len(layers):
+            return "a canvas has 1 to 8 layers, each named once"
+    return None
+
+
+def _check_form(p):
+    fields = p.get("fields") or []
+    if not isinstance(fields, list) or len(fields) > 16:
+        return "more than 16 fields"
+    for f in fields:
+        if not isinstance(f, dict) or f.get("kind") not in ("text", "check", "choice", "note"):
+            return "no such field kind"
+        if f["kind"] != "note" and not (isinstance(f.get("id"), str) and f["id"]):
+            return "a %s field needs an id" % f["kind"]
+    return None
+
+
+def _nums(op, start, count):
+    return len(op) >= start + count and all(_number(v) for v in op[start:start + count])
+
+
+def _points(v, least):
+    return isinstance(v, list) and len(v) % 2 == 0 and len(v) >= 2 * least and all(_number(n) for n in v)
+
+
+def _check_op(op):
+    if not isinstance(op, list) or not op or not isinstance(op[0], str):
+        return False
+    name, n = op[0], len(op)
+    if name == "pen":
+        if n < 2 or not _colour(op[1]):
+            return False
+        if n > 2 and not (_number(op[2]) and 0 <= op[2] <= 1000):
+            return False
+        if n > 3:
+            o = op[3]
+            if not isinstance(o, dict):
+                return False
+            if "dash" in o and not (isinstance(o["dash"], list) and _nums(o["dash"], 0, 2)
+                                    and o["dash"][0] >= 0 and o["dash"][1] >= 0):
+                return False
+        return True
+    if name == "brush":
+        if n != 2:
+            return False
+        b = op[1]
+        if isinstance(b, dict):
+            at = b.get("linear") if "linear" in b else b.get("radial")
+            want = 4 if "linear" in b else 3
+            stops = b.get("stops")
+            return isinstance(at, list) and _nums(at, 0, want) and isinstance(stops, list) \
+                and 2 <= len(stops) <= 16 and all(isinstance(s, list) and len(s) == 2 and _number(s[0])
+                                                  and 0 <= s[0] <= 1 and _colour(s[1], none=False) for s in stops)
+        return _colour(b)
+    if name == "font":
+        return _nums(op, 1, 1) and 0 < op[1] <= 2000 and (n == 2 or (n == 3 and isinstance(op[2], dict)))
+    if name == "textcolour":
+        return n == 2 and _colour(op[1])
+    if name in ("lines", "polygon"):
+        return n == 2 and _points(op[1], 1 if name == "lines" else 3)
+    if name == "rect":
+        return _nums(op, 1, 4) and (n == 5 or (n == 6 and _number(op[5])))
+    if name in ("ellipse", "clip"):
+        return n == 5 and _nums(op, 1, 4)
+    if name == "text":
+        return n in (4, 5) and _nums(op, 1, 2) and isinstance(op[3], str) and len(op[3]) <= 4000 \
+            and (n == 4 or op[4] in _ANCHORS)
+    if name == "image":
+        return n == 6 and _valid_id(op[1]) and _nums(op, 2, 4)
+    if name in ("push", "pop"):
+        return n == 1
+    if name in ("translate", "scale"):
+        return n == 3 and _nums(op, 1, 2)
+    if name == "rotate":
+        return n == 2 and _number(op[1])
+    return False
+
+
+def check_ops(ops):
+    """None when Ragtime would take these paint ops, else why not."""
+    if not isinstance(ops, list):
+        return "ops isn't a list"
+    if len(ops) > MAX_PAINT_OPS:
+        return "more than %d ops" % MAX_PAINT_OPS
+    depth = 0
+    for i, op in enumerate(ops):
+        if not _check_op(op):
+            return "op %d isn't one: %r" % (i, op)
+        if op[0] == "push":
+            depth += 1
+        elif op[0] == "pop":
+            depth -= 1
+            if depth < 0:
+                return "op %d pops more than was pushed" % i
+    return None
 
 
 def _check_items(items, top):

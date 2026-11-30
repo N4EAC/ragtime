@@ -481,15 +481,28 @@ into the APK, so rebuild it after changing them.
   plugin...: a plugin.json or a zip, `plugin::installFolder`) and
   uninstalls one after asking; each plugin has a submenu
   on the callsign menus (station list, Recent work, chat lines); and
-  `ragtime --plugin FOLDER` runs one for development. The Python
+  `ragtime --plugin FOLDER` runs one for development. Since 2026-11-30
+  (Jeff: tabs, not windows; no tkinter; callbacks) a plugin shows
+  itself only in tabs after Files (PLUGINS.md "Tabs"): `plugin/Tab.h`
+  (core) reads its layouts, forms and paint ops, `plugin::Link` asks it
+  to paint each canvas layer (`tab.paint`, one in flight per layer) and
+  passes the mouse, keys and controls on, and `app/src/PluginTabs`
+  makes the standard widgets, replays the ops with wxGraphicsContext
+  and shows forms and popups; Ragtime draws nothing of a plugin's own.
+  A plugin's version is its friendly `version` and a git `commit`
+  (Jeff, 2026-11-30: "Tank Wars", "3.0-beta", "da438c7"), stamped into
+  plugin.json by Install plugin... and install.py from the checkout's
+  HEAD (`plugin::gitCommit`), and shown in Settings, its log and reports.
+  The Python
   package, `ragtime_plugin` (`plugins/python/`, standard library only),
-  is a plugin's end of the wire, with `FakeRagtime` (Ragtime's end in
-  memory, two of them paired as two stations) for a plugin's own tests,
+  is a plugin's end of the wire (`ui` for controls, `Canvas` for
+  painting), with `FakeRagtime` (Ragtime's end in memory, tabs
+  included, two of them paired as two stations) for a plugin's own tests,
   and the Hello example (`plugins/python/examples/hello/`, app
   `0xF000`); ctest runs its tests and, on Linux and the Mac, Hello as a
   child process against `plugin::Link` (`tests/PluginPythonTest.cpp`).
   Telautograph, the whiteboard (`plugins/python/telautograph/`, app 3,
-  tkinter, its README has its bytes), is the first real plugin and the
+  in tabs, `telautograph/tabs.py`; its README has its bytes), is the first real plugin and the
   API's testbed (Jeff, 2026-11-29). Its boards go on D2G or in
   ragchews, with a catch-up of summaries and copies in a
   ragchew; a batch is ordered by its record's header time, which

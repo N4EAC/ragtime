@@ -7,9 +7,10 @@ of vector, never pixels. The name comes from Elisha Gray's telautograph
 of 1888, which sent handwriting down a telegraph line to a pen at the
 far end.
 
-It is plain Python with nothing to install: the standard library, with
-tkinter for its windows, and the `ragtime_plugin` package from the
-folder above.
+It is plain Python with nothing to install: the standard library and
+the `ragtime_plugin` package from the folder above. It shows itself in
+Ragtime's own window, in tabs: Ragtime makes its buttons and lists, and
+asks Telautograph to paint the board (`telautograph/tabs.py`).
 
 ## What it does so far
 
@@ -59,10 +60,15 @@ seals it: what a station heard is what it has.
   owner, it is the ragchew's catch-up, with no question.
 - **Drawn out.** Marks heard are drawn out one after another, each
   from its first point to its last, like a pen at the far end.
-- **Drawing.** Each board has a window of its own. The tools are pen,
+- **Boards tab.** All boards... (or Show Telautograph on its submenu)
+  opens a Boards tab listing them: double-click one, or pick it and
+  press Open.
+- **Drawing.** Each board open has a tab of its own. The tools are pen,
   line, arrow, box, ellipse, text, pin, erase and move, with eight
-  colours and four widths. The canvas is 1024 by 768 units, scaled to
-  the window. Words take the width as their size.
+  colours and four widths; Board holds the owner's commands and Request
+  this board, and a right-click on a mark offers to hide it. The board
+  is 1024 by 768 units, scaled to the tab. Words take the width as
+  their size. Closing a board's tab sends what waits on it.
 - **Waiting, then sent.** What the operator draws waits, shown pale,
   until 20 s pass without drawing or Send now is pressed. It then goes
   as batches, App records kept in the plugin's data folder too. The line
@@ -76,14 +82,12 @@ seals it: what a station heard is what it has.
 - **Local only.** Who lists everyone who has drawn. Unticking a name
   hides that station's marks on this screen only.
 
-Coming next: a Boards tab once plugins have tabs, and the Whiteboards
-layer on Globus.
+Coming next: the Whiteboards layer on Globus.
 
 ## Installing
 
-Telautograph needs Python 3.8 or later with tkinter (Debian and Ubuntu:
-`sudo apt install python3-tk`; the python.org installers for Windows
-and the Mac include it). In Ragtime, open Settings > Plugins, press
+Telautograph needs Python 3.8 or later, and nothing else. In Ragtime,
+open Settings > Plugins, press
 Install plugin... and pick `plugins/python/telautograph/plugin.json` in
 Ragtime's source tree; or, from a terminal there:
 
@@ -104,11 +108,11 @@ Right-click a callsign, then Telautograph > New board... With
 `--app-bot telautograph`, one of the bench's bots draws: show it a
 board and it signs it, and 90 s in it opens a board of its own.
 `plugin.json`
-runs `python3 main.py`, so the `python3` on the path needs tkinter
-(Debian and Ubuntu: `python3-tk`). Without tkinter or a display,
+runs `python3 main.py`. With a Ragtime that has no plugin tabs,
 Telautograph still runs and keeps its boards, but shows nothing.
 
-The tests need no window and no Ragtime: run
+The tests need no window and no Ragtime (the SDK's `FakeRagtime` shows
+the tabs, paints the board and plays the operator): run
 `python3 -m unittest discover -s tests` in this folder. ctest runs them
 too, as `ragtime_telautograph_test`.
 

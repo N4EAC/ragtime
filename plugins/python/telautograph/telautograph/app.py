@@ -1,7 +1,8 @@
 """Telautograph's own logic, apart from any window: the boards it keeps,
 what the operator drew and hasn't sent, batching, what goes on the air
-and what is heard, and the menu Ragtime shows. The window (window.py)
-draws this and calls into it; the tests drive it with no window at all.
+and what is heard, and the menu Ragtime shows. Its tabs in Ragtime's
+window (tabs.py) draw this and call into it; the tests drive it with no
+tabs at all.
 
 A board lives on D2G ("net": its batches are broadcast, and anyone who
 hears them may draw) or in ragchews ("ragchew": its batches go only to
@@ -704,7 +705,7 @@ class Telautograph:
             self.arrivals.pop(board.key, None)
         return {a.ref: max(0.0, min(1.0, (now - a.start) / a.length)) for a in queue}
 
-    # --- What the window says -----------------------------------------------
+    # --- What the tabs say -------------------------------------------------
 
     def where(self, board):
         """Where the board's marks go, in words."""

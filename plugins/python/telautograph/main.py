@@ -16,6 +16,7 @@ from ragtime_plugin import Plugin  # noqa: E402
 from telautograph import __version__  # noqa: E402
 from telautograph.app import Telautograph  # noqa: E402
 from telautograph.store import Store  # noqa: E402
+from telautograph.tabs import TabsView  # noqa: E402
 
 APP = 3
 
@@ -24,22 +25,10 @@ def main():
     plugin = Plugin(app=APP, name="Telautograph", version=__version__)
     folder = os.path.join(plugin.data_dir or os.path.join(tempfile.gettempdir(), "telautograph"), "boards")
     app = Telautograph(plugin, Store(folder))
-    try:
-        import tkinter
-
-        root = tkinter.Tk()
-        root.withdraw()
-    except Exception as e:  # no tkinter, or no display: boards are kept, nothing is shown
-        plugin.log("Telautograph can't open windows here (%s); its menu still answers." % e)
-        return plugin.run()
-
-    from telautograph.window import Gui
-
-    app.views.append(Gui(root, app))
-    plugin.attach_tk(root)
-    root.mainloop()
+    app.views.append(TabsView(plugin, app))
+    status = plugin.run()
     app.send_all()
-    return 1 if plugin.failed else 0
+    return status
 
 
 if __name__ == "__main__":
