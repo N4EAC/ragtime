@@ -79,6 +79,21 @@ seals it: what a station heard is what it has.
 Coming next: a Boards tab once plugins have tabs, and the Whiteboards
 layer on Globus.
 
+## Installing
+
+Telautograph needs Python 3.8 or later with tkinter (Debian and Ubuntu:
+`sudo apt install python3-tk`; the python.org installers for Windows
+and the Mac include it). From Ragtime's source tree:
+
+    python3 plugins/python/install.py plugins/python/telautograph
+
+It goes into Ragtime's plugins folder, with the `ragtime_plugin`
+package beside it and its `plugin.json` set to run that Python. In
+Ragtime, open Settings > Plugins and tick Telautograph. It starts the
+first time its submenu is used: right-click any callsign, then
+Telautograph > New board... Installing again updates it and keeps its
+boards.
+
 ## Trying it
 
     build/tests/ragtime_fake_air &

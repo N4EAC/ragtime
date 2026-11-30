@@ -38,12 +38,15 @@ PluginsDialog::PluginsDialog(wxWindow* parent, PluginHost& host)
                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
       host_(host), timer_(this)
 {
+    // A plugin installed since Ragtime started shows up now.
+    host_.scan();
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     auto* intro = new wxStaticText(
         this, wxID_ANY,
         "A plugin is a program of its own that Ragtime starts and talks to. It sends and hears through "
         "Ragtime alone, on D2G or in a ragchew, within an airtime budget. To install one, put its folder in "
-        "the plugins folder, then switch it on here.");
+        "the plugins folder (Open the plugins folder, below), then open this window again and switch it on "
+        "here. For the plugins in Ragtime's source, plugins/python/install.py does the copying.");
     intro->Wrap(FromDIP(700));
     sizer->Add(intro, 0, wxALL, 10);
 

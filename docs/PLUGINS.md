@@ -436,7 +436,13 @@ each one in Settings > Plugins. A new one starts switched off.
 
 An installer (pip, pipx, uv) puts the program where it likes; the
 plugin then writes its own folder and `plugin.json` with the path to its
-own interpreter, so Ragtime never has to find "a Python".
+own interpreter, so Ragtime never has to find "a Python". For the
+Python plugins in Ragtime's source, `plugins/python/install.py FOLDER`
+does that: it copies the plugin's folder into the plugins folder (or
+`--config FILE`'s), puts the `ragtime_plugin` package beside it, and
+sets `run` to the Python that ran it. Settings > Plugins looks for new
+folders each time it opens, and Open the plugins folder there shows
+where they go.
 
 For working on a plugin, `ragtime --plugin FOLDER` runs the plugin in
 that folder as if installed and switched on, for that run only.
@@ -470,7 +476,8 @@ out of the operator's files.
 `plugins/python/ragtime_plugin/` is a plugin's end of this wire in
 Python, with the standard library only (Python 3.8 or later), so a
 plugin needs nothing installed beside it. It isn't on PyPI: copy the
-folder beside the plugin, or put `plugins/python` on `PYTHONPATH`.
+folder beside the plugin (`plugins/python/install.py` does that when it
+installs one), or put `plugins/python` on `PYTHONPATH`.
 
 - `Plugin` says hello, answers pings and `shutdown`, keeps what Ragtime
   last said (`call`, `locator`, `max_data`, `seals`, `transport`,
