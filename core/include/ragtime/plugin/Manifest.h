@@ -23,7 +23,8 @@ struct Manifest
 
     std::string id;                 // the folder's name
     std::string name;
-    std::string version;
+    std::string version;            // its friendly version: "3.0-beta"
+    std::string commit;             // the git commit it was built from, lower-case hex, or ""
     int api = API_VERSION;
     uint16_t app = 0;
     std::vector<std::string> run;   // the program and its arguments, as written
@@ -38,6 +39,16 @@ struct Manifest
 // type, an id that isn't lower-case letters, digits and '-' (at most 32),
 // app 0 or 0xFFFF, an empty run.
 bool parseManifest(const std::string& text, Manifest& out, std::string& error);
+
+// A commit as plugin.json and hello give it: 4 to 40 hex digits.
+bool validCommit(const std::string& commit);
+
+// Its first 7 digits, as git shows a commit: "da438c7".
+std::string shortCommit(const std::string& commit);
+
+// "Tank Wars 3.0-beta (da438c7)": the name, the version, and the commit
+// when there is one.
+std::string describe(const std::string& name, const std::string& version, const std::string& commit);
 
 // A manifest's id is one of these: lower-case letters, digits and '-',
 // 1 to 32 of them, not starting with '-'.

@@ -58,6 +58,7 @@ class GlobusToggle;
 class HostConnection;
 class PictureFrame;
 class PluginHost;
+class PluginTabs;
 class PictureDialog;
 struct PictureGear;
 struct PictureTarget;
@@ -503,6 +504,8 @@ private:
 
     // Plugins (docs/PLUGINS.md). Last, so they stop before the chats they
     // send through go.
+    // Plugins' tabs: kept past plugins_, which is stopped first.
+    std::unique_ptr<PluginTabs> pluginTabs_;
     std::unique_ptr<PluginHost> plugins_;
     std::string pluginPeer_;        // the ragchew the plugins were told of
     bool pluginGreeted_ = false;    // and told its partner's Hello

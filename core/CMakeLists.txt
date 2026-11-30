@@ -36,6 +36,7 @@ add_library(ragtime_core STATIC
     src/plugin/Outbox.cpp
     src/plugin/Room.cpp
     src/plugin/Rpc.cpp
+    src/plugin/Tab.cpp
     src/plugin/Switchboard.cpp
     # Package C: Globus, the globe (projection, Natural Earth tables, light).
     src/globus/Globe.cpp

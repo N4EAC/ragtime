@@ -55,6 +55,7 @@
 #include "HostConnection.h"
 #include "PathsDialog.h"
 #include "PluginHost.h"
+#include "PluginTabs.h"
 #include "PluginsDialog.h"
 #include "PictureDialog.h"
 #include "VoiceDeck.h"
@@ -626,6 +627,21 @@ void MainFrame::buildMenus()
         facts.host = host_->address();
         facts.hostState = host_->describe();
         facts.lastError = host_->lastError();
+        if (plugins_)
+        {
+            for (const auto& p : plugins_->plugins())
+            {
+                const plugin::Link* link = p->link.get();
+                std::string line = plugin::describe(p->manifest.name.empty() ? p->manifest.id : p->manifest.name,
+                                                    p->manifest.version, p->manifest.commit);
+                if (link && link->commitDiffers()) line += ", says it is " + link->commit();
+                line += p->on ? ", on, " : ", off, ";
+                line += PluginHost::stateName(p->state);
+                if (p->dev) line += ", given with --plugin";
+                if (!p->problem.empty()) line += ": " + p->problem;
+                facts.plugins.push_back(line);
+            }
+        }
         saveReport(this, host_->recorder(), facts);
     }, ID_SAVE_REPORT);
     Bind(wxEVT_MENU, [](wxCommandEvent&) {
@@ -1717,7 +1733,7 @@ void MainFrame::reviewSession(const std::string& call)
 
 bool MainFrame::searchOpen() const
 {
-    return tabs_->GetPageCount() > TAB_SEARCH;
+    return tabs_->GetPageCount() > TAB_SEARCH && tabs_->GetPage(TAB_SEARCH) == searchPage_;
 }
 
 std::vector<std::string> MainFrame::searchStations() const
@@ -1744,7 +1760,8 @@ void MainFrame::openSearch()
         tabBeforeSearch_ = tabs_->GetSelection();
         // GTK leaves a hidden page's tab off the strip.
         searchPage_->Show();
-        tabs_->AddPage(searchPage_, "Search");
+        // After Files, before any plugin's tabs.
+        tabs_->InsertPage(TAB_SEARCH, searchPage_, "Search");
     }
     else if (tabs_->GetSelection() != TAB_SEARCH)
         tabBeforeSearch_ = tabs_->GetSelection();
@@ -5040,6 +5057,10 @@ void MainFrame::setupPlugins()
     };
     h.appsChanged = [this]() { pluginAppsChanged(); };
     plugins_ = std::make_unique<PluginHost>(std::move(h));
+    pluginTabs_ = std::make_unique<PluginTabs>(tabs_, [this](const std::string& id) -> plugin::Link* {
+        return plugins_ ? plugins_->link(id) : nullptr;
+    });
+    plugins_->setTabs(pluginTabs_.get());
     plugins_->setCallsign(protocol::normalCallsign(prefs_.callsign));
     plugins_->scan();
 }
@@ -5158,7 +5179,7 @@ void MainFrame::appendPluginMenus(wxMenu& menu, const std::string& call, const s
             if (!sub.items.empty()) m->AppendSeparator();
             int id = nextId++;
             (*actions)[id] = "\x01window";
-            m->Append(id, "Show " + utf8(sub.name) + "'s window");
+            m->Append(id, "Show " + utf8(sub.name));
             m->Enable(id, !sub.greyed);
         }
         std::string plugin = sub.plugin;
@@ -5166,7 +5187,11 @@ void MainFrame::appendPluginMenus(wxMenu& menu, const std::string& call, const s
             auto it = actions->find(e.GetId());
             if (it == actions->end() || !plugins_) return;
             if (it->second == "\x01window")
+            {
+                // Its tab, if it has one open; and the plugin hears of it.
+                if (pluginTabs_) pluginTabs_->show(plugin);
                 plugins_->showWindow(plugin);
+            }
             else
                 plugins_->invoke(plugin, it->second, call, from);
         });

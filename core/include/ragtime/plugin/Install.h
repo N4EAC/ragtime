@@ -18,7 +18,13 @@ struct Installed
     std::string folder;         // where it went: <plugins>/<id>
     bool replaced = false;      // a plugin with that id was there, and is no more
     bool addedPackage = false;  // ragtime_plugin was copied in beside it
+    bool stamped = false;       // its commit was read from the git checkout it came from
 };
+
+// The commit checked out in the git checkout holding `folder` (its own
+// .git or one further up; a worktree's .git file is followed), read from
+// git's files with no git run: 40 hex digits, or "" when there is none.
+std::string gitCommit(const std::string& folder);
 
 // The folder holding plugin.json: `root` itself, or the one folder in it
 // that holds one (a zip often wraps the plugin in a folder of its name).
@@ -31,7 +37,9 @@ std::string findPluginFolder(const std::string& root);
 // folder, is not touched. A Python plugin (run[0] is python3, python or
 // py) with no ragtime_plugin beside its program gets the one found next
 // to `source` or one folder further up, as in Ragtime's source, where
-// the plugins sit beside the package. False, with a reason in `error`,
+// the plugins sit beside the package. A plugin.json with no "commit",
+// copied from a git checkout, gets the commit checked out there, so the
+// installed copy says what it was built from. False, with a reason in `error`,
 // when it can't, and nothing in `plugins` changed.
 bool installFolder(const std::string& source, const std::string& plugins, Installed& out, std::string& error);
 

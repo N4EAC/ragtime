@@ -31,6 +31,7 @@
 #include "ragtime/protocol/Records.h"
 
 class PluginProcess;
+class PluginTabs;
 
 class PluginHost : public wxEvtHandler
 {
@@ -97,6 +98,7 @@ public:
     static constexpr size_t LOG_LINES = 200;
     static constexpr uint64_t STOP_WAIT_MS = 3000;
     static constexpr int TICK_MS = 100;
+    static constexpr int PUMP_MS = 10;
 
     explicit PluginHost(Hooks hooks);
     ~PluginHost() override;
@@ -151,6 +153,11 @@ public:
                 const std::string& from);
     void showWindow(const std::string& plugin);
 
+    // Where plugins' tabs go (MainFrame's notebook), set once.
+    void setTabs(PluginTabs* tabs) { tabs_ = tabs; }
+    // A running plugin's Link, or null.
+    ragtime::plugin::Link* link(const std::string& id);
+
     // Ragtime is closing: each plugin is asked to stop, and its stdin
     // closed; any still there when this returns is ended.
     void stopAll();
@@ -177,6 +184,10 @@ private:
     ragtime::plugin::Switchboard board_;
     std::vector<std::unique_ptr<Plugin>> plugins_;
     wxTimer timer_;
+    // While a plugin tab is open, plugins' output is read this often, so
+    // their paint callbacks' answers show at once.
+    wxTimer pump_;
+    PluginTabs* tabs_ = nullptr;
     std::vector<uint16_t> lastApps_;
     ragtime::plugin::Station station_;
     bool closing_ = false;

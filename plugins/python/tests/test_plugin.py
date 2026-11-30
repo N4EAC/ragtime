@@ -13,14 +13,18 @@ sys.path.insert(0, PACKAGE_ROOT)
 sys.path.insert(0, os.path.join(PACKAGE_ROOT, "examples", "hello"))
 
 from ragtime_plugin import (  # noqa: E402
+    Canvas,
     FakeRagtime,
     Plugin,
     advance,
+    linear,
     menu_item,
     pair,
     pump,
     start_session,
+    ui,
 )
+from ragtime_plugin.fake import check_ops  # noqa: E402
 import hello  # noqa: E402
 
 APP = 0xF001
@@ -442,6 +446,188 @@ class Pairs(unittest.TestCase):
         advance(2.0, a)
         self.assertEqual([m.data for m in heard], [b"late"])
         self.assertEqual(heard[0].time, a.clock.wall_start + 3)
+
+
+class Tabs(unittest.TestCase):
+    def setUp(self):
+        self.fake, self.plugin = started()
+        self.events = []
+        p = self.plugin
+        p.on_pointer(lambda e: self.events.append(("pointer", e.what, e.button, e.x, e.y)))
+        p.on_key(lambda k: self.events.append(("key", k.key, k.text)))
+        p.on_control(lambda tab, c, v, what: self.events.append(("control", tab, c, v, what)))
+        p.on_tab_closed(lambda tab: self.events.append(("closed", tab)))
+
+    def open(self):
+        self.plugin.open_tab("game", "Game", toolbar=[
+            ui.choice("tool", [ui.option("pen", "Pen"), ui.option("red", colour="#d62728", tip="red")],
+                      value="pen"),
+            ui.stretch(),
+            ui.menu("board", "Board", [ui.item("lock", "Lock", checked=False), ui.separator(),
+                                       ui.item("close", "Close", enabled=False)]),
+            ui.button("send", "Send now", enabled=False),
+        ], side=[ui.label("Who"), ui.check("who:K7ABC", "K7ABC", True),
+                 ui.slider("zoom", 1, 4, value=2, step=0.5, live=True),
+                 ui.rows("moves", [ui.row("1", "e4"), ui.row("2", "e5")], follow=True)],
+            bottom=[ui.entry("say", placeholder="Say something", live=True)],
+            status="Your move", canvas=ui.canvas(background="#e4e4e4", layers=["board", "live"], keys=True))
+        self.fake.pump()
+
+    def test_hello_says_tabs(self):
+        self.assertTrue(self.plugin.has_tabs)
+
+    def test_a_tab_opens_and_updates(self):
+        self.open()
+        self.assertEqual(self.fake.errors, [])
+        self.assertEqual(self.fake.tabs["game"]["title"], "Game")
+        self.assertIn("game", self.plugin.open_tabs)
+        self.plugin.update_tab("game", status="Their move", toolbar=[ui.button("send", "Send now")])
+        self.fake.pump()
+        self.assertEqual(self.fake.tabs["game"]["status"], "Their move")
+        self.assertEqual(len(self.fake.tabs["game"]["side"]), 4)       # left as it was
+        self.assertTrue(self.fake.find_control("game", "send").get("enabled", True))
+
+    def test_a_bad_layout_is_refused(self):
+        refused = []
+        self.plugin.open_tab("bad/id", "Bad", on_error=refused.append)
+        self.plugin.open_tab("ok", "", on_error=refused.append)
+        self.plugin.open_tab("ok2", "Ok", toolbar=[{"kind": "button"}], on_error=refused.append)
+        self.plugin.open_tab("ok3", "Ok", canvas=ui.canvas(layers=["a", "a"]), on_error=refused.append)
+        self.fake.pump()
+        self.assertEqual(len(refused), 4)
+        self.assertEqual(self.fake.tabs, {})
+        self.assertEqual(self.plugin.open_tabs, set())
+
+    def test_paint_answers_with_the_ops_drawn(self):
+        self.open()
+        asked = []
+
+        @self.plugin.on_paint
+        def paint(c):
+            asked.append((c.tab, c.layer, c.width, c.height, c.pixel_ratio))
+            if c.layer == "board":
+                c.brush("#ffffff")
+                c.pen("#bbbbbb", 1)
+                c.rect(0, 0, c.width, c.height)
+                c.pen("#d62728", 4.25, dash=(6, 4), cap="butt")
+                c.lines([(0, 0), (10.123, 20), (30, 40)])
+                with c.saved():
+                    c.translate(5, 5)
+                    c.rotate(0.5)
+                    c.font(18, italic=True)
+                    c.text(1, 2, "Hello", anchor="c")
+                c.brush(linear(0, 0, 100, 0, [(0, "#000"), (1, "#fff")]))
+                c.circle(50, 50, 10)
+
+        ops = self.fake.paint("game", "board", 640, 480, 2.0)
+        self.assertEqual(asked, [("game", "board", 640.0, 480.0, 2.0)])
+        self.assertEqual(ops[0], ["brush", "#ffffff"])
+        self.assertEqual(ops[3], ["pen", "#d62728", 4.25, {"dash": [6, 4], "cap": "butt"}])
+        self.assertEqual(ops[4], ["lines", [0, 0, 10.12, 20, 30, 40]])
+        self.assertIn(["text", 1, 2, "Hello", "c"], ops)
+        self.assertEqual(ops[-1], ["ellipse", 40, 40, 20, 20])
+        self.assertEqual(self.fake.paint("game", "live"), [])
+
+    def test_a_paint_that_raises_is_an_error(self):
+        self.open()
+        self.plugin.on_paint(lambda c: 1 / 0)
+        rid = self.fake.request("tab.paint", {"tab": "game", "layer": "board", "width": 10, "height": 10})
+        self.fake.pump()
+        self.assertEqual(self.fake.answers[rid]["code"], -32603)
+
+    def test_ops_ragtime_would_refuse(self):
+        self.assertIsNone(check_ops([["push"], ["pen", None], ["pop"]]))
+        self.assertIsNotNone(check_ops([["pop"]]))
+        self.assertIsNotNone(check_ops([["lines", [1, 2, 3]]]))
+        self.assertIsNotNone(check_ops([["pen", "red"]]))
+        self.assertIsNotNone(check_ops([["text", 0, 0, "x", "middle"]]))
+        self.assertIsNotNone(check_ops([["splat"]]))
+
+    def test_the_operator_uses_the_tab(self):
+        self.open()
+        f = self.fake
+        f.drag("game", [(1, 2), (3, 4)])
+        f.pointer("game", "down", 5, 6, button="right")
+        f.key("game", "Left")
+        f.key("game", "a", text="a")
+        f.control("game", "tool", "red")
+        f.control("game", "who:K7ABC", False)
+        f.control("game", "zoom", 3.5, what="done")
+        f.control("game", "moves", "2", what="open")
+        f.control("game", "say", "hello", what="done")
+        with self.assertRaises(AssertionError):
+            f.control("game", "send")       # greyed
+        f.close_tab("game")
+        f.pump()
+        self.assertEqual(self.events, [
+            ("pointer", "down", "left", 1.0, 2.0), ("pointer", "move", "left", 3.0, 4.0),
+            ("pointer", "up", "left", 3.0, 4.0), ("pointer", "down", "right", 5.0, 6.0),
+            ("key", "Left", ""), ("key", "a", "a"),
+            ("control", "game", "tool", "red", ""), ("control", "game", "who:K7ABC", False, ""),
+            ("control", "game", "zoom", 3.5, "done"), ("control", "game", "moves", "2", "open"),
+            ("control", "game", "say", "hello", "done"), ("closed", "game")])
+        self.assertNotIn("game", self.plugin.open_tabs)
+
+    def test_refresh_images_and_the_bell(self):
+        self.open()
+        self.plugin.refresh("game", "live")
+        self.plugin.refresh("game")
+        self.plugin.refresh("game", "nope")
+        self.plugin.set_image("logo", b"\x89PNG\r\n\x1a\nfake")
+        self.plugin.bell()
+        self.fake.pump()
+        self.assertEqual(self.fake.refreshed, [("game", ["live"]), ("game", [])])
+        self.assertEqual(self.fake.errors, [("tab.refresh", -32602)])    # a notification: no answer
+        self.assertTrue(self.fake.images["logo"].startswith(b"\x89PNG"))
+        self.assertEqual(self.fake.bells, 1)
+
+    def test_forms_confirms_and_popups(self):
+        got = []
+        self.plugin.ask("Pin", fields=[ui.text_field("note", "Note", value="here"),
+                                       ui.check_field("pin", "Pin it"),
+                                       ui.text_field("loc", "Locator", when=("pin", True)),
+                                       ui.choice_field("home", [ui.option("net", "D2G"), ui.option("ragchew", "Ragchew")],
+                                                       value="net"),
+                                       ui.note_field("Seals cost airtime.")],
+                        on_answer=got.append)
+        self.plugin.confirm("Close it?", ok="Close", on_answer=got.append)
+        self.plugin.popup([ui.item("hide", "Hide"), ui.separator(), ui.item("send", "Send now")],
+                          on_pick=got.append)
+        self.plugin.popup([ui.item("x", "X")], on_pick=got.append)     # a fourth: busy
+        self.fake.pump()
+        self.assertEqual(len(self.fake.asks), 3)
+        self.assertEqual(got, [None])           # refused: picked nothing
+        form = self.fake.asks[0]
+        self.assertEqual(form.field("loc")["when"], {"field": "pin", "is": True})
+        self.fake.answer_ask({"pin": True, "loc": "CN85"})
+        self.fake.cancel_ask()
+        self.fake.pick("send")
+        self.fake.pump()
+        self.assertEqual(got[1:], [{"note": "here", "pin": True, "loc": "CN85", "home": "net"}, False, "send"])
+
+    def test_measure(self):
+        sizes = []
+        self.plugin.measure(["W1AW", ""], size=20, bold=True, on_result=sizes.append)
+        self.fake.pump()
+        self.assertEqual(len(sizes[0]), 2)
+        self.assertGreater(sizes[0][0][0], 0)
+        self.assertEqual(sizes[0][1][0], 0)
+
+    def test_requests_from_another_thread(self):
+        import threading
+
+        done = []
+        t = threading.Thread(target=lambda: [self.plugin.note("from a thread %d" % i) for i in range(50)])
+        t.start()
+        t.join()
+        self.fake.pump()
+        done.extend(n for n in self.fake.notes)
+        self.assertEqual(len(done), 50)
+
+    def test_canvas_numbers_stay_short(self):
+        c = Canvas("t", "main", 10, 10)
+        c.line(1.0, 2.5, 3.333333, 4)
+        self.assertEqual(c.ops, [["lines", [1, 2.5, 3.33, 4]]])
 
 
 class RealProcess(unittest.TestCase):

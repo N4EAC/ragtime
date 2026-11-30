@@ -67,6 +67,7 @@ Params:
 | `app` | number | Its app number, as its manifest names it (PROTOCOL.md, "App numbers") |
 | `name` | string | Its name, for people |
 | `version` | string | Its own version |
+| `commit` | string, optional | The git commit it was built from, 4 to 40 hex digits, when it knows. Settings > Plugins marks one that differs from its plugin.json's: a copy changed since it was installed |
 | `max_data` | number, optional | The largest message the plugin will send, in bytes. Ragtime answers with what it allows, never more than this |
 
 Result:
@@ -79,6 +80,7 @@ Result:
 | `locator` | string | This station's Maidenhead locator, 4 or 6 characters, or empty |
 | `max_data` | object | `broadcast` and `session`: the most bytes of `data` one `send` may carry on each path (below) |
 | `seals` | boolean | Whether it may send sealed (Sealed sends, below): its manifest asks for seals and the operator lets it |
+| `tabs` | boolean | Whether this Ragtime shows plugins' tabs (Tabs, below). A Ragtime without them leaves it out |
 
 An `api` Ragtime doesn't speak gets error `-32003`, and Ragtime says so
 in Settings > Plugins. An `app` other than the manifest's gets `-32004`.
@@ -362,16 +364,183 @@ station only, never sent: `tab` (`"broadcast"` or `"session"`), `text`
 It shows under the plugin's name: "K7ABC played the centre · Tic-tac-toe".
 Answers `{}`. At most one note every 2 seconds; more are dropped.
 
-## The plugin's own window: `window.raise`
+## Showing the plugin: `window.raise`
 
-The operator may want the plugin's window from Ragtime. Ragtime sends
-`window.raise` (notification) when the operator picks Show window on
-the plugin's submenu. The plugin raises its window, if it has one. It
-counts as the operator using the plugin.
+Each plugin's submenu ends with Show *name*. Ragtime shows the plugin's
+first open tab, if it has one, and sends `window.raise` (notification),
+so a plugin with nothing open can open its tab (Tabs, below). It counts
+as the operator using the plugin.
 
-A plugin may also call `operator.active` (request, no params, answers
-`{}`) whenever the operator uses its own window, so the budget's
-"operator present" rule knows the operator is there.
+The operator using a plugin's tab counts too. A plugin with a window of
+its own may call `operator.active` (request, no params, answers `{}`)
+whenever the operator uses it, so the budget's "operator present" rule
+knows the operator is there.
+
+## Tabs
+
+A plugin shows itself in tabs of Ragtime's window, after Ragtime's own
+(Broadcast, Session, Files, and Search while it is open), never in
+windows of its own: it needs no window toolkit, and it looks like the
+rest of Ragtime. A tab has, each part optional:
+
+- a **toolbar** along the top, a **side** column at the right and a
+  **bottom** row above the status line: standard widgets the plugin
+  describes (Controls, below), made and kept by Ragtime;
+- a **status** line at its foot;
+- a **canvas** filling the middle, which the plugin paints (Drawing,
+  below). Ragtime draws nothing on it of its own: when it needs a
+  picture it asks the plugin for one, a callback, and replays the
+  drawing that comes back. The mouse and keys on it go to the plugin,
+  which works out what they meant.
+
+A tab with no canvas gives its side column all the room, for a plugin
+whose tab is a list. Every tab has a ✕ at its top right: the operator
+closes it there, and the plugin hears `tab.closed`.
+
+### Opening one: `tab.open`, `tab.update`, `tab.close`
+
+`tab.open` (request) opens a tab, or lays an open one out afresh:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `tab` | string | The plugin's own id for it: 1 to 32 of letters, digits and `-_.:` |
+| `title` | string | Its label on the tab, at most 80 characters |
+| `toolbar`, `side`, `bottom` | lists, optional | Controls (below), 64 each at most |
+| `status` | string, optional | The status line |
+| `canvas` | object, optional | `background` (a colour), `layers` (a list of 1 to 8 names, painted in order, the first lowest; `["main"]` when not given), `hover` (`true` sends pointer moves with no button down), `keys` (`true` sends keys pressed on it) |
+| `focus` | boolean, optional | Show it now. A new tab is shown unless `false`; an open one only when `true` |
+
+It answers `{}`. A plugin has at most 8 tabs open. `tab.update`
+(request, or notification when no answer is wanted) takes `tab` and any
+of the others, and changes only those given: `"toolbar": []` empties the
+toolbar, and one left out stays as it was. A control that keeps its kind,
+id and options is changed in place, so what the operator is typing, a
+list's scrolling and a slider being dragged are left alone. `tab.close`
+(request, `tab`) closes it.
+
+### Controls
+
+Each control is an object with a `kind` and the fields that kind takes.
+`id` names it to the plugin (64 characters at most); `label` is its
+words; `tip` a tooltip; `enabled: false` greys it.
+
+| `kind` | Fields | What the plugin hears |
+| --- | --- | --- |
+| `button` | `id`, `label` | `value` null |
+| `choice` | `id`, `options`, `value` | Buttons in a row, the one picked down: `value` the option's `value` |
+| `menu` | `id`, `label`, `items` | A button with a menu: `value` the item's `id` |
+| `check` | `id`, `label`, `checked` | `value` true or false |
+| `label` | `label` | Nothing: words |
+| `entry` | `id`, `value`, `placeholder`, `max` (characters, 200 if not given), `live` | Enter sends the text with `what` `done`, and empties the line; with `live`, each change sends it too, with `what` `change` |
+| `slider` | `id`, `lo`, `hi`, `step`, `value`, `label`, `live` | `value` the number, with `what` `done` once it rests a quarter of a second; with `live`, `change` as it moves |
+| `list` | `id`, `rows`, `value`, `follow` | Rows to pick from, scrolling (2000 at most): a click sends the row's `id` with `what` `pick`, a double click with `open`. `value` is the row picked; `follow` keeps the last row in sight as rows come |
+| `space` | | A small gap |
+| `stretch` | | Pushes what follows to the far end of the row |
+
+An option is `{"value", "label", "colour", "tip"}`: `colour` gives its
+button a swatch, with or without words. A menu item or popup item is
+`{"id", "label", "enabled", "checked"}`, `checked` true or false for a
+tick box, or `{"separator": true}`; a list's row is `{"id", "label"}`.
+A row of controls wraps when the tab is narrower than it.
+
+When the operator uses a control, Ragtime sends `tab.control`
+(notification): `tab`, `control` (its id), `value`, and `what` for an
+entry, a slider or a list. Ragtime keeps the operator's pick in the
+layout it holds, so a `choice`, a `check`, a `slider` or a `list` shows
+it until the plugin lays the control out again.
+
+### Drawing: `tab.paint`
+
+When a layer of a canvas needs a picture (the tab is first shown, the
+canvas changes size, or the plugin asked with `tab.refresh`), Ragtime
+sends `tab.paint` (request): `tab`, `layer`, `width` and `height` (the
+layer's size, in the units pointer events use) and `scale` (screen
+pixels per unit, more than 1 on a HiDPI screen). The plugin answers
+`{"ops": [...]}`, the drawing, and Ragtime keeps it for that layer and
+replays it whenever the window repaints, until the next. Only one paint
+of a layer is asked at a time: one asked for meanwhile waits for the
+answer, and goes once, with the latest size. An answer slower than 5 s
+is asked for again. An error answer, or ops Ragtime won't take, leaves
+the layer empty and says why in Settings > Plugins.
+
+`tab.refresh` (notification, or request) takes `tab` and `layers`, a
+list of names (all of them when left out), and has those painted again.
+A plugin that animates refreshes the layer that moves, and leaves the
+others be: a board's marks on one layer, the stroke being drawn on the
+one above.
+
+Each op is a list, its name first. Coordinates are in the layer's
+units, from its top left; numbers are JSON numbers. A colour is
+`"#rgb"`, `"#rrggbb"` or `"#rrggbbaa"` (the last pair its opacity), or
+`null` for none.
+
+| Op | Draws or sets |
+| --- | --- |
+| `["pen", colour, width, {"dash": [on, off], "cap", "join"}]` | The outline from here on. `null` draws none. Width 1 when not given; `dash` in units, solid when not given; `cap` `round` (the default), `butt` or `square`; `join` `round` (the default), `miter` or `bevel` |
+| `["brush", colour]` | The fill from here on; `null` fills nothing. Or a shading: `{"linear": [x0, y0, x1, y1], "stops": [[0, colour], ..., [1, colour]]}`, or `{"radial": [cx, cy, r], "stops": ...}`, 2 to 16 stops |
+| `["font", size, {"bold", "italic", "family"}]` | Text's font: `size` in units; `family` `sans`, `serif` or `mono`, the system's own when not given |
+| `["textcolour", colour]` | Text's colour |
+| `["lines", [x, y, x, y, ...]]` | A line through the points, with the pen |
+| `["polygon", [x, y, ...]]` | At least 3 points, filled with the brush and outlined with the pen |
+| `["rect", x, y, w, h, radius]` | A box, its corners rounded by `radius` when given |
+| `["ellipse", x, y, w, h]` | An ellipse in the box |
+| `["text", x, y, words, anchor]` | Words at (x, y); `anchor` says which corner or side of them is there: `nw` (the default), `n`, `ne`, `w`, `c`, `e`, `sw`, `s` or `se` |
+| `["image", id, x, y, w, h]` | A picture handed over with `tab.image`, scaled into the box |
+| `["push"]`, `["pop"]` | Keep the pen, brush, font, text colour, transform and clip, and go back to them |
+| `["translate", dx, dy]`, `["scale", sx, sy]`, `["rotate", radians]` | Move, stretch or turn what follows |
+| `["clip", x, y, w, h]` | Draw only in the box, and in the clip so far |
+
+A layer starts with a black pen 1 wide, no brush, Ragtime's own font at
+14 units and black text, and its background is the canvas's (the lowest
+layer) or clear (the others). A paint holds at most 200,000 ops.
+
+`tab.image` (request) hands Ragtime a picture to draw: `image`, an id
+as a tab's is, and `png`, a PNG in base64, 2 MB at most and 4096 pixels
+a side; all of a plugin's pictures together are 16 MB at most. The same
+id again replaces it. `tab.measure` (request) says how big words come
+out: `font` (`{"size", "bold", "italic", "family"}`) and `texts`, a
+list of 200 at most, answered by `{"sizes": [[width, height], ...]}`.
+
+### The mouse and keys: `tab.pointer`, `tab.key`
+
+`tab.pointer` (notification) is the mouse on a canvas: `tab`, `what`
+(`down`, `up`, `double`, `move`, `wheel` or `leave`), `button` (`left`,
+`middle`, `right`, or `""`), `x`, `y`, `wheel` (for `wheel`, in
+notches, positive away from the operator), `shift`, `ctrl` and `alt`. A
+button pressed on the canvas holds the mouse until it is let go, so
+`move` and `up` come even outside it. Moves come at most about 60 a
+second, the latest; with no button down, only when the canvas has
+`hover`, ended by `leave`.
+
+`tab.key` (notification), when the canvas has `keys` and the keyboard:
+`tab`, `key`, `text`, `shift`, `ctrl`, `alt` and `repeat` (held down).
+`key` is what was typed (`a`, `A`, `7`, with `text` the same) or the
+key's name: `Enter`, `Escape`, `Backspace`, `Delete`, `Tab`, `Left`,
+`Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`,
+`Space`, `F1` to `F12`. A click on the canvas gives it the keyboard.
+
+### Forms and popup menus: `tab.ask`, `tab.popup`
+
+`tab.ask` (request) puts a form in a small window of Ragtime's over the
+main one, and answers when the operator is done with it:
+`{"values": {id: value}}` for OK, or `{"cancelled": true}`. A check's
+value is true or false, the others' strings. The form isn't modal: the
+operator may carry on meanwhile, and the answer may come much later.
+
+| Field | Meaning |
+| --- | --- |
+| `title`, `text` | Its title, and words above the fields |
+| `fields` | At most 16: `{"kind": "text", "id", "label", "value", "max"}`, `{"kind": "check", "id", "label", "checked"}`, `{"kind": "choice", "id", "label", "options", "value"}` (radio buttons), `{"kind": "note", "label"}` (greyed words). Any may have `"enabled": false`, or `"when": {"field": id, "is": value}`: enabled only while that field has that value (true or false for a check), a check unticked while it isn't |
+| `ok`, `cancel` | The buttons' words, "OK" and "Cancel" if not given. `"cancel": null` leaves one button, for words alone |
+| `tab` | Optional: the tab it is about, named in its title |
+
+`tab.popup` (request) puts a menu at the mouse: `items` (as a menu
+control's) and `tab`, optional. It answers `{"item": id}`, or
+`{"item": null}` when the operator clicks away. At most 3 forms and
+popups are up for a plugin at once; a fourth is refused. They close
+when the plugin stops.
+
+`tab.bell` (notification) is the system's beep: no, that can't be done.
 
 ## Keeping in touch and stopping
 
@@ -425,12 +594,13 @@ each one in Settings > Plugins. A new one starts switched off.
 | Field | Meaning |
 | --- | --- |
 | `id` | The folder's name: lower-case letters, digits and `-`, at most 32 |
-| `name`, `version` | For people |
+| `name`, `version` | For people: its name and its friendly version, `"3.0-beta"` |
+| `commit` | Optional: the git commit it was built from, 4 to 40 hex digits. Install plugin... fills it in when it installs from a git checkout and plugin.json has none |
 | `api` | The API version it speaks: 1 |
 | `app` | Its app number (PROTOCOL.md, "App numbers") |
 | `run` | The program and its arguments. A relative path is the plugin's folder's. The program runs with the plugin's folder as its working directory |
 | `start` | `"with_ragtime"`, or `"when_needed"`: when its submenu is used, or a message for it asks for a start |
-| `uses` | What it does, shown in Settings: `broadcast`, `session`, `menu` |
+| `uses` | What it does, shown in Settings: `broadcast`, `session`, `menu`, `tabs` |
 | `url` | Where people can get it, shown with notices on a Ragtime without it |
 | `seals` | `true` if it sends some messages sealed (Sealed sends). Optional, default `false`: a sealed send from a plugin without it is refused |
 
@@ -442,7 +612,13 @@ stopped and replaced; what it saved, in its data folder (below), stays.
 A Python plugin (`run` starting with `python3`, `python` or `py`) with
 no `ragtime_plugin` package beside its program gets the one next to its
 folder or a folder further up, as in Ragtime's source, where the plugins
-sit in `plugins/python/` beside the package. **Uninstall...** asks, stops
+sit in `plugins/python/` beside the package. A plugin.json with no
+`commit`, installed from a git checkout (its own `.git`, or one in a
+folder above), gets the commit checked out there, read from git's own
+files, so the installed copy, with no `.git` of its own, still says
+what it was built from. Settings > Plugins shows each plugin as
+"3.0-beta (da438c7)", the plugin's log starts with it, and Help > Save
+a report lists every plugin that way. **Uninstall...** asks, stops
 the plugin and removes its folder, and removes its data folder too only
 when that box is ticked. Settings > Plugins also reads the plugins
 folder each time it opens, so a folder put there by hand (Open the
@@ -453,8 +629,8 @@ the plugin then writes its own folder and `plugin.json` with the path to
 its own interpreter, so Ragtime never has to find "a Python". For the
 Python plugins in Ragtime's source, `plugins/python/install.py FOLDER`
 is the terminal's way: it copies the plugin as Install plugin... does
-(or into `--config FILE`'s plugins folder), and sets `run` to the Python
-that ran it.
+(or into `--config FILE`'s plugins folder), sets `run` to the Python
+that ran it, and writes in the commit as Install plugin... does.
 
 For working on a plugin, `ragtime --plugin FOLDER` runs the plugin in
 that folder as if installed and switched on, for that run only.
@@ -491,7 +667,8 @@ plugin needs nothing installed beside it. It isn't on PyPI: copy the
 folder beside the plugin (`plugins/python/install.py` does that when it
 installs one), or put `plugins/python` on `PYTHONPATH`.
 
-- `Plugin` says hello, answers pings and `shutdown`, keeps what Ragtime
+- `Plugin(app, name, version, max_data, commit)` says hello (with
+  `commit` when given), answers pings and `shutdown`, keeps what Ragtime
   last said (`call`, `locator`, `max_data`, `seals`, `transport`,
   `partner`), and
   turns each notification into a call to the plugin's handlers.
@@ -529,10 +706,15 @@ The handlers, each a decorator (several may share one event):
 | `on_transport` | a `Transport`: `host_up`, `broadcast_ready`, `broadcast_held`, `mode`, `session_up`, `partner`, `session_ready`, `session_held`, `seconds_left`, `window_s`, and `ready(path)`, `held(path)` | `transport` |
 | `on_session` | `state`, `partner`, the params | `session` |
 | `on_menu` | `item`, `call`, `source` | `menu.invoked` |
-| `on_window_raise` | | `window.raise` |
+| `on_window_raise` | | `window.raise`: show the plugin's tab, opening it if need be |
 | `on_station` | `call`, `locator` | `station` |
 | `on_limits` | the new `max_data` (and `seals` has been set) | `limits` |
 | `on_shutdown` | | `shutdown`, or stdin closed |
+| `on_paint` | a `Canvas` (below) | `tab.paint`: draw on it, and the ops are the answer |
+| `on_pointer` | a `Pointer`: `tab`, `what`, `button`, `x`, `y`, `wheel`, `shift`, `ctrl`, `alt` | `tab.pointer` |
+| `on_key` | a `Key`: `tab`, `key`, `text`, `shift`, `ctrl`, `alt`, `repeat` | `tab.key` |
+| `on_control` | `tab`, `control`, `value`, `what` | `tab.control` |
+| `on_tab_closed` | `tab` | `tab.closed` |
 
 `send(data, path="broadcast", to=None, notice=None, start=False,
 on_state=None, sealed=False)` returns an `Outgoing`, whose `state` follows the
@@ -546,17 +728,73 @@ notice)` says how many bytes of data fit with a notice. The other
 requests are `set_menu(items)`, `set_menu_for(call, items)`,
 `note(text, tab, call)`, `request_call(call, why, on_result)`,
 `operator_active()`, `get_transport(on_result)`, and `request(method,
-params, on_result, on_error)` for anything else.
+params, on_result, on_error)` and `notify(method, params)` for anything
+else.
 
-Everything runs on one thread, the one in `run()`: handlers, timers and
-calls into the plugin. `after(seconds, fn)` runs `fn` later (and
-`cancel()`s), and `call_soon(fn)` hands work over from another thread.
-A plugin with a window of its own runs it from the GUI's loop instead:
-`poll()` handles what has come, and `attach_tk(root)` does that from a
-tkinter window's `mainloop()`, closing the window when Ragtime stops the
-plugin. A handler that raises is logged and the plugin carries on.
-Telautograph, the whiteboard (`plugins/python/telautograph/`, app 3),
-is a whole plugin built that way, with windows of its own.
+For tabs: `open_tab(tab, title, toolbar, side, bottom, status, canvas,
+focus)`, `update_tab(tab, ...)` with the parts that change,
+`close_tab(tab)`, `refresh(tab, *layers)`, `set_image(id, png)`,
+`ask(title, fields, text, ok, cancel, tab, on_answer)` (`on_answer`
+gets the values, or None when cancelled), `confirm(text, ok, cancel,
+on_answer)` (True or False), `tell(text)`, `popup(items, tab, on_pick)`,
+`measure(texts, size, bold, italic, family, on_result)` and `bell()`.
+`has_tabs` says whether this Ragtime shows them, and `open_tabs` which
+are open. `ragtime_plugin.ui` makes the controls, fields and items:
+`ui.button`, `ui.choice` with `ui.option`, `ui.menu` with `ui.item` and
+`ui.separator`, `ui.check`, `ui.label`, `ui.entry`, `ui.slider`,
+`ui.rows` with `ui.row`, `ui.space`, `ui.stretch`, `ui.canvas`, and the
+form's `ui.text_field`, `ui.check_field`, `ui.choice_field` and
+`ui.note_field`.
+
+`on_paint` gets a `Canvas`: `tab`, `layer`, `width`, `height` and
+`pixel_ratio`, and a method for each op: `pen(colour, width, dash, cap,
+join)`, `brush(fill)` (a colour, None, or `linear(...)` or
+`radial(...)`), `font(size, bold, italic, family)`, `text_colour`,
+`lines(points)`, `line`, `polygon`, `rect(x, y, w, h, radius)`,
+`ellipse`, `circle(cx, cy, r)`, `text(x, y, words, anchor)`, `image`,
+`push` and `pop` (or `with canvas.saved():`), `translate`, `scale`,
+`rotate` and `clip`. Points are `[(x, y), ...]` or flat.
+
+    from ragtime_plugin import Plugin, ui
+
+    plugin = Plugin(app=0xF000, name="Dots", version="1.0.0")
+    dots = []
+
+    @plugin.on_window_raise
+    def show():
+        plugin.open_tab("dots", "Dots", toolbar=[ui.button("clear", "Clear")],
+                        canvas=ui.canvas(background="#ffffff"))
+
+    @plugin.on_paint
+    def paint(canvas):
+        canvas.brush("#d62728")
+        canvas.pen(None)
+        for x, y in dots:
+            canvas.circle(x, y, 5)
+
+    @plugin.on_pointer
+    def pointer(e):
+        if e.what == "down":
+            dots.append((e.x, e.y))
+            plugin.refresh("dots")
+
+    @plugin.on_control
+    def control(tab, control, value, what):
+        if control == "clear":
+            dots.clear()
+            plugin.refresh("dots")
+
+    raise SystemExit(plugin.run())
+
+Handlers and timers run on one thread, the one in `run()`.
+`after(seconds, fn)` runs `fn` later (and `cancel()`s), and
+`call_soon(fn)` hands work over from another thread. The calls that ask
+Ragtime for something (`send`, `request`, `notify` and the tab calls)
+may be made from any thread; their answers come on the plugin's thread.
+A plugin with a loop of its own calls `poll()` from it, which handles
+what has come. A handler that raises is logged and the plugin carries
+on. Telautograph, the whiteboard (`plugins/python/telautograph/`, app
+3), is a whole plugin built this way, in tabs.
 
 stdout is the wire, so once the plugin has started anything printed
 goes to stderr, its log, instead: `print()` and `log()` both show in
@@ -569,7 +807,14 @@ errors included. It takes the plugin's sends, moves them through
 `queued` and `transmitted` (and `delivered` in a ragchew, `sealed` a
 minute after a sealed one, or at `seal()`), and keeps
 what the plugin did in `sent`, `notes`, `menu`, `menu_for`,
-`call_requests` and `errors`. The test plays the operator and the air
+`call_requests` and `errors`, and its tabs in `tabs` (each one's layout
+as last sent), `refreshed`, `images`, `bells` and `asks` (the forms and
+popups up). It checks the plugin's controls and drawing as Ragtime
+checks them. The test plays the operator on a tab with `paint(tab,
+layer, width, height)`, which returns the ops, `pointer(tab, what, x,
+y, button)`, `drag(tab, points)`, `key`, `control(tab, id, value,
+what)`, `find_control`, `close_tab`, `answer_ask(values)`, `cancel_ask`
+and `pick(item)`, and the air
 with `invoke_menu`, `raise_window`, `hear`, `start_session`,
 `end_session`, `hold` and `release`, `set_host`, `reject_next`,
 `set_station`, `set_room`, `set_seals`, `lose_next` (the pair misses
@@ -636,7 +881,6 @@ tic-tac-toe (above) against anyone who invites it, and with
 ## Coming later
 
 These are planned as additions to version 1, so a plugin written now
-keeps working: plugin tabs (simple HTML pages after Files), layers on
-Globus, Hands (roll calls for an app, with Ragtime timing the window),
-and the piece the whiteboard plugin still needs, a pick on the globe. A plugin that draws
-draws in a window of its own; Ragtime gives it no canvas.
+keeps working: layers on Globus, Hands (roll calls for an app, with
+Ragtime timing the window), and the piece the whiteboard plugin still
+needs, a pick on the globe.

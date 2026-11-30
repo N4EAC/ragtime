@@ -1,5 +1,6 @@
 #include "ragtime/plugin/Manifest.h"
 
+#include <cctype>
 #include <cmath>
 #include <utility>
 
@@ -17,6 +18,29 @@ bool validPluginId(const std::string& id)
         if (!ok) return false;
     }
     return true;
+}
+
+bool validCommit(const std::string& commit)
+{
+    if (commit.size() < 4 || commit.size() > 40) return false;
+    for (char c : commit)
+    {
+        if (!std::isxdigit((unsigned char)c)) return false;
+    }
+    return true;
+}
+
+std::string shortCommit(const std::string& commit)
+{
+    return commit.substr(0, 7);
+}
+
+std::string describe(const std::string& name, const std::string& version, const std::string& commit)
+{
+    std::string s = name;
+    if (!version.empty()) s += (s.empty() ? "" : " ") + version;
+    if (!commit.empty()) s += (s.empty() ? "(" : " (") + shortCommit(commit) + ")";
+    return s;
 }
 
 bool parseManifest(const std::string& text, Manifest& out, std::string& error)
@@ -95,6 +119,15 @@ bool parseManifest(const std::string& text, Manifest& out, std::string& error)
         {
             if (use.isString()) m.uses.push_back(use.string);
         }
+    }
+    if (const json::Value* commit = v.member("commit"))
+    {
+        if (!commit->isString() || !validCommit(commit->string))
+        {
+            error = "plugin.json's \"commit\" must be a git commit: 4 to 40 hex digits";
+            return false;
+        }
+        for (char c : commit->string) m.commit += (char)std::tolower((unsigned char)c);
     }
     if (const std::string* url = v.stringAt("url")) m.url = *url;
     if (const json::Value* seals = v.member("seals"))

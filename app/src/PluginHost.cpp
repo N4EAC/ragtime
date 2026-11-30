@@ -12,6 +12,7 @@
 #include <wx/utils.h>
 
 #include "HostConnection.h"
+#include "PluginTabs.h"
 #include "Prefs.h"
 #include "ragtime/plugin/Install.h"
 
@@ -64,7 +65,7 @@ void drain(wxInputStream* in, bool (wxProcess::*available)() const, wxProcess* p
 {
     if (in == nullptr) return;
     // A plugin that writes without end doesn't keep the window.
-    for (size_t n = 0; n < 256 * 1024 && (process->*available)(); n++)
+    for (size_t n = 0; n < 4 * 1024 * 1024 && (process->*available)(); n++)
     {
         int c = in->GetC();
         if (in->LastRead() == 0) break;
@@ -74,7 +75,7 @@ void drain(wxInputStream* in, bool (wxProcess::*available)() const, wxProcess* p
             line(partial);
             partial.clear();
         }
-        else if (partial.size() < 1024 * 1024)
+        else if (partial.size() < 8 * 1024 * 1024)
         {
             partial.push_back((char)c);
         }
@@ -91,7 +92,22 @@ PluginHost::PluginHost(Hooks hooks)
       }()),
       timer_(this)
 {
-    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { tick(); });
+    pump_.SetOwner(this);
+    Bind(wxEVT_TIMER, [this](wxTimerEvent& e) {
+        if (&e.GetTimer() != &pump_)
+        {
+            tick();
+            return;
+        }
+        if (tabs_ == nullptr || !tabs_->any())
+        {
+            pump_.Stop();
+            return;
+        }
+        uint64_t now = HostConnection::nowMs();
+        for (auto& p : plugins_)
+            if (p->process != nullptr && p->link) readOutput(*p, now);
+    });
     timer_.Start(TICK_MS);
 }
 
@@ -178,6 +194,9 @@ void PluginHost::scan()
             // --plugin wins over one installed with the same id.
             continue;
         }
+        // One run from a checkout with --plugin is the commit checked out there.
+        if (dev && p->manifestError.empty() && p->manifest.commit.empty())
+            p->manifest.commit = plugin::gitCommit(folder);
         if (p->manifest.id.empty())
         {
             wxFileName dir = wxFileName::DirName(wxString::FromUTF8(folder));
@@ -300,6 +319,36 @@ plugin::Link::Callbacks PluginHost::callbacksFor(Plugin& p)
     cb.menuChanged = [this]() {
         if (hooks_.changed) hooks_.changed();
     };
+    // Tabs: to the notebook, with the plugin's id.
+    std::string id = p.manifest.id;
+    cb.tabChanged = [this, id](const std::string& tab, const plugin::TabLayout& layout, bool opened, bool focus) {
+        if (tabs_ != nullptr) tabs_->changed(id, tab, layout, opened, focus);
+        if (tabs_ != nullptr && !pump_.IsRunning()) pump_.Start(PUMP_MS);
+    };
+    cb.tabGone = [this, id](const std::string& tab) {
+        if (tabs_ != nullptr) tabs_->gone(id, tab);
+    };
+    cb.tabRefresh = [this, id](const std::string& tab, const std::vector<std::string>& layers) {
+        if (tabs_ != nullptr) tabs_->refresh(id, tab, layers);
+    };
+    cb.painted = [this, id](const std::string& tab, const std::string& layer, std::vector<plugin::PaintOp> ops) {
+        if (tabs_ != nullptr) tabs_->painted(id, tab, layer, std::move(ops));
+    };
+    cb.image = [this, id](const std::string& image, const std::vector<uint8_t>& png) {
+        return tabs_ != nullptr ? tabs_->image(id, image, png) : std::string("no tabs here");
+    };
+    cb.ask = [this, id](uint64_t token, const std::string& tab, const plugin::Form& form) {
+        if (tabs_ != nullptr) tabs_->ask(id, token, tab, form);
+    };
+    cb.popup = [this, id](uint64_t token, const std::string& tab, const std::vector<plugin::PopupItem>& items) {
+        if (tabs_ != nullptr) tabs_->popup(id, token, tab, items);
+    };
+    cb.bell = [this]() {
+        if (tabs_ != nullptr) tabs_->bell();
+    };
+    cb.measure = [this](const plugin::FontSpec& font, const std::vector<std::string>& texts) {
+        return tabs_ != nullptr ? tabs_->measure(font, texts) : std::vector<std::pair<double, double>>();
+    };
     return cb;
 }
 
@@ -344,7 +393,7 @@ void PluginHost::start(Plugin& p, const std::string& why)
         return;
     }
     board_.add(p.link.get());
-    logLine(p, "-- started " + why);
+    logLine(p, "-- started " + plugin::describe(p.manifest.name, p.manifest.version, p.manifest.commit) + ", " + why);
     setState(p, State::Starting);
 }
 
@@ -365,11 +414,18 @@ void PluginHost::forget(const std::string& id)
         }
         if (p.link) board_.remove(p.link.get());
         p.link.reset();
+        if (tabs_ != nullptr) tabs_->pluginGone(id);
         plugins_.erase(it);
         appsMayHaveChanged();
         if (hooks_.changed) hooks_.changed();
         return;
     }
+}
+
+plugin::Link* PluginHost::link(const std::string& id)
+{
+    Plugin* p = find(id);
+    return p != nullptr && p->process != nullptr && p->link && p->link->started() ? p->link.get() : nullptr;
 }
 
 std::string PluginHost::install(const std::string& source, std::string& installed)
@@ -470,6 +526,7 @@ void PluginHost::ended(Plugin& p, int status)
         p.link.reset();
     }
     p.pid = 0;
+    if (tabs_ != nullptr) tabs_->pluginGone(p.manifest.id);
     logLine(p, "-- ended, status " + std::to_string(status));
     appsMayHaveChanged();
     if (closing_) return;
@@ -574,6 +631,13 @@ void PluginHost::tick()
                 if (hooks_.changed) hooks_.changed();
             }
             continue;
+        }
+        if (p.state == State::Starting)
+        {
+            std::string said = plugin::describe(link.name(), link.version(), link.commit());
+            logLine(p, "-- hello from " + said
+                           + (link.commitDiffers() ? ", not plugin.json's " + plugin::shortCommit(p.manifest.commit)
+                                                   : std::string()));
         }
         setState(p, link.answering() ? State::Running : State::NotAnswering);
     }

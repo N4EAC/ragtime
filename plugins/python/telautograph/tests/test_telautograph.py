@@ -1,5 +1,6 @@
 """Telautograph's tests: the bytes, the board, keeping boards on disk, and
-the plugin against the SDK's FakeRagtime. No window is opened."""
+the plugin against the SDK's FakeRagtime, and its tabs as the fake shows
+them. No window is opened."""
 
 import math
 import os
@@ -23,6 +24,7 @@ from telautograph.coding import Batch, Copies, Entry, Have, Invite, Ref, Request
 from telautograph.model import Board  # noqa: E402
 from telautograph.simplify import simplify, split  # noqa: E402
 from telautograph.store import Store  # noqa: E402
+from telautograph.tabs import BOARDS, TabsView  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(PLUGIN)))
 TABLE_H = os.path.join(REPO, "core", "include", "ragtime", "text", "HamTextTable.h")
@@ -32,7 +34,8 @@ class HamText(unittest.TestCase):
     def test_the_same_table_as_ragtime(self):
         if not os.path.exists(TABLE_H):
             self.skipTest("not in Ragtime's checkout")
-        h = open(TABLE_H, encoding="utf-8").read()
+        with open(TABLE_H, encoding="utf-8") as f:
+            h = f.read()
         phrases = re.findall(r'^\s*"((?:[^"\\]|\\.)*)",', re.search(r"PHRASES\[\] = \{(.*?)\};", h, re.S).group(1),
                              re.M)
         body = re.search(r"SYMBOL_BITS\[[^\]]*\] = \{(.*?)\};", h, re.S).group(1)
@@ -363,6 +366,212 @@ class Plugged(unittest.TestCase):
         mine = self.app.new_board("Mine")
         self.app.set_locked(mine, True)
         self.assertTrue(self.app.add(mine, stroke(3)))
+
+
+class InTabs(unittest.TestCase):
+    """Telautograph's tabs, with the fake playing the operator."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.fake = FakeRagtime(call="AG7EW", locator="CN85pm", app=3, seals=True)
+        self.plugin = Plugin(app=3, name="Telautograph", version="0.2")
+        self.app = Telautograph(self.plugin, Store(self.dir), clock=Clock(self.fake))
+        self.view = TabsView(self.plugin, self.app)
+        self.app.views.append(self.view)
+        self.fake.attach(self.plugin)
+        self.fake.pump()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def open_board(self, title="Field Day"):
+        board = self.app.new_board(title)
+        self.view.show(board)
+        self.fake.pump()
+        tab = self.view._by_key[board.key]
+        self.fake.paint(tab, "board", 1024, 768)        # as Ragtime shows it: 1 to 1
+        return board, tab
+
+    def kinds(self, ops):
+        return [op[0] for op in ops]
+
+    def test_show_opens_the_boards_tab(self):
+        self.fake.raise_window()
+        self.fake.pump()
+        self.assertIn(BOARDS, self.fake.tabs)
+        self.assertEqual(self.fake.errors, [])
+        self.assertIsNone(self.fake.tabs[BOARDS]["canvas"])
+        self.assertEqual(self.fake.find_control(BOARDS, "boards")["rows"], [])
+
+    def test_a_new_board_from_the_form(self):
+        self.fake.invoke_menu("new", "K7ABC")
+        self.fake.pump()
+        form = self.fake.asks[0]
+        self.assertEqual(form.field("title")["value"], "Board with K7ABC")
+        self.assertEqual(form.field("sealed")["when"], {"field": "home", "is": "net"})
+        self.fake.answer_ask({"title": "Antennas", "pin": True, "locator": "CN8"})     # no good
+        self.fake.pump()
+        self.assertIn("4 or 6 characters", self.fake.asks[0].text)
+        self.fake.answer_ask()
+        self.fake.pump()
+        again = self.fake.asks[0]
+        self.assertEqual(again.field("title")["value"], "Antennas")      # what was typed stays
+        self.fake.answer_ask({"locator": "CN85", "invite": False})
+        self.fake.pump()
+        board = self.app.boards[("AG7EW", 1)]
+        self.assertEqual((board.title, board.locator), ("Antennas", "CN85"))
+        tab = self.view._by_key[board.key]
+        self.assertEqual(self.fake.tabs[tab]["title"], "Antennas")
+        self.assertEqual(self.fake.tabs[tab]["canvas"]["layers"], ["board", "live"])
+
+    def test_drawing_a_stroke(self):
+        board, tab = self.open_board()
+        self.fake.drag(tab, [(100, 100), (150, 120), (200, 180)])
+        self.fake.pump()
+        live = self.fake.paint(tab, "live", 1024, 768)
+        self.assertEqual(live, [])          # nothing held: the stroke is on the board
+        self.assertEqual(len(self.app.waiting(board)), 1)
+        ops = self.fake.paint(tab, "board", 1024, 768)
+        self.assertIn("lines", self.kinds(ops))
+        pen = [op for op in ops if op[0] == "pen"][-1]
+        self.assertEqual(pen[1], "#7f7f7f")     # black, tinted: not sent yet
+        self.assertTrue(self.fake.find_control(tab, "send").get("enabled", True))
+        self.assertIn("Waiting: 1", self.fake.tabs[tab]["status"])
+
+    def test_the_live_layer_while_drawing(self):
+        board, tab = self.open_board()
+        self.fake.pointer(tab, "down", 100, 100)
+        self.fake.pointer(tab, "move", 140, 130)
+        self.fake.pump()
+        self.assertIn((tab, ["live"]), self.fake.refreshed)
+        live = self.fake.paint(tab, "live", 1024, 768)
+        self.assertIn(["lines", [100, 100, 140, 130]], live)
+        self.fake.pointer(tab, "up", 140, 130)
+        self.fake.pump()
+        self.assertEqual(self.fake.paint(tab, "live", 1024, 768), [])
+
+    def test_tools_shapes_and_colours(self):
+        board, tab = self.open_board()
+        self.fake.control(tab, "tool", "box")
+        self.fake.control(tab, "colour", "1")
+        self.fake.control(tab, "width", "3")
+        self.fake.drag(tab, [(10, 10), (60, 80)])
+        self.fake.control(tab, "tool", "arrow")
+        self.fake.drag(tab, [(200, 200), (300, 200)])
+        self.fake.pump()
+        self.assertEqual(self.fake.find_control(tab, "tool")["value"], "arrow")
+        entries = self.app.waiting(board)
+        self.assertEqual([(e.kind, e.shape, e.colour, e.width) for e in entries],
+                         [(coding.SHAPE, coding.BOX, 1, 3), (coding.SHAPE, coding.ARROW, 1, 3)])
+        ops = self.fake.paint(tab, "board", 1024, 768)
+        self.assertIn("rect", self.kinds(ops))
+        self.assertIn("polygon", self.kinds(ops))       # the arrow's head
+
+    def test_text_and_pin_ask_first(self):
+        board, tab = self.open_board()
+        self.fake.control(tab, "tool", "text")
+        self.fake.pointer(tab, "down", 50, 60)
+        self.fake.pump()
+        self.fake.answer_ask({"words": "CQ Field Day"})
+        self.fake.control(tab, "tool", "pin")
+        self.fake.pointer(tab, "down", 500, 400)
+        self.fake.pump()
+        self.fake.answer_ask({"note": "here"})
+        self.fake.pump()
+        kinds = [(e.kind, e.text) for e in self.app.waiting(board)]
+        self.assertEqual(kinds, [(coding.TEXT, "CQ Field Day"), (coding.PIN, "here")])
+        ops = self.fake.paint(tab, "board", 1024, 768)
+        self.assertIn(["text", 50, 60, "CQ Field Day"], ops)
+        self.assertIn(["text", 510, 400, "here", "w"], ops)
+
+    def test_move_and_erase_what_waits(self):
+        board, tab = self.open_board()
+        self.fake.drag(tab, [(100, 100), (200, 100)])
+        self.fake.control(tab, "tool", "move")
+        self.fake.pointer(tab, "down", 150, 101)
+        self.fake.pointer(tab, "move", 150, 151)
+        self.fake.pump()
+        board_ops = self.fake.paint(tab, "board", 1024, 768)
+        self.assertNotIn("lines", self.kinds(board_ops))     # it is in the live layer while it moves
+        self.assertIn(["translate", 0, 50], self.fake.paint(tab, "live", 1024, 768))
+        self.fake.pointer(tab, "up", 150, 151)
+        self.fake.pump()
+        e = self.app.waiting(board)[0]
+        self.assertEqual(e.points[0][1], 150)
+        self.fake.control(tab, "tool", "erase")
+        self.fake.pointer(tab, "down", 120, 150)
+        self.fake.pump()
+        self.assertEqual(self.app.waiting(board), [])
+
+    def test_scaled_to_the_canvas(self):
+        board, tab = self.open_board()
+        ops = self.fake.paint(tab, "board", 612, 384)       # half size, centred across
+        self.assertEqual(ops[2], ["rect", 50, 0, 512, 384])
+        self.fake.drag(tab, [(50, 0), (306, 192)])
+        self.fake.pump()
+        self.assertEqual(self.app.waiting(board)[0].points[-1], (512, 384))
+
+    def test_the_board_menu_and_popup(self):
+        board, tab = self.open_board()
+        self.fake.control(tab, "board", "lock")
+        self.fake.pump()
+        self.assertTrue(board.locked)
+        items = self.fake.find_control(tab, "board")["items"]
+        self.assertEqual(items[0]["label"], "Unlock")
+        self.fake.drag(tab, [(10, 10), (20, 20)])
+        self.fake.pointer(tab, "down", 400, 400, button="right")
+        self.fake.pump()
+        self.fake.pick("send")
+        self.fake.pump()
+        self.assertEqual(self.app.waiting(board), [])
+        self.fake.control(tab, "board", "close")
+        self.fake.pump()
+        self.assertIn("Nobody can draw", self.fake.asks[0].text)
+        self.fake.answer_ask()
+        self.fake.pump()
+        self.assertTrue(board.closed)
+
+    def test_who_hides_here(self):
+        board, tab = self.open_board()
+        self.fake.drag(tab, [(10, 10), (20, 20)])
+        self.fake.pump()
+        self.app.send_now(board)
+        self.fake.pump()
+        self.assertEqual(self.fake.find_control(tab, "who:AG7EW")["checked"], True)
+        self.fake.control(tab, "who:AG7EW", False)
+        self.fake.pump()
+        self.assertIn("AG7EW", self.app.hidden_here(board))
+        self.assertNotIn("lines", self.kinds(self.fake.paint(tab, "board", 1024, 768)))
+
+    def test_the_boards_tab_lists_and_opens(self):
+        board, tab = self.open_board("Antennas")
+        self.fake.close_tab(tab)
+        self.fake.pump()
+        self.assertEqual(self.view.boards, {})
+        self.view.show(None)
+        self.fake.pump()
+        rows = self.fake.find_control(BOARDS, "boards")["rows"]
+        self.assertEqual(rows[0]["id"], "AG7EW:1")
+        self.assertTrue(rows[0]["label"].startswith("Antennas"))
+        self.assertFalse(self.fake.find_control(BOARDS, "open").get("enabled", True))
+        self.fake.control(BOARDS, "boards", "AG7EW:1", what="pick")
+        self.fake.pump()
+        self.fake.control(BOARDS, "open")
+        self.fake.pump()
+        self.assertEqual(len(self.view.boards), 1)
+
+    def test_a_ragtime_without_tabs(self):
+        fake = FakeRagtime(call="AG7EW", app=3)
+        plugin = Plugin(app=3, name="Telautograph", version="0.2")
+        app = Telautograph(plugin, Store(self.dir), clock=Clock(fake))
+        view = TabsView(plugin, app)
+        app.views.append(view)
+        fake.attach(plugin)
+        fake.pump()
+        plugin.has_tabs = False         # as an older Ragtime's hello says
+        fake.raise_window()
+        fake.pump()
+        self.assertEqual(fake.tabs, {})
 
 
 class OtherRecords(unittest.TestCase):

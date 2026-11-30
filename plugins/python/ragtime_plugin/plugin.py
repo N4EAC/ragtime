@@ -6,9 +6,15 @@ shutdown, keeps what Ragtime last said of the link and the station, and
 follows each message the plugin sends through its states. The plugin's
 own code sees plain Python: bytes, callsigns and callbacks.
 
-Everything happens on one thread: the one that calls `run()` (or
-`poll()`, from a GUI's own loop). Handlers run there, and so must calls
-into the plugin. Another thread hands work over with `call_soon()`.
+Handlers run on one thread: the one that calls `run()` (or `poll()`,
+from a loop of the plugin's own). The calls that ask Ragtime for
+something (`send`, `request`, the tab calls) may be made from any thread;
+their answers come back on the plugin's thread. Another thread hands
+other work over with `call_soon()`.
+
+A plugin shows itself in tabs of Ragtime's window (`open_tab`), with
+controls from `ui` and a canvas it paints when asked (`on_paint`): it
+needs no window toolkit of its own.
 """
 
 import base64
@@ -21,6 +27,8 @@ import queue
 import sys
 import threading
 import time
+
+from .tabs import Canvas, Key, Pointer
 
 API_VERSION = 1
 
@@ -37,6 +45,7 @@ INVALID_PARAMS = -32602
 NOT_STARTED = -32002
 API_NOT_SPOKEN = -32003
 WRONG_APP = -32004
+INTERNAL_ERROR = -32603
 
 
 class RpcError(Exception):
@@ -280,18 +289,33 @@ class Plugin:
       "ended"; `info` is the notification's params (has_app, reason,
       undelivered).
     - `on_menu(item, call, source)`: the operator picked an item.
-    - `on_window_raise()`: the operator asked for the plugin's window.
+    - `on_window_raise()`: the operator picked Show (the plugin's
+      submenu): show the plugin's tab, opening it if it isn't open.
     - `on_station(call, locator)`: this station's callsign or locator
       changed.
     - `on_limits(max_data)`: the most a message may hold changed, or
       whether it may send sealed (`seals`).
     - `on_shutdown()`: Ragtime is stopping the plugin, or went away.
+
+    Tabs (docs/PLUGINS.md, "Tabs"):
+
+    - `on_paint(canvas)`: draw one layer of a tab's canvas on the
+      `Canvas` given (`canvas.tab`, `canvas.layer`, its size). Ragtime asks
+      when the layer is first shown, when it changes size and after
+      `refresh()`, and draws nothing of its own.
+    - `on_pointer(pointer)`: the mouse on a canvas (`Pointer`).
+    - `on_key(key)`: a key on a canvas whose `keys` is on (`Key`).
+    - `on_control(tab, control, value, what)`: the operator used a control
+      (`ui`): its id, its value, and for an entry, a slider or a list what
+      happened ("done", "change", "pick", "open"; "" otherwise).
+    - `on_tab_closed(tab)`: the operator closed the tab.
     """
 
-    def __init__(self, app, name, version, max_data=None, wire=None, clock=None):
+    def __init__(self, app, name, version, max_data=None, wire=None, clock=None, commit=None):
         self.app = int(app)
         self.name = name
         self.version = version
+        self.commit = commit            # the git commit it was built from, if it knows
         self.requested_max_data = max_data
         self._wire = wire
         self._clock = clock or time.monotonic
@@ -318,6 +342,8 @@ class Plugin:
         self.transport = Transport()
         self.partner = None
         self.partner_has_app = None
+        self.has_tabs = False       # this Ragtime shows plugins' tabs: hello's answer says
+        self.open_tabs = set()      # tabs opened and not closed since
         self.plugin_dir = os.environ.get("RAGTIME_PLUGIN_DIR") or os.getcwd()
         self.data_dir = os.environ.get("RAGTIME_DATA_DIR")
 
@@ -354,6 +380,21 @@ class Plugin:
     def on_shutdown(self, fn):
         return self._register("shutdown", fn)
 
+    def on_paint(self, fn):
+        return self._register("paint", fn)
+
+    def on_pointer(self, fn):
+        return self._register("pointer", fn)
+
+    def on_key(self, fn):
+        return self._register("key", fn)
+
+    def on_control(self, fn):
+        return self._register("control", fn)
+
+    def on_tab_closed(self, fn):
+        return self._register("tab_closed", fn)
+
     def _fire(self, event, *args):
         for fn in list(self._handlers.get(event, ())):
             try:
@@ -370,8 +411,8 @@ class Plugin:
     # --- Running ----------------------------------------------------------
 
     def start(self, wire=None):
-        """Open the wire and say hello. `run()` and `attach_tk()` call
-        this; tests hand in a wire of their own (`FakeRagtime`)."""
+        """Open the wire and say hello. `run()` and `poll()` call this;
+        tests hand in a wire of their own (`FakeRagtime`)."""
         if self._started:
             return
         self._started = True
@@ -384,6 +425,8 @@ class Plugin:
         params = {"api": API_VERSION, "app": self.app, "name": self.name, "version": self.version}
         if self.requested_max_data is not None:
             params["max_data"] = int(self.requested_max_data)
+        if self.commit:
+            params["commit"] = self.commit
         self.request("hello", params, self._hello_answered, self._hello_failed, before_ready=True)
 
     def run(self):
@@ -403,18 +446,6 @@ class Plugin:
         if self.running:
             self._step(min(timeout, self._wait_time()) if timeout else 0.0)
         return self.running
-
-    def attach_tk(self, root, every_ms=50):
-        """Drive the plugin from a tkinter window's loop: `root.mainloop()`
-        then runs both, and the window closes when Ragtime stops the
-        plugin."""
-        self._stop_hooks.append(root.destroy)
-
-        def tick():
-            if self.poll():
-                root.after(every_ms, tick)
-
-        root.after(0, tick)
 
     def stop(self):
         """Stop running, as after Ragtime's shutdown."""
@@ -510,26 +541,43 @@ class Plugin:
 
     # --- The wire ---------------------------------------------------------
 
+    @staticmethod
+    def _line(obj):
+        return (json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+
     def _write(self, obj):
-        line = (json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+        line = self._line(obj)
         with self._lock:
             self._wire.write(line)
 
     def request(self, method, params=None, on_result=None, on_error=None, before_ready=False):
         """Send Ragtime a request. `on_result(result)` gets the answer,
-        `on_error(RpcError)` a refusal (logged when none is given)."""
+        `on_error(RpcError)` a refusal (logged when none is given), both
+        on the plugin's thread. Safe from any thread."""
         if not before_ready and not self.ready:
             raise RuntimeError("Ragtime hasn't answered hello yet: wait for on_ready")
-        rid = next(self._ids)
-        self._pending[rid] = (on_result, on_error, method)
-        msg = {"jsonrpc": "2.0", "id": rid, "method": method}
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        with self._lock:
+            rid = next(self._ids)
+            msg["id"] = rid
+            self._pending[rid] = (on_result, on_error, method)
+            line = self._line(msg)
+            self._wire.write(line)
+        return rid
+
+    def notify(self, method, params=None):
+        """Send Ragtime a notification: no answer comes. Safe from any
+        thread."""
+        msg = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             msg["params"] = params
         self._write(msg)
-        return rid
 
     def _answer(self, item):
-        entry = self._pending.pop(item.get("id"), None)
+        with self._lock:
+            entry = self._pending.pop(item.get("id"), None)
         if entry is None:
             return
         on_result, on_error, method = entry
@@ -558,8 +606,23 @@ class Plugin:
         elif method == "shutdown":
             self._reply(item["id"])
             self.stop()
+        elif method == "tab.paint":
+            self._paint(item)
         else:
             self._reply(item["id"], error=(METHOD_NOT_FOUND, "no such method: %s" % method))
+
+    def _paint(self, item):
+        p = item.get("params") or {}
+        canvas = Canvas(p.get("tab", ""), p.get("layer", "main"), p.get("width", 0), p.get("height", 0),
+                        p.get("scale", 1.0))
+        for fn in list(self._handlers.get("paint", ())):
+            try:
+                fn(canvas)
+            except Exception as e:
+                self._report("paint", e)
+                self._reply(item["id"], error=(INTERNAL_ERROR, "paint failed: %r" % (e,)))
+                return
+        self._reply(item["id"], {"ops": canvas.ops})
 
     # --- hello ------------------------------------------------------------
 
@@ -571,6 +634,7 @@ class Plugin:
         self.locator = result.get("locator", "")
         self._set_max_data(result.get("max_data"))
         self.seals = bool(result.get("seals", False))
+        self.has_tabs = bool(result.get("tabs", False))
         self.ready = True
         self._fire("ready")
 
@@ -613,6 +677,15 @@ class Plugin:
             self._fire("menu", p.get("item", ""), p.get("call", ""), p.get("from", "other"))
         elif method == "window.raise":
             self._fire("window_raise")
+        elif method == "tab.pointer":
+            self._fire("pointer", Pointer(p))
+        elif method == "tab.key":
+            self._fire("key", Key(p))
+        elif method == "tab.control":
+            self._fire("control", p.get("tab", ""), p.get("control", ""), p.get("value"), p.get("what", ""))
+        elif method == "tab.closed":
+            self.open_tabs.discard(p.get("tab"))
+            self._fire("tab_closed", p.get("tab", ""))
         # Anything else is from a later API version: ignored.
 
     def _send_state(self, p):
@@ -737,3 +810,139 @@ class Plugin:
     def operator_active(self):
         """The operator used the plugin's own window."""
         self.request("operator.active")
+
+    # --- Tabs (docs/PLUGINS.md, "Tabs") -----------------------------------
+
+    @staticmethod
+    def _layout(params, title=None, toolbar=None, side=None, bottom=None, status=None, canvas=None, focus=None):
+        if title is not None:
+            params["title"] = title
+        for key, value in (("toolbar", toolbar), ("side", side), ("bottom", bottom)):
+            if value is not None:
+                params[key] = list(value)
+        if status is not None:
+            params["status"] = status
+        if canvas is not None:
+            params["canvas"] = canvas
+        if focus is not None:
+            params["focus"] = bool(focus)
+        return params
+
+    def open_tab(self, tab, title, toolbar=None, side=None, bottom=None, status=None, canvas=None, focus=None,
+                 on_result=None, on_error=None):
+        """Open a tab in Ragtime's window, after its own, or lay an open one
+        out again. `tab` is the plugin's own id for it (letters, digits and
+        "-_.:", 32 at most); `toolbar`, `side` and `bottom` are lists of
+        controls (`ui`), `status` the line at its foot, `canvas` a
+        `ui.canvas()` for a picture the plugin paints. A new tab is shown
+        at once unless `focus` is False; an open one is shown only when
+        `focus` is True. A plugin may have 8 open."""
+        params = self._layout({"tab": tab}, title, toolbar, side, bottom, status, canvas, focus)
+        self.open_tabs.add(tab)
+
+        def refused(e):
+            self.open_tabs.discard(tab)
+            if on_error is not None:
+                on_error(e)
+            else:
+                self.log("Ragtime refused tab %s: %s" % (tab, e))
+
+        self.request("tab.open", params, on_result, refused)
+
+    def update_tab(self, tab, title=None, toolbar=None, side=None, bottom=None, status=None, canvas=None,
+                   focus=None):
+        """Change what is given of an open tab; the rest stays. Controls
+        that keep their shape are changed in place (the operator's typing
+        and the list's scrolling stay)."""
+        params = self._layout({"tab": tab}, title, toolbar, side, bottom, status, canvas, focus)
+        self.request("tab.update", params)
+
+    def close_tab(self, tab):
+        self.open_tabs.discard(tab)
+        self.request("tab.close", {"tab": tab})
+
+    def refresh(self, tab, *layers):
+        """Ask Ragtime to have these layers of the tab's canvas painted
+        again (all of them when none are named). Asking again before the
+        paint comes is free: Ragtime asks once, for the latest."""
+        params = {"tab": tab}
+        if layers:
+            params["layers"] = list(layers)
+        self.notify("tab.refresh", params)
+
+    def set_image(self, image, png, on_result=None):
+        """Hand Ragtime a PNG (bytes) to draw with `Canvas.image`, under
+        the id `image`; giving the same id again replaces it. 2 MB each,
+        16 MB for all of a plugin's."""
+        self.request("tab.image", {"image": image, "png": b64encode(png)}, on_result)
+
+    def ask(self, title, fields=(), text="", ok="OK", cancel="Cancel", tab=None, on_answer=None):
+        """A form in a small window of Ragtime's (`ui.text_field` and the
+        rest). `on_answer(values)` gets {id: value} when the operator
+        presses `ok` (a check's value is True or False, the others'
+        strings), or None when they cancel. `cancel=None` leaves only the
+        one button. Three forms and popups may be up at once."""
+        params = {"title": title, "text": text, "fields": list(fields), "ok": ok, "cancel": cancel}
+        if tab:
+            params["tab"] = tab
+
+        def answered(result):
+            result = result or {}
+            if on_answer is not None:
+                on_answer(None if result.get("cancelled") else (result.get("values") or {}))
+
+        def refused(e):
+            self.log("Ragtime refused a form: %s" % e)
+            if on_answer is not None:
+                on_answer(None)
+
+        self.request("tab.ask", params, answered, refused)
+
+    def confirm(self, text, ok="OK", cancel="Cancel", title="", tab=None, on_answer=None):
+        """A yes or no: `on_answer(True)` for `ok`, False for `cancel`."""
+        self.ask(title or self.name, text=text, ok=ok, cancel=cancel, tab=tab,
+                 on_answer=lambda values: on_answer(values is not None) if on_answer else None)
+
+    def tell(self, text, title="", tab=None):
+        """Words with one button."""
+        self.ask(title or self.name, text=text, cancel=None, tab=tab)
+
+    def popup(self, items, tab=None, on_pick=None):
+        """A popup menu at the pointer (`ui.item`, `ui.separator`).
+        `on_pick(id)` gets the item picked, or None."""
+        params = {"items": list(items)}
+        if tab:
+            params["tab"] = tab
+
+        def answered(result):
+            if on_pick is not None:
+                on_pick((result or {}).get("item"))
+
+        def refused(e):
+            self.log("Ragtime refused a popup: %s" % e)
+            if on_pick is not None:
+                on_pick(None)
+
+        self.request("tab.popup", params, answered, refused)
+
+    def measure(self, texts, size=14, bold=False, italic=False, family=None, on_result=None):
+        """How big words come out in a font, as the canvas draws them:
+        `on_result([(width, height), ...])`, one for each of `texts` (200 at
+        most)."""
+        font = {"size": size}
+        if bold:
+            font["bold"] = True
+        if italic:
+            font["italic"] = True
+        if family:
+            font["family"] = family
+
+        def answered(result):
+            if on_result is not None:
+                on_result([tuple(s) for s in (result or {}).get("sizes", [])])
+
+        self.request("tab.measure", {"font": font, "texts": list(texts)}, answered)
+
+    def bell(self):
+        """The system's beep: no, that can't be done."""
+        self.notify("tab.bell")

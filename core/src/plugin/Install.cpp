@@ -1,5 +1,6 @@
 #include "ragtime/plugin/Install.h"
 
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -29,6 +30,27 @@ bool leftOut(const fs::path& name)
     std::string s = files::utf8FromPath(name);
     if (s == "__pycache__" || s == ".git") return true;
     return s.size() > 4 && s.compare(s.size() - 4, 4, ".pyc") == 0;
+}
+
+std::string trimmed(std::string s)
+{
+    while (!s.empty() && std::isspace((unsigned char)s.back())) s.pop_back();
+    size_t at = 0;
+    while (at < s.size() && std::isspace((unsigned char)s[at])) at++;
+    return s.substr(at);
+}
+
+bool fullCommit(const std::string& s)
+{
+    return s.size() == 40 && validCommit(s);
+}
+
+// plugin.json's text with "commit" put in first, its layout kept.
+std::string withCommit(const std::string& text, const std::string& commit)
+{
+    size_t brace = text.find('{');
+    if (brace == std::string::npos) return text;
+    return text.substr(0, brace + 1) + "\n  \"commit\": \"" + commit + "\"," + text.substr(brace + 1);
 }
 
 // Copies the folder `from` into `to`, which is made. Links to folders are
@@ -101,6 +123,67 @@ std::string findPluginFolder(const std::string& root)
     return found;
 }
 
+std::string gitCommit(const std::string& folder)
+{
+    std::error_code ec;
+    fs::path dir = fs::weakly_canonical(fs::absolute(files::pathFromUtf8(folder), ec), ec);
+    if (ec) return std::string();
+    fs::path gitDir;
+    for (;;)
+    {
+        fs::path git = dir / ".git";
+        if (fs::is_directory(git, ec))
+        {
+            gitDir = git;
+            break;
+        }
+        std::string text;
+        if (fs::is_regular_file(git, ec) && readText(git, text))
+        {
+            // A worktree's or a submodule's: "gitdir: <path>".
+            text = trimmed(text);
+            if (text.compare(0, 8, "gitdir: ") != 0) return std::string();
+            fs::path to = files::pathFromUtf8(trimmed(text.substr(8)));
+            gitDir = to.is_absolute() ? to : dir / to;
+            break;
+        }
+        if (!dir.has_parent_path() || dir.parent_path() == dir) return std::string();
+        dir = dir.parent_path();
+    }
+    std::string head;
+    if (!readText(gitDir / "HEAD", head)) return std::string();
+    head = trimmed(head);
+    if (head.compare(0, 5, "ref: ") != 0) return fullCommit(head) ? head : std::string();
+    const std::string ref = trimmed(head.substr(5));
+    // A worktree keeps its branches in the main checkout's .git.
+    fs::path common = gitDir;
+    std::string commonDir;
+    if (readText(gitDir / "commondir", commonDir))
+    {
+        fs::path to = files::pathFromUtf8(trimmed(commonDir));
+        common = to.is_absolute() ? to : gitDir / to;
+    }
+    for (const fs::path& base : {gitDir, common})
+    {
+        std::string hash;
+        if (readText(base / files::pathFromUtf8(ref), hash) && fullCommit(trimmed(hash))) return trimmed(hash);
+    }
+    std::string packed;
+    if (readText(common / "packed-refs", packed))
+    {
+        size_t at = 0;
+        while (at < packed.size())
+        {
+            size_t end = packed.find('\n', at);
+            std::string line = trimmed(packed.substr(at, end == std::string::npos ? std::string::npos : end - at));
+            at = end == std::string::npos ? packed.size() : end + 1;
+            if (line.size() > 41 && line[40] == ' ' && line.substr(41) == ref && fullCommit(line.substr(0, 40)))
+                return line.substr(0, 40);
+        }
+    }
+    return std::string();
+}
+
 bool installFolder(const std::string& source, const std::string& plugins, Installed& out, std::string& error)
 {
     out = Installed();
@@ -137,6 +220,23 @@ bool installFolder(const std::string& source, const std::string& plugins, Instal
     {
         fs::remove_all(fresh, ec);
         return false;
+    }
+    if (out.manifest.commit.empty())
+    {
+        std::string commit = gitCommit(source);
+        if (!commit.empty())
+        {
+            std::ofstream json(fresh / "plugin.json", std::ios::binary | std::ios::trunc);
+            json << withCommit(text, commit);
+            if (!json.flush())
+            {
+                error = "can't write its plugin.json";
+                fs::remove_all(fresh, ec);
+                return false;
+            }
+            out.manifest.commit = commit;
+            out.stamped = true;
+        }
     }
     if (isPython(out.manifest) && !hasPackage(fresh))
     {
