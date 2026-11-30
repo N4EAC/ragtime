@@ -198,8 +198,13 @@ struct Message
     uint8_t myReaction = 0;         // ours, sent
     uint8_t myWaiting = 0;          // ours, chosen and not yet sent
 
-    // A note row (Kind::Note): the plugin's name, shown after the text.
+    // A note row (Kind::Note): the plugin's name, shown after the text,
+    // and for a notice the record it came with (app 0 for a chat.note),
+    // handed to the plugin when its name is clicked.
     std::string appName;
+    uint16_t app = 0;
+    uint32_t appTime = 0;
+    std::vector<uint8_t> appData;
 };
 
 // "Queued", "Sending", "Waiting for the session to go idle", "Sent",
@@ -397,7 +402,8 @@ public:
     // A plugin's line in the tab (Kind::Note): a notice, ours or heard, or
     // a chat.note. Returns its row.
     uint64_t addNote(const std::string& from, const std::string& to, const std::string& text,
-                     const std::string& appName, bool ours, uint64_t nowMs);
+                     const std::string& appName, bool ours, uint64_t nowMs, uint16_t app = 0,
+                     uint32_t appTime = 0, std::vector<uint8_t> appData = {});
 
     // Takes back a message HostLink hasn't handed to the host yet (with the
     // rest of its burst). False once the host has it.

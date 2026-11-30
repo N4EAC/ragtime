@@ -384,6 +384,31 @@ first open tab, if it has one, and sends `window.raise` (notification),
 so a plugin with nothing open can open its tab (Tabs, below). It counts
 as the operator using the plugin.
 
+## A notice's name clicked: `notice.opened`
+
+A notice line in the Broadcast or Session tab ends with the plugin's
+name ("K7ABC asks AG7EW for the board “Net map” · Telautograph"). When
+a plugin for that app is installed and switched on, the name is a link.
+Clicking it shows the plugin's first open tab, if it has one, and sends
+`notice.opened` (notification) with the record the notice came with, so
+the plugin can open its tab on what the line is about: the board, the
+game. A plugin not running is started first, and hears it once it has
+said hello. It counts as the operator using the plugin.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | `"broadcast"` or `"session"` |
+| `from` | string | Who sent it: a station, or our own callsign |
+| `to` | string, optional | Who it was for |
+| `notice` | string | The notice's words |
+| `time` | number | The record's header time, UTC seconds; ours, when it went to the air |
+| `data` | string | The record's bytes, base64, as `message` gave them (or as we sent them) |
+| `ours` | bool | It was our own send's notice |
+
+Notice lines aren't kept in the chat logs, so only those since Ragtime
+started have links. A plugin that doesn't know `notice.opened` ignores
+it.
+
 The operator using a plugin's tab counts too. A plugin with a window of
 its own may call `operator.active` (request, no params, answers `{}`)
 whenever the operator uses it, so the budget's "operator present" rule
@@ -758,6 +783,7 @@ The handlers, each a decorator (several may share one event):
 | `on_session` | `state`, `partner`, the params | `session` |
 | `on_menu` | `item`, `call`, `source` | `menu.invoked` |
 | `on_window_raise` | | `window.raise`: show the plugin's tab, opening it if need be |
+| `on_notice_opened` | a `Message` as `on_message` gives, with `ours` | `notice.opened`: show what the notice is about |
 | `on_station` | `call`, `locator` | `station` |
 | `on_limits` | the new `max_data` (and `seals` has been set) | `limits` |
 | `on_theme` | a `Theme`: `dark`, `window`, `text`, `face`, `face_text`, `grey`, `highlight`, `highlight_text`; also `plugin.theme` | `theme.changed` |
@@ -867,7 +893,8 @@ layer, width, height)`, which returns the ops, `pointer(tab, what, x,
 y, button)`, `drag(tab, points)`, `key`, `control(tab, id, value,
 what)`, `find_control`, `close_tab`, `answer_ask(values)`, `cancel_ask`
 and `pick(item)`, and the air
-with `invoke_menu`, `raise_window`, `hear`, `start_session`,
+with `invoke_menu`, `raise_window`, `open_notice(data, sender, notice,
+to, path, time, ours)`, `hear`, `start_session`,
 `end_session`, `hold` and `release`, `set_host`, `reject_next`,
 `set_station`, `set_room`, `set_seals`, `set_theme(dark, **colours)`
 (the operator switches light or dark; `paint` then asks in that theme),

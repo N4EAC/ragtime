@@ -335,7 +335,7 @@ std::vector<protocol::Record> SessionChat::takeApps()
 }
 
 uint64_t SessionChat::addNote(const std::string& from, const std::string& text, const std::string& appName,
-                              bool ours, uint64_t nowMs)
+                              bool ours, uint64_t nowMs, uint16_t app, uint32_t appTime, std::vector<uint8_t> appData)
 {
     Message m;
     m.id = nextId_++;
@@ -344,6 +344,9 @@ uint64_t SessionChat::addNote(const std::string& from, const std::string& text, 
     m.from = from;
     m.text = text;
     m.appName = appName;
+    m.app = app;
+    m.appTime = appTime;
+    m.appData = std::move(appData);
     m.atMs = nowMs;
     m.time = seconds(nowMs);
     messages_.push_back(std::move(m));

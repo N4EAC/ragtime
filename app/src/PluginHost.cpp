@@ -571,6 +571,41 @@ void PluginHost::appsMayHaveChanged()
     if (hooks_.appsChanged) hooks_.appsChanged();
 }
 
+bool PluginHost::opensNotices(uint16_t app) const
+{
+    for (const auto& p : plugins_)
+        if (p->manifest.app == app && p->on && p->state != State::Broken) return true;
+    return false;
+}
+
+void PluginHost::openNotice(const plugin::Notice& n)
+{
+    for (auto& pp : plugins_)
+    {
+        Plugin& p = *pp;
+        if (p.manifest.app != n.app || !p.on || p.state == State::Broken) continue;
+        uint64_t now = HostConnection::nowMs();
+        if (p.link && p.link->started())
+        {
+            p.link->noticeOpened(n.path, n.from, n.to, n.text, n.time, n.data, n.ours, now);
+            if (tabs_ != nullptr) tabs_->show(p.manifest.id);
+            return;
+        }
+        p.openedNotices.push_back(n);
+        while (p.openedNotices.size() > 4) p.openedNotices.erase(p.openedNotices.begin());
+        if (p.process == nullptr)
+        {
+            if (p.state == State::Stopped)
+            {
+                p.crashes = 0;
+                p.problem.clear();
+            }
+            start(p, "for its notice");
+        }
+        return;
+    }
+}
+
 bool PluginHost::startWanted(uint16_t app)
 {
     for (auto& p : plugins_)
@@ -636,6 +671,10 @@ void PluginHost::tick()
             }
             continue;
         }
+        // Notices clicked while it started.
+        for (const plugin::Notice& n : p.openedNotices)
+            link.noticeOpened(n.path, n.from, n.to, n.text, n.time, n.data, n.ours, now);
+        p.openedNotices.clear();
         if (p.state == State::Starting)
         {
             std::string said = plugin::describe(link.name(), link.version(), link.commit());

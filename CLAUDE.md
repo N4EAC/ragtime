@@ -519,6 +519,10 @@ into the APK, so rebuild it after changing them.
   send within 10 s of the operator, or (operator present) within 10 s
   of a message sent to us by name, skip the 30 s gap between unasked
   bursts; airtime is counted in full either way.
+  A notice line's plugin name is a link while that plugin is on (Jeff,
+  2026-11-30): a click shows its tab and sends `notice.opened` with the
+  record's bytes (`plugin::Notice`, kept on the chat's Note row), so
+  Telautograph opens the board the line is about.
   A plugin's version is its friendly `version` and a git `commit`
   (Jeff, 2026-11-30: "Tank Wars", "3.0-beta", "da438c7"), stamped into
   plugin.json by Install plugin... and install.py from the checkout's

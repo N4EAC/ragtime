@@ -866,7 +866,7 @@ struct Bot
         }
         ownStrokes++;
         ownBoardMs = now + 3 * 60 * 1000;
-        draw(false, "", out, ownStrokes == 1 ? std::string("opens the board ") + profile.call + "'s doodles" : "", now);
+        draw(false, "", out, ownStrokes == 1 ? std::string("opens the board \u201c") + profile.call + "'s doodles\u201d" : "", now);
     }
 
     uint16_t ownNumber(DrawnBoard& b)

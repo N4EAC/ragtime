@@ -1088,7 +1088,8 @@ uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const s
 }
 
 uint64_t BroadcastChat::addNote(const std::string& from, const std::string& to, const std::string& text,
-                                const std::string& appName, bool ours, uint64_t nowMs)
+                                const std::string& appName, bool ours, uint64_t nowMs, uint16_t app,
+                                uint32_t appTime, std::vector<uint8_t> appData)
 {
     Message m;
     m.id = nextId_++;
@@ -1098,6 +1099,9 @@ uint64_t BroadcastChat::addNote(const std::string& from, const std::string& to, 
     m.to = to;
     m.text = text;
     m.appName = appName;
+    m.app = app;
+    m.appTime = appTime;
+    m.appData = std::move(appData);
     m.atMs = nowMs;
     m.time = seconds(nowMs);
     m.state = State::Heard;

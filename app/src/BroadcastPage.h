@@ -12,6 +12,7 @@
 #include "FrontWindow.h"
 #include "ragtime/broadcast/BroadcastChat.h"
 #include "ragtime/broadcast/Seals.h"
+#include "ragtime/plugin/Switchboard.h"
 
 class wxBitmapButton;
 class wxBoxSizer;
@@ -158,6 +159,14 @@ public:
     }
     // A picture under a file line from the log (from its path), and that
     // picture clicked.
+    // A plugin's notice line: whether its plugin's name is a link (the
+    // plugin is on), and the name clicked (docs/PLUGINS.md, "notice.opened").
+    void onPluginNotice(std::function<bool(uint16_t app)> opens,
+                        std::function<void(const ragtime::plugin::Notice&)> open)
+    {
+        noticeOpens_ = std::move(opens);
+        onNoticeOpened_ = std::move(open);
+    }
     void pastPictures(std::function<wxString(const std::string& path, const wxWindow* list, const wxString& href)> html,
                       std::function<void(const std::string& path)> view)
     {
@@ -268,6 +277,8 @@ private:
     std::function<wxString(uint64_t, const wxWindow*, const wxString&)> pictureHtml_;
     std::function<wxString(const std::string&, const wxWindow*, const wxString&)> pastPictureHtml_;
     std::function<void(const std::string&)> onViewPast_;
+    std::function<bool(uint16_t)> noticeOpens_;
+    std::function<void(const ragtime::plugin::Notice&)> onNoticeOpened_;
     std::function<wxString(const std::string&, const wxWindow*, bool)> voiceHtml_;
     std::function<void(const std::string&, const std::string&)> onVoice_;
     std::function<bool(uint64_t, FileCard&)> fileCard_;

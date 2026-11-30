@@ -211,6 +211,15 @@ void snugButton(wxWindow* button)
 #endif
 }
 
+// A notice's plugin name after its line, " · Telautograph": a link when
+// its plugin can open it (docs/PLUGINS.md, "notice.opened").
+wxString noteName(const std::string& appName, bool link)
+{
+    if (appName.empty()) return wxString();
+    wxString name = htmlEscape(appName);
+    return wxString::FromUTF8(" \xc2\xb7 ") + (link ? "<a href=\"plugin\">" + name + "</a>" : name);
+}
+
 wxString clock(uint64_t ms)
 {
     wxDateTime at((time_t)(ms / 1000));
@@ -279,6 +288,24 @@ protected:
             std::string what(href.utf8_str());
             BroadcastPage* owner = owner_;
             owner_->CallAfter([owner, key, what]() { owner->onVoice_(key, what); });
+            return;
+        }
+        if (href == "plugin")
+        {
+            // A notice's plugin name: the plugin opens it, in its tab.
+            if (m->kind != Message::Kind::Note || m->app == 0 || !owner_->onNoticeOpened_) return;
+            ragtime::plugin::Notice notice;
+            notice.path = ragtime::plugin::Path::Broadcast;
+            notice.from = m->from;
+            notice.to = m->to;
+            notice.text = m->text;
+            notice.name = m->appName;
+            notice.ours = m->ours;
+            notice.app = m->app;
+            notice.time = m->appTime;
+            notice.data = m->appData;
+            BroadcastPage* owner = owner_;
+            owner_->CallAfter([owner, notice]() { owner->onNoticeOpened_(notice); });
             return;
         }
         if (href == "pastpicture")
@@ -378,12 +405,12 @@ private:
     {
         wxString font = picked ? wxString() : " color=\"" + htmlColour(secondaryText()) + "\"";
         std::string line = m.from.empty() ? m.text : m.from + " " + m.text;
-        if (!m.appName.empty()) line += " \xc2\xb7 " + m.appName;
+        wxString name = noteName(m.appName, m.app != 0 && owner_->noticeOpens_ && owner_->noticeOpens_(m.app));
         wxString html;
         html << "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"2\"><tr>"
              << "<td width=\"" << BADGE_ROOM << "\" valign=\"top\"></td>"
              << "<td valign=\"top\" nowrap><font" << font << ">" << clock(m.atMs) << "</font></td>"
-             << "<td valign=\"top\" width=\"100%\"><font" << font << "><i>" << htmlEscape(line)
+             << "<td valign=\"top\" width=\"100%\"><font" << font << "><i>" << htmlEscape(line) << name
              << "</i></font></td>"
              << "</tr></table>";
         return html;

@@ -171,6 +171,11 @@ public:
     void sessionEnded(const std::string& partner, const std::string& reason);
     void menuInvoked(const std::string& item, const std::string& call, const std::string& from, uint64_t nowMs);
     void raiseWindow(uint64_t nowMs);
+    // The operator clicked the plugin's name on one of its notices in a
+    // tab (notice.opened): the record's sender, `to`, words, header time
+    // and data, ours when we sent it.
+    void noticeOpened(Path path, const std::string& from, const std::string& to, const std::string& text,
+                      uint32_t time, const std::vector<uint8_t>& data, bool ours, uint64_t nowMs);
 
     // Tabs. What each open tab holds, as the plugin last said, with the
     // operator's choices since.

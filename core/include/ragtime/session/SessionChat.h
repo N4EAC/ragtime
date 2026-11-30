@@ -166,8 +166,12 @@ struct Message
     uint8_t myReaction = 0;
     uint8_t myWaiting = 0;
 
-    // A note row: the plugin's name, shown after the text.
+    // A note row: the plugin's name, shown after the text, and for a
+    // notice the record it came with (app 0 for a chat.note).
     std::string appName;
+    uint16_t app = 0;
+    uint32_t appTime = 0;
+    std::vector<uint8_t> appData;
 };
 
 // "Queued", "Sent", "Delivered", "Not delivered"; "" for one heard.
@@ -404,7 +408,7 @@ public:
     std::vector<protocol::Record> takeApps();
     // A plugin's line in the tab (Kind::Note). Returns its row.
     uint64_t addNote(const std::string& from, const std::string& text, const std::string& appName, bool ours,
-                     uint64_t nowMs);
+                     uint64_t nowMs, uint16_t app = 0, uint32_t appTime = 0, std::vector<uint8_t> appData = {});
 
     // Pause sending: new messages wait as Queued.
     void setPaused(bool paused, uint64_t nowMs);
