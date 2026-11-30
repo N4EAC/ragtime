@@ -74,6 +74,15 @@ public:
     // More for a line's right-click menu, from another station's line:
     // the plugins' submenus for its sender.
     void onLineMenu(std::function<void(wxMenu& menu, const std::string& call)> fn) { onLineMenu_ = std::move(fn); }
+    // The plug button, left of Call or Leave (Jeff, 2026-11-30): the
+    // plugins' submenus for the station the tab shows, as on its callsign
+    // menu. Shown only while any says it has one for that station.
+    void onPluginMenu(std::function<void(wxMenu& menu, const std::string& call)> fill,
+                      std::function<bool(const std::string& call)> any)
+    {
+        onPluginMenu_ = std::move(fill);
+        hasPluginMenu_ = std::move(any);
+    }
     // Re-send on a message's right-click menu, with the message's id.
     void onResend(std::function<void(uint64_t id)> fn) { onResend_ = std::move(fn); }
     // A reaction picked on a message's menu or chip, with its palette code.
@@ -208,6 +217,7 @@ private:
     wxButton* leave_ = nullptr;
     wxButton* leaveNow_ = nullptr;
     wxButton* callAgain_ = nullptr;
+    wxButton* plugins_ = nullptr;
     SessionMessages* list_ = nullptr;
     FindStrip* find_ = nullptr;
     wxStaticText* paused_ = nullptr;
@@ -245,6 +255,8 @@ private:
     std::function<void(const std::string&, uint64_t)> onFileAction_;
     std::function<void(uint64_t)> onResend_;
     std::function<void(wxMenu&, const std::string&)> onLineMenu_;
+    std::function<void(wxMenu&, const std::string&)> onPluginMenu_;
+    std::function<bool(const std::string&)> hasPluginMenu_;
     std::function<void(uint64_t, uint8_t)> onReact_;
     std::function<size_t()> onLoadOlder_;
     std::function<void(bool)> onHoldHistory_;

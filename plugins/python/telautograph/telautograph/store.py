@@ -10,7 +10,11 @@ line a JSON object, appended and never rewritten.
   and its title from an invitation.
 - {"sealed": true}: a batch on it came sealed, its Open entry unheard.
 
-A board read back is worked out exactly as it was."""
+A board read back is worked out exactly as it was.
+
+A board deleted here loses its file, and its key goes into
+`deleted.json` (a list of [owner, number]), so what is heard of it later
+is let go and a number of ours is never used again."""
 
 import base64
 import json
@@ -21,6 +25,7 @@ from . import coding
 from .model import Board
 
 _NAME = re.compile(r"^([A-Z0-9-]+)_(\d+)\.board$")
+DELETED = "deleted.json"
 
 
 def board_path(folder, owner, number):
@@ -32,9 +37,43 @@ class Store:
         self.folder = folder
         if folder:
             os.makedirs(folder, exist_ok=True)
+        self.deleted = self._read_deleted()
+
+    def _read_deleted(self):
+        if not self.folder:
+            return set()
+        try:
+            with open(os.path.join(self.folder, DELETED), encoding="utf-8") as f:
+                return {(str(o), int(n)) for o, n in json.load(f)}
+        except (OSError, ValueError, TypeError):
+            return set()
+
+    def _write_deleted(self):
+        if not self.folder:
+            return
+        path = os.path.join(self.folder, DELETED)
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            json.dump(sorted([o, n] for o, n in self.deleted), f)
+        os.replace(path + ".new", path)
+
+    def delete(self, board):
+        """The board's file goes, and it is remembered as deleted."""
+        self.deleted.add(board.key)
+        self._write_deleted()
+        if self.folder:
+            try:
+                os.remove(board_path(self.folder, board.owner, board.number))
+            except OSError:
+                pass
+
+    def undelete(self, key):
+        """A deleted board is welcome again (shown to us anew)."""
+        if key in self.deleted:
+            self.deleted.discard(key)
+            self._write_deleted()
 
     def _write(self, board, obj):
-        if not self.folder:
+        if not self.folder or board.key in self.deleted:
             return
         path = board_path(self.folder, board.owner, board.number)
         lines = []
@@ -68,7 +107,7 @@ class Store:
             if not _NAME.match(name):
                 continue
             board = self.load(os.path.join(self.folder, name))
-            if board is not None:
+            if board is not None and board.key not in self.deleted:
                 boards.append(board)
         return boards
 

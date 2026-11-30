@@ -913,6 +913,8 @@ void MainFrame::buildLayout()
     sessionPage_->onLeaveNow([this]() { leaveSessionNow(); });
     sessionPage_->onCallAgain([this](const std::string& call) { callStation(call); });
     sessionPage_->onLineMenu([this](wxMenu& menu, const std::string& call) { appendPluginMenus(menu, call, "chat"); });
+    sessionPage_->onPluginMenu([this](wxMenu& menu, const std::string& call) { appendPluginMenus(menu, call, "session", false); },
+                               [this](const std::string& call) { return plugins_ && !plugins_->submenus(call).empty(); });
     sessionPage_->onCallsign([this](const std::string& call) { openSession(call); },
                              [this](const std::string& call) { return knownStation(call); });
     sessionPage_->onResend([this](uint64_t id) {
@@ -5160,14 +5162,14 @@ void MainFrame::pumpPluginSession(uint64_t nowMs)
     }
 }
 
-void MainFrame::appendPluginMenus(wxMenu& menu, const std::string& call, const std::string& from)
+void MainFrame::appendPluginMenus(wxMenu& menu, const std::string& call, const std::string& from, bool separator)
 {
     if (!plugins_) return;
     std::vector<PluginHost::Submenu> subs = plugins_->submenus(call);
     if (subs.empty()) return;
     bool connected = session_.phase() == session::SessionChat::Phase::Connected;
     bool hostUp = host_ && host_->state() == HostConnection::State::Connected && link_.groupOpen();
-    menu.AppendSeparator();
+    if (separator) menu.AppendSeparator();
     int nextId = ID_PLUGIN_MENU;
     for (const PluginHost::Submenu& sub : subs)
     {

@@ -11,6 +11,7 @@ painted again at each move of the mouse.
 """
 
 import math
+import time
 
 from ragtime_plugin import ui
 
@@ -70,6 +71,14 @@ def _near_path(points, x, y, slack):
         if math.hypot(x0 + t * dx - x, y0 + t * dy - y) <= slack:
             return True
     return False
+
+
+def _when(t):
+    """A time on the Boards tab: the day and the local time."""
+    try:
+        return time.strftime("%d %b %H:%M", time.localtime(t))
+    except (OverflowError, OSError, ValueError):
+        return ""
 
 
 def _short(title, most=28):
@@ -174,20 +183,34 @@ class TabsView:
         self.listed = app.recent_boards()
         rows = []
         for b in self.listed:
-            words = [b.title, b.owner, "D2G" if b.home == "net" else "ragchew", "%d drew" % len(b.authors())]
+            batches = b.batches()
+            last = _when(batches[-1][1]) if batches else ""
+            state = []
+            if b.closed:
+                state.append("closed")
+            elif b.locked:
+                state.append("locked")
+            if b.sealed:
+                state.append("sealed")
             waiting = len(app.waiting(b))
             if waiting:
-                words.append("%d waiting" % waiting)
-            if b.closed:
-                words.append("closed")
-            rows.append(ui.row("%s:%d" % b.key, "  ·  ".join(words)))
+                state.append("%d waiting" % waiting)
+            rows.append(ui.cells("%s:%d" % b.key, b.title, b.owner, "D2G" if b.home == "net" else "Ragchew",
+                                 len(b.authors()), len(b.live()), last, ", ".join(state)))
         if self.picked not in [r["id"] for r in rows]:
             self.picked = None
+        picked = self.picked is not None
         return {
             "title": "Boards",
-            "toolbar": [ui.button("open", "Open", enabled=self.picked is not None),
+            "toolbar": [ui.button("open", "Open", enabled=picked),
+                        ui.button("delete", "Delete...", enabled=picked,
+                                  tip="Deletes the board from this station; others keep theirs"),
+                        ui.space(),
                         ui.button("new", "New board..."), ui.stretch()],
-            "side": [ui.rows("boards", rows, value=self.picked)],
+            "side": [ui.table("boards", [ui.column("Board"), ui.column("Owner"), ui.column("Where"),
+                                         ui.column("Drew", "right"), ui.column("Marks", "right"),
+                                         ui.column("Last"), ui.column("State")],
+                              rows, value=self.picked)],
             "status": ("%d boards" % len(rows) if len(rows) != 1 else "1 board") if rows
             else "No boards yet: New board... starts one.",
             "canvas": None,
@@ -206,12 +229,56 @@ class TabsView:
             board = self._board_of_row(self.picked)
             if board is not None:
                 self.show(board)
+        elif control == "delete":
+            board = self._board_of_row(self.picked)
+            if board is not None:
+                self.ask_delete(board)
         elif control == "boards":
             self.picked = value
-            if what == "open":
-                board = self._board_of_row(value)
-                if board is not None:
-                    self.show(board)
+            board = self._board_of_row(value)
+            if board is not None and what == "open":
+                self.show(board)
+            elif board is not None and what == "delete":
+                self.ask_delete(board)
+            elif board is not None and what == "menu":
+                self._row_menu(board)
+            self._lay_out(BOARDS, self._list_layout())
+
+    def _row_menu(self, board):
+        def picked(item):
+            if item == "open":
+                self.show(board)
+            elif item == "delete":
+                self.ask_delete(board)
+
+        self.plugin.popup([ui.item("open", "Open"), ui.separator(), ui.item("delete", "Delete...")],
+                          tab=BOARDS, on_pick=picked)
+
+    def ask_delete(self, board):
+        """Deleting a board asks first: it can't be undone here."""
+        if board.owner == self.app.me:
+            words = ("Delete your board \u201c%s\u201d from this station? Stations that heard it keep "
+                     "their copies, and they can still draw on it; you won't see what they draw."
+                     % _short(board.title, 60))
+        else:
+            words = ("Delete %s's board \u201c%s\u201d from this station? What is heard of it later is "
+                     "let go, unless %s shows it to you again." % (board.owner, _short(board.title, 60), board.owner))
+        if self.app.waiting(board) or board.unsent:
+            words += " What you drew on it and haven't sent is lost."
+
+        def answered(values):
+            if values is not None:
+                self.app.delete(board)
+
+        self.plugin.ask("Delete board", text=words, ok="Delete", tab=BOARDS if self.list_open else None,
+                        on_answer=answered)
+
+    def board_deleted(self, board):
+        tab = self._by_key.get(board.key)
+        if tab is not None:
+            self.plugin.close_tab(tab)
+            self._forget(tab)
+        if self.list_open:
             self._lay_out(BOARDS, self._list_layout())
 
     # --- From Ragtime -----------------------------------------------------

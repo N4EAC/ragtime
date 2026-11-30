@@ -978,7 +978,8 @@ void Link::control(const std::string& tab, const std::string& id, const json::Va
             if (c.kind == Control::Kind::Choice && value.isString()) c.value = value.string;
             if (c.kind == Control::Kind::Check && value.isBool()) c.checked = value.boolean;
             if (c.kind == Control::Kind::Slider && value.isNumber()) c.number = value.number;
-            if (c.kind == Control::Kind::List && value.isString()) c.value = value.string;
+            if ((c.kind == Control::Kind::List || c.kind == Control::Kind::Table) && value.isString())
+                c.value = value.string;
         }
     }
     json::Value v = obj();

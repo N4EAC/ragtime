@@ -258,6 +258,7 @@ class View:
         self.asked = []
         self.changes = 0
         self.requests = []
+        self.deleted = []
 
     def show(self, board):
         self.shown.append(board)
@@ -270,6 +271,9 @@ class View:
 
     def request_heard(self, board, call):
         self.requests.append((board.key, call))
+
+    def board_deleted(self, board):
+        self.deleted.append(board.key)
 
 
 class Plugged(unittest.TestCase):
@@ -550,15 +554,61 @@ class InTabs(unittest.TestCase):
         self.assertEqual(self.view.boards, {})
         self.view.show(None)
         self.fake.pump()
-        rows = self.fake.find_control(BOARDS, "boards")["rows"]
+        table = self.fake.find_control(BOARDS, "boards")
+        self.assertEqual(table["kind"], "table")
+        self.assertEqual([c["label"] for c in table["columns"]],
+                         ["Board", "Owner", "Where", "Drew", "Marks", "Last", "State"])
+        rows = table["rows"]
         self.assertEqual(rows[0]["id"], "AG7EW:1")
-        self.assertTrue(rows[0]["label"].startswith("Antennas"))
+        self.assertEqual(rows[0]["cells"][:3], ["Antennas", "AG7EW", "D2G"])
+        self.assertEqual(len(rows[0]["cells"]), len(table["columns"]))
         self.assertFalse(self.fake.find_control(BOARDS, "open").get("enabled", True))
+        self.assertFalse(self.fake.find_control(BOARDS, "delete").get("enabled", True))
         self.fake.control(BOARDS, "boards", "AG7EW:1", what="pick")
         self.fake.pump()
         self.fake.control(BOARDS, "open")
         self.fake.pump()
         self.assertEqual(len(self.view.boards), 1)
+
+    def test_deleting_a_board(self):
+        board, tab = self.open_board("Antennas")
+        self.app.stroke(board, [(10, 10), (200, 200)], 0, 2)
+        self.view.show(None)
+        self.fake.pump()
+        # Delete... asks first; Cancel keeps it.
+        self.fake.control(BOARDS, "boards", "AG7EW:1", what="pick")
+        self.fake.pump()
+        self.fake.control(BOARDS, "delete")
+        self.fake.pump()
+        self.assertIn("haven't sent is lost", self.fake.asks[0].params["text"])
+        self.fake.cancel_ask()
+        self.fake.pump()
+        self.assertIn(board.key, self.app.boards)
+        # The Delete key on the row, then OK: the board, its tab, its file
+        # and what waited on it go.
+        self.fake.control(BOARDS, "boards", "AG7EW:1", what="delete")
+        self.fake.pump()
+        self.fake.answer_ask()
+        self.fake.pump()
+        self.assertNotIn(board.key, self.app.boards)
+        self.assertNotIn(tab, self.fake.tabs)
+        self.assertEqual(self.view.boards, {})
+        self.assertEqual(self.fake.find_control(BOARDS, "boards")["rows"], [])
+        self.assertEqual(Store(self.dir).load_all(), [])
+        self.assertEqual(self.app.pending, {})
+        # Its number isn't used again.
+        self.assertEqual(self.app.new_board("Next").number, 2)
+
+    def test_a_right_click_on_a_row(self):
+        board, _ = self.open_board("Antennas")
+        self.view.show(None)
+        self.fake.pump()
+        self.fake.control(BOARDS, "boards", "AG7EW:1", what="menu")
+        self.fake.pump()
+        self.assertEqual([i.get("id") for i in self.fake.asks[0].params["items"]], ["open", None, "delete"])
+        self.fake.pick("delete")
+        self.fake.pump()
+        self.assertEqual(self.fake.asks[0].params["title"], "Delete board")
 
     def test_a_ragtime_without_tabs(self):
         fake = FakeRagtime(call="AG7EW", app=3)
@@ -707,6 +757,27 @@ class OnTheAir(unittest.TestCase):
         # Kept on both sides, with the times every station orders it by.
         self.assertEqual(order(Store(self.dirs[0]).load_all()[0]), order(board))
         self.assertEqual(order(Store(self.dirs[1]).load_all()[0]), order(theirs))
+
+    def test_a_deleted_board_stays_deleted(self):
+        a, b = self.a, self.b
+        board = a.app.new_board("Net map")
+        a.app.stroke(board, [(10, 10), (200, 200)], 0, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        self.assertIsNotNone(b.board(board.key))
+        b.app.delete(b.board(board.key))
+        self.assertEqual(b.view.deleted, [board.key])
+        # More marks on it: let go, here and after a restart.
+        a.app.stroke(board, [(50, 50), (300, 90)], 1, 1)
+        a.app.send_now(board)
+        pump(a.fake)
+        self.assertIsNone(b.board(board.key))
+        self.assertEqual(Store(self.dirs[1]).load_all(), [])
+        self.assertIn(board.key, Store(self.dirs[1]).deleted)
+        # Shown to it again: welcome.
+        a.app.show_to(board, "K7ABC")
+        pump(a.fake)
+        self.assertIsNotNone(b.board(board.key))
 
     def test_ours_take_the_time_their_record_went_with(self):
         a, b = self.a, self.b

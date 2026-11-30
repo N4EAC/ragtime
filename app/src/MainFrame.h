@@ -138,7 +138,7 @@ private:
     // Plugins: started with the window; their submenus on a callsign's
     // menu; and what the ragchew brings them.
     void setupPlugins();
-    void appendPluginMenus(wxMenu& menu, const std::string& call, const std::string& from);
+    void appendPluginMenus(wxMenu& menu, const std::string& call, const std::string& from, bool separator = true);
     void pumpPluginSession(uint64_t nowMs);
     void pluginAppsChanged();
     void showPluginsDialog();

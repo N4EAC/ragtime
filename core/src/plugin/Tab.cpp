@@ -72,6 +72,64 @@ bool parseOptions(const json::Value& v, std::vector<Option>& out, std::string& e
     return true;
 }
 
+// A table's columns and rows: each row a cell for each column, short
+// rows filled out with empty cells.
+bool parseTable(const json::Value& v, Control& c, std::string& error)
+{
+    const json::Value* columns = v.arrayAt("columns");
+    if (columns == nullptr || columns->items.empty() || columns->items.size() > MAX_TABLE_COLUMNS)
+    {
+        error = "a table has 1 to 12 columns";
+        return false;
+    }
+    for (const json::Value& col : columns->items)
+    {
+        Column k;
+        if (col.isString())
+        {
+            k.label = col.string.size() > 80 ? col.string.substr(0, 80) : col.string;
+        }
+        else if (col.isObject())
+        {
+            k.label = str(col, "label", 80);
+            k.right = str(col, "align", 8) == "right";
+        }
+        else
+        {
+            error = "a table's column isn't words or an object";
+            return false;
+        }
+        c.columns.push_back(std::move(k));
+    }
+    const json::Value* rows = v.arrayAt("rows");
+    if (rows == nullptr) return true;
+    if (rows->items.size() > MAX_LIST_ROWS)
+    {
+        error = "a table has 2000 rows at most";
+        return false;
+    }
+    for (const json::Value& row : rows->items)
+    {
+        TableRow r;
+        r.id = row.isObject() ? str(row, "id", 64) : std::string();
+        const json::Value* cells = row.isObject() ? row.arrayAt("cells") : nullptr;
+        if (r.id.empty() || cells == nullptr)
+        {
+            error = "a table's row needs an id and cells";
+            return false;
+        }
+        for (const json::Value& cell : cells->items)
+        {
+            if (r.cells.size() == c.columns.size()) break;
+            std::string text = cell.isString() ? cell.string : cell.isNumber() ? json::write(cell) : std::string();
+            r.cells.push_back(text.size() > 200 ? text.substr(0, 200) : text);
+        }
+        r.cells.resize(c.columns.size());
+        c.rows.push_back(std::move(r));
+    }
+    return true;
+}
+
 bool parseControl(const json::Value& v, Control& c, std::string& error)
 {
     if (!v.isObject())
@@ -88,6 +146,7 @@ bool parseControl(const json::Value& v, Control& c, std::string& error)
     else if (kind == "entry") c.kind = Control::Kind::Entry;
     else if (kind == "slider") c.kind = Control::Kind::Slider;
     else if (kind == "list") c.kind = Control::Kind::List;
+    else if (kind == "table") c.kind = Control::Kind::Table;
     else if (kind == "space") c.kind = Control::Kind::Space;
     else if (kind == "stretch") c.kind = Control::Kind::Stretch;
     else
@@ -126,13 +185,15 @@ bool parseControl(const json::Value& v, Control& c, std::string& error)
     }
     bool needsId = c.kind == Control::Kind::Button || c.kind == Control::Kind::Choice || c.kind == Control::Kind::Menu
                    || c.kind == Control::Kind::Check || c.kind == Control::Kind::Entry
-                   || c.kind == Control::Kind::Slider || c.kind == Control::Kind::List;
+                   || c.kind == Control::Kind::Slider || c.kind == Control::Kind::List
+                   || c.kind == Control::Kind::Table;
     if (needsId && c.id.empty())
     {
         error = "a " + kind + " needs an id";
         return false;
     }
     if (!parseOptions(v, c.options, error)) return false;
+    if (c.kind == Control::Kind::Table) return parseTable(v, c, error);
     if (const json::Value* items = v.arrayAt(c.kind == Control::Kind::List ? "rows" : "items"))
     {
         if (c.kind == Control::Kind::List)
@@ -543,7 +604,7 @@ bool validTabId(const std::string& id)
 
 bool Control::sameShape(const Control& o) const
 {
-    if (kind != o.kind || id != o.id || options.size() != o.options.size()) return false;
+    if (kind != o.kind || id != o.id || options.size() != o.options.size() || columns != o.columns) return false;
     for (size_t i = 0; i < options.size(); i++)
     {
         if (options[i].value != o.options[i].value || options[i].colour != o.options[i].colour) return false;

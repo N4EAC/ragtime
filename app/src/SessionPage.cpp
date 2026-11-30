@@ -332,9 +332,14 @@ SessionPage::SessionPage(wxWindow* parent, const SessionChat& session, const rag
     leaveNow_ = new wxButton(strip_, wxID_ANY, "Leave now");
     leaveNow_->SetToolTip("Leaves at once, without waiting for acknowledgements (ABORT)");
     callAgain_ = new wxButton(strip_, wxID_ANY, "Call again");
+    // The plugins' menu for the station, just left of Call or Leave.
+    plugins_ = new wxBitmapButton(strip_, wxID_ANY, plugIcon(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT)));
+    plugins_->SetToolTip("Plugins: what they offer for this station, as on its callsign's right-click menu");
+    plugins_->SetMinSize(wxSize(-1, std::max(plugins_->GetBestSize().y, leave_->GetBestSize().y)));
+    plugins_->Hide();
     auto* stripSizer = new wxBoxSizer(wxHORIZONTAL);
     stripSizer->Add(stripText_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
-    for (wxButton* b : {cancel_, leave_, leaveNow_, callAgain_})
+    for (wxButton* b : {plugins_, cancel_, leave_, leaveNow_, callAgain_})
         stripSizer->Add(b, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxBOTTOM | wxRIGHT, FromDIP(4));
     strip_->SetSizer(stripSizer);
 
@@ -387,6 +392,7 @@ SessionPage::SessionPage(wxWindow* parent, const SessionChat& session, const rag
         mic_->SetBitmap(microphoneIcon(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT)));
         sendFile_->SetBitmap(floppyIcon(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT)));
         sendPicture_->SetBitmap(pictureIcon(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT)));
+        plugins_->SetBitmap(plugIcon(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT)));
         shownPhase_ = -1;   // the strip takes its colours again at the next refresh
         e.Skip();
     });
@@ -478,6 +484,14 @@ SessionPage::SessionPage(wxWindow* parent, const SessionChat& session, const rag
     });
     callAgain_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         if (onCallAgain_) onCallAgain_(shownPeer());
+    });
+    plugins_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        const std::string call = shownPeer();
+        if (call.empty() || !onPluginMenu_) return;
+        wxMenu menu;
+        onPluginMenu_(menu, call);
+        if (menu.GetMenuItemCount() > 0)
+            strip_->PopupMenu(&menu, plugins_->GetPosition() + wxPoint(0, plugins_->GetSize().y));
     });
     list_->Bind(wxEVT_CONTEXT_MENU, [this](wxContextMenuEvent& e) {
         wxPoint at = list_->ScreenToClient(e.GetPosition());
@@ -604,6 +618,14 @@ void SessionPage::refresh(uint64_t nowMs, long utcOffsetS)
         strip_->Layout();
         strip_->Refresh();
         Layout();
+    }
+
+    // The plug: while a plugin has a menu for the station shown.
+    const bool plug = !shownPeer().empty() && hasPluginMenu_ && hasPluginMenu_(shownPeer());
+    if (plug != plugins_->IsShown())
+    {
+        plugins_->Show(plug);
+        strip_->Layout();
     }
 
     nowMs_ = nowMs;
