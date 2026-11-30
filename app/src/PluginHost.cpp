@@ -380,6 +380,7 @@ void PluginHost::start(Plugin& p, const std::string& why)
     // Its hello is answered with the station as it is now.
     if (hooks_.station) station_ = hooks_.station();
     p.link->setStation(station_);
+    p.link->setTheme(PluginTabs::theme(), 0);
     p.link->setSeals(p.seals);
     p.process = new PluginProcess(this);
     p.pid = wxExecute(argv.data(), wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE, p.process, &env);
@@ -596,6 +597,8 @@ void PluginHost::tick()
     bool newStation = station.call != station_.call || station.locator != station_.locator;
     station_ = station;
     board_.setCallsign(station.call);
+    // Light or dark as it is now: a link tells its plugin only of a change.
+    const plugin::Theme theme = PluginTabs::theme();
 
     for (auto& pp : plugins_)
     {
@@ -605,6 +608,7 @@ void PluginHost::tick()
         if (p.process == nullptr || !p.link) continue;
         plugin::Link& link = *p.link;
         if (newStation) link.setStation(station);
+        link.setTheme(theme, now);
         plugin::Conditions c = base;
         if (!p.sends && c.held == plugin::Hold::None) c.held = plugin::Hold::TurnedOff;
         link.setConditions(c, mode, now);

@@ -71,7 +71,7 @@ class FindStrip;
 class StationList;
 class wxBitmapButton;
 class wxMenu;
-class wxNotebook;
+class TabBook;
 class wxPanel;
 class wxSplitterWindow;
 
@@ -435,7 +435,7 @@ private:
     StationList* stationList_ = nullptr;
     RecentWorkPane* recent_ = nullptr;
     wxPanel* middle_ = nullptr;
-    wxNotebook* tabs_ = nullptr;
+    TabBook* tabs_ = nullptr;
     BroadcastPage* broadcast_ = nullptr;
     SessionPage* sessionPage_ = nullptr;
     FilesPage* filesPage_ = nullptr;
@@ -457,7 +457,6 @@ private:
     size_t unread_ = 0;
     uint64_t notifiedMessage_ = 0;  // the newest message id notifyBroadcast has looked at
     size_t sessionUnread_ = 0;  // heard in the session while its tab is out of sight
-    bool canStyleTabs_ = false; // a tab's label can be bold or greyed here (GTK)
     int sessionStyle_ = -1;     // the Session tab's label: 1 bold, 2 greyed, 3 both; -1 not yet set
     int tabBeforeReview_ = -1;  // the tab showing when a review took the Session tab
     SearchPage* searchPage_ = nullptr;

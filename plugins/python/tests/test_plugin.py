@@ -476,6 +476,38 @@ class Tabs(unittest.TestCase):
     def test_hello_says_tabs(self):
         self.assertTrue(self.plugin.has_tabs)
 
+    def test_light_or_dark(self):
+        self.assertFalse(self.plugin.theme.dark)
+        self.assertEqual(self.plugin.theme.window, "#ffffff")
+        heard = []
+        self.plugin.on_theme(lambda t: heard.append(t))
+        seen = []
+
+        @self.plugin.on_paint
+        def paint(canvas):
+            seen.append(canvas.theme.dark)
+            # Named colours follow the theme without the plugin reading it.
+            canvas.pen("@text", 2)
+            canvas.brush("@window")
+            canvas.rect(0, 0, 10, 10)
+
+        self.plugin.open_tab("game", "Game", canvas=ui.canvas(background="@face"))
+        self.fake.pump()
+        self.assertEqual(self.fake.errors, [])
+        ops = self.fake.paint("game")
+        self.assertEqual(ops[0], ["pen", "@text", 2])
+        self.fake.set_theme(dark=True, window="#1e1e1e")
+        self.fake.pump()
+        self.assertTrue(self.plugin.theme.dark)
+        self.assertEqual(self.plugin.theme.window, "#1e1e1e")
+        self.assertEqual([t.dark for t in heard], [True])
+        self.fake.paint("game")
+        self.assertEqual(seen, [False, True])
+        # A name Ragtime doesn't know is refused, as Ragtime refuses it.
+        self.plugin.on_paint(lambda c: c.pen("@paper"))
+        with self.assertRaises(AssertionError):
+            self.fake.paint("game")
+
     def test_a_tab_opens_and_updates(self):
         self.open()
         self.assertEqual(self.fake.errors, [])

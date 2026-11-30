@@ -41,6 +41,7 @@ from .plugin import (
     b64decode,
     b64encode,
 )
+from .tabs import Theme
 
 _CALL = re.compile(r"^[A-Z0-9/-]{1,10}$")
 
@@ -146,6 +147,7 @@ class FakeRagtime:
         self.images = {}         # image id -> PNG bytes
         self.asks = []           # FakeAsk: forms and popups up, unanswered
         self.bells = 0
+        self.theme = Theme()     # light, until set_theme
 
         self._from_plugin = []
         self._deliver = None
@@ -282,6 +284,7 @@ class FakeRagtime:
             "max_data": self.limits(),
             "seals": bool(self.seals),
             "tabs": True,
+            "theme": self._theme_value(),
         })
         self.notify("transport", self.transport())
 
@@ -490,7 +493,7 @@ class FakeRagtime:
         if layer is None:
             layer = _layers(self.tabs[tab])[0]
         rid = self.request("tab.paint", {"tab": tab, "layer": layer, "width": width, "height": height,
-                                         "scale": scale})
+                                         "scale": scale, "theme": self._theme_value()})
         self.pump()
         answer = self.answers.pop(rid, None)
         assert answer is not None, "the plugin didn't answer the paint"
@@ -735,6 +738,21 @@ class FakeRagtime:
             self.room["session"] = session
         self.notify("limits", {"max_data": self.limits(), "seals": bool(self.seals)})
 
+    def set_theme(self, dark=True, **colours):
+        """The operator switches Ragtime light or dark: the plugin hears
+        theme.changed. Colours not given are a plain light or dark set's."""
+        base = dict(Theme.LIGHT) if not dark else dict(_DARK)
+        base.update(colours)
+        base["dark"] = bool(dark)
+        self.theme = Theme(base)
+        self.notify("theme.changed", {"theme": self._theme_value()})
+
+    def _theme_value(self):
+        v = {"dark": self.theme.dark}
+        for name in Theme.NAMES:
+            v[name] = getattr(self.theme, name)
+        return v
+
     def set_seals(self, may):
         """The operator ticks or unticks May seal."""
         self.seals = bool(may)
@@ -830,6 +848,8 @@ MAX_MEASURE = 200
 MAX_ASKS = 3
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 
+_DARK = {"window": "#2d2d2d", "text": "#ffffff", "face": "#242424", "face_text": "#ffffff",
+         "grey": "#919191", "highlight": "#15539e", "highlight_text": "#ffffff"}
 _ID = re.compile(r"^[A-Za-z0-9._:-]{1,32}$")
 _COLOUR = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 _KINDS = ("button", "choice", "menu", "check", "label", "entry", "slider", "list", "space", "stretch")
@@ -846,7 +866,11 @@ def _number(v):
 
 
 def _colour(v, none=True):
-    return (v is None and none) or (isinstance(v, str) and bool(_COLOUR.match(v)))
+    if v is None:
+        return none
+    if isinstance(v, str) and v.startswith("@"):
+        return v[1:] in Theme.NAMES
+    return isinstance(v, str) and bool(_COLOUR.match(v))
 
 
 def _layers(layout):

@@ -143,6 +143,25 @@ void Link::setStation(const Station& station)
     }
 }
 
+void Link::setTheme(const Theme& theme, uint64_t nowMs)
+{
+    if (theme == theme_) return;
+    theme_ = theme;
+    if (!started_ || stopping_) return;
+    json::Value t = obj();
+    t.set("theme", themeValue(theme_));
+    notify("theme.changed", t);
+    // Everything painted was painted for the old theme.
+    std::vector<std::pair<std::string, std::string>> layers;
+    for (const auto& [key, lp] : paints_)
+        if (tabs_.count(key.first) != 0 && lp.width > 0 && lp.height > 0) layers.push_back(key);
+    for (const auto& [tab, layer] : layers)
+    {
+        const LayerPaint& lp = paints_[{tab, layer}];
+        paint(tab, layer, lp.width, lp.height, lp.scale, nowMs);
+    }
+}
+
 void Link::setSeals(bool may)
 {
     may = may && manifest_.seals;
@@ -379,6 +398,7 @@ void Link::hello(const Message& m)
     r.set("seals", json::Value::of(outbox_.seals()));
     // It has tabs (docs/PLUGINS.md, "Tabs").
     r.set("tabs", json::Value::of(true));
+    r.set("theme", themeValue(theme_));
     answer(m.id, r);
 }
 
@@ -872,6 +892,7 @@ void Link::sendPaint(const std::string& tab, const std::string& layer, uint64_t 
     v.set("width", json::Value::of(lp.width));
     v.set("height", json::Value::of(lp.height));
     v.set("scale", json::Value::of(lp.scale));
+    v.set("theme", themeValue(theme_));
     lp.again = false;
     lp.askedMs = nowMs;
     lp.asked = request("tab.paint", v);

@@ -152,6 +152,10 @@ public:
     // Ragtime's side of things. Each tells the plugin, once started, when
     // what it knows changes.
     void setStation(const Station& station);
+    // Light or dark, and the theme's colours. A change is told to a running
+    // plugin (theme.changed), and every layer it has painted is asked again.
+    void setTheme(const Theme& theme, uint64_t nowMs);
+    const Theme& theme() const { return theme_; }
     void setConditions(const Conditions& conditions, const std::string& mode, uint64_t nowMs);
     // Whether it may send sealed: its manifest asks ("seals": true) and
     // the operator lets it (Settings > Plugins). The plugin hears it in
@@ -256,6 +260,7 @@ private:
     size_t maxSession_ = 0;
 
     Station station_;
+    Theme theme_;
     Conditions conditions_;
     std::string mode_;
     std::string lastTransport_;     // the last transport written, to send it only on a change
