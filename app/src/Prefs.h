@@ -179,6 +179,24 @@ std::string sentVoiceDir();
 // (radio::parseHotFrequencies): beside the --config file
 // (<config>.frequencies.txt), or appDataDir()/frequencies.txt.
 std::string hotFrequenciesPath();
+// Plugins (docs/PLUGINS.md, "Installing"): the folder they are installed
+// in, a folder each, beside the --config file (<config>.plugins) or
+// appDataDir()/plugins; and the folders they keep their own files in
+// (<config>.plugin-data, or appDataDir()/plugin-data), one per plugin.
+std::string pluginsDir();
+std::string pluginDataDir();
+// --plugin FOLDER: plugins run for this run only, as if installed and on.
+void addDevPlugin(const std::string& folder);
+const std::vector<std::string>& devPlugins();
+// Settings > Plugins: whether a plugin is on (started as its manifest
+// says) and may send, by its id. New ones are off; on, they may send.
+bool pluginOn(const std::string& id);
+void setPluginOn(const std::string& id, bool on);
+bool pluginSends(const std::string& id);
+void setPluginSends(const std::string& id, bool sends);
+// Whether a plugin whose manifest asks for seals may seal what it sends.
+bool pluginSeals(const std::string& id);
+void setPluginSeals(const std::string& id, bool seals);
 
 // The spell checker's own words (text::parseWordList): beside the --config
 // file (<config>.words.txt), or appDataDir()/words.txt.

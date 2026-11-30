@@ -347,6 +347,32 @@ A tester's report (Help > Save a report) plays back the same way:
 `ragtime_fake_air --replay flight/` gives a Ragtime the host's side of
 the recording, at the spacing the tester saw (docs/FLIGHT_RECORDER.md).
 
+## Plugins
+
+A plugin is a program of its own that sends and hears through Ragtime,
+such as Telautograph, the shared whiteboard
+([plugins/python/telautograph](plugins/python/telautograph/README.md)).
+Plugins are Python for now, and need Python 3.8 or later and nothing
+else: a plugin shows itself in tabs of Ragtime's window, after Files,
+with Ragtime's own buttons and lists, and paints its own pictures there.
+To install one,
+open Settings > Plugins, press Install plugin... and pick its
+`plugin.json`, or a zip holding the plugin: for Telautograph,
+`plugins/python/telautograph/plugin.json` in this source tree. Ragtime
+copies it into its plugins folder (`~/.local/share/ragtime/plugins` on
+Linux, `%APPDATA%\Ragtime\plugins` on Windows,
+`~/Library/Application Support/Ragtime/plugins` on a Mac). Tick it, and
+its submenu appears on every callsign's menu: right-click a station,
+then Telautograph > New board..., and the board opens in a tab of its
+own. Uninstall... there takes it out again,
+after asking, and keeps what it saved unless you tick that away too.
+From a terminal, `python3 plugins/python/install.py
+plugins/python/telautograph` does the same copying (add `--config FILE`
+for a Ragtime run with `--config FILE`). To try one without installing
+it, `ragtime --plugin plugins/python/telautograph` runs it for that run
+only. [docs/PLUGINS.md](docs/PLUGINS.md) is the
+plugin API, for writing one.
+
 ## Frequencies
 
 Where to try Ragtime under Part 97: places in the US HF data segments
@@ -442,6 +468,7 @@ Messages are signed, never encrypted, as Part 97 requires.
 | [docs/DATA2G.md](docs/DATA2G.md) | data2g-host at the edges Ragtime touches: KISS, commands, the session stream, Hands |
 | [docs/MACOS.md](docs/MACOS.md) | Ragtime on macOS: building, testing, the release zip, and what is different on the Mac |
 | [docs/HOW_SEALS_WORK.md](docs/HOW_SEALS_WORK.md) | Seals in plain words, with pictures: what is inside one, how repairs work, and what a late joiner asks for |
+| [docs/PLUGINS.md](docs/PLUGINS.md) | The plugin API: installing a plugin, the JSON-RPC wire, App records, and the Python package |
 | [docs/GEARBOX.md](docs/GEARBOX.md) | The gearshift: how a Data2G mode is picked from the Submode Map |
 | [docs/PICTURE_CODEC.md](docs/PICTURE_CODEC.md) | Cool-chic pictures: the bitstream and how it is decoded |
 | [docs/FLIGHT_RECORDER.md](docs/FLIGHT_RECORDER.md) | The flight recorder, Help > Save a report, and replaying a recording on the bench |

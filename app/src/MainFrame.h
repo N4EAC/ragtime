@@ -57,6 +57,8 @@ class GlobusPanel;
 class GlobusToggle;
 class HostConnection;
 class PictureFrame;
+class PluginHost;
+class PluginTabs;
 class PictureDialog;
 struct PictureGear;
 struct PictureTarget;
@@ -69,7 +71,7 @@ class FindStrip;
 class StationList;
 class wxBitmapButton;
 class wxMenu;
-class wxNotebook;
+class TabBook;
 class wxPanel;
 class wxSplitterWindow;
 
@@ -131,7 +133,15 @@ private:
     void notifyHeard(size_t count, const std::string& from, const std::string& text, const std::string& where);
     void refreshStations();
     void stationPicked(const std::string& call);
-    void stationMenu(const std::string& call);
+    // from: "stations", "recent", "chat", "hands" or "other", as plugins hear it.
+    void stationMenu(const std::string& call, const std::string& from = "other");
+    // Plugins: started with the window; their submenus on a callsign's
+    // menu; and what the ragchew brings them.
+    void setupPlugins();
+    void appendPluginMenus(wxMenu& menu, const std::string& call, const std::string& from);
+    void pumpPluginSession(uint64_t nowMs);
+    void pluginAppsChanged();
+    void showPluginsDialog();
     void updateTabLabels();
     // Recent work's pick, read only on the Session tab while no session is
     // up ("" ends it); and the review ended, back to the tab it took over.
@@ -425,7 +435,7 @@ private:
     StationList* stationList_ = nullptr;
     RecentWorkPane* recent_ = nullptr;
     wxPanel* middle_ = nullptr;
-    wxNotebook* tabs_ = nullptr;
+    TabBook* tabs_ = nullptr;
     BroadcastPage* broadcast_ = nullptr;
     SessionPage* sessionPage_ = nullptr;
     FilesPage* filesPage_ = nullptr;
@@ -447,7 +457,6 @@ private:
     size_t unread_ = 0;
     uint64_t notifiedMessage_ = 0;  // the newest message id notifyBroadcast has looked at
     size_t sessionUnread_ = 0;  // heard in the session while its tab is out of sight
-    bool canStyleTabs_ = false; // a tab's label can be bold or greyed here (GTK)
     int sessionStyle_ = -1;     // the Session tab's label: 1 bold, 2 greyed, 3 both; -1 not yet set
     int tabBeforeReview_ = -1;  // the tab showing when a review took the Session tab
     SearchPage* searchPage_ = nullptr;
@@ -491,6 +500,15 @@ private:
     std::map<std::string, std::string> askOnConnect_;   // a line to send once a session with the station is up
     std::vector<std::string> logOther_;                 // lines of the files log this version doesn't read
     uint64_t savedLog_ = ~0ull;                         // what the log on disk has (history and parts' changes)
+
+    // Plugins (docs/PLUGINS.md). Last, so they stop before the chats they
+    // send through go.
+    // Plugins' tabs: kept past plugins_, which is stopped first.
+    std::unique_ptr<PluginTabs> pluginTabs_;
+    std::unique_ptr<PluginHost> plugins_;
+    std::string pluginPeer_;        // the ragchew the plugins were told of
+    bool pluginGreeted_ = false;    // and told its partner's Hello
+    std::string callWhy_;           // a plugin's reason, shown in the Call prompt
 };
 
 #endif

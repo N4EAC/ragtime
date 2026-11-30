@@ -187,6 +187,9 @@ public:
     // Hand in a roll call, or a station isStation knows named in the text.
     void onCallsign(std::function<void(const std::string& call)> fn,
                     std::function<bool(const std::string& call)> isStation);
+    // More for a line's right-click menu, from another station's line:
+    // the plugins' submenus for its sender.
+    void onLineMenu(std::function<void(wxMenu& menu, const std::string& call)> fn) { onLineMenu_ = std::move(fn); }
     // Turns a Data2G mode name into the short name shown to people ("E2C").
     void nameModes(std::function<std::string(const std::string& mode)> fn) { nameMode_ = std::move(fn); }
 
@@ -251,6 +254,7 @@ private:
     std::function<bool(const std::string&)> onSend_;
     std::function<void()> onGear_;
     std::function<void(uint64_t)> onCancel_, onResend_;
+    std::function<void(wxMenu&, const std::string&)> onLineMenu_;
     std::function<EditResult(uint64_t, const std::string&)> onEdit_;
     std::function<std::string(uint64_t)> editInfo_;
     std::function<void(uint64_t, uint8_t)> onReact_;

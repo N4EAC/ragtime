@@ -28,6 +28,36 @@ ragtime_test(ragtime_spelling_test SpellingTest.cpp)
 target_compile_definitions(ragtime_ham_text_test PRIVATE RAGTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 ragtime_test(ragtime_data2g_link_test Data2GLinkTest.cpp)
 ragtime_test(ragtime_protocol_test ProtocolTest.cpp)
+ragtime_test(ragtime_plugin_test PluginTest.cpp)
+ragtime_test(ragtime_plugin_air_test PluginAirTest.cpp)
+ragtime_test(ragtime_plugin_install_test PluginInstallTest.cpp)
+ragtime_test(ragtime_plugin_tab_test PluginTabTest.cpp)
+ragtime_test(ragtime_tictactoe_test TicTacToeTest.cpp)
+ragtime_test(ragtime_telautograph_bot_test TelautographBotTest.cpp)
+
+# The Python plugin package (plugins/python/): its own tests, and its Hello
+# example run as a child process against plugin::Link. Where a Python 3
+# runs the tests, not under Wine.
+if(NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 3.8 COMPONENTS Interpreter)
+endif()
+if(Python3_Interpreter_FOUND)
+    add_test(NAME ragtime_python_plugin_sdk_test
+        COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -b -s tests
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/plugins/python)
+    set_tests_properties(ragtime_python_plugin_sdk_test PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    # Telautograph, the whiteboard plugin: its bytes, boards and logic,
+    # with no window.
+    add_test(NAME ragtime_telautograph_test
+        COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -b -s tests
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/plugins/python/telautograph)
+    set_tests_properties(ragtime_telautograph_test PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    if(UNIX)
+        ragtime_test(ragtime_plugin_python_test PluginPythonTest.cpp)
+        target_compile_definitions(ragtime_plugin_python_test PRIVATE
+            RAGTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}" RAGTIME_PYTHON="${Python3_EXECUTABLE}")
+    endif()
+endif()
 ragtime_test(ragtime_host_link_test HostLinkTest.cpp)
 ragtime_test(ragtime_session_files_test SessionFilesTest.cpp)
 ragtime_test(ragtime_arrival_player_test ArrivalPlayerTest.cpp)

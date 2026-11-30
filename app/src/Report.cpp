@@ -112,6 +112,8 @@ void saveReport(wxWindow* parent, FlightRecorder& recorder, const ReportFacts& f
     info += "Callsign: " + (facts.callsign.empty() ? std::string("(none yet)") : facts.callsign) + "\n";
     info += "data2g-host: " + facts.host + ", " + facts.hostState + "\n";
     if (!facts.lastError.empty()) info += "Last connection error: " + facts.lastError + "\n";
+    info += "Plugins: " + (facts.plugins.empty() ? std::string("none") : std::to_string(facts.plugins.size())) + "\n";
+    for (const std::string& plugin : facts.plugins) info += "  " + plugin + "\n";
     std::vector<std::string> names = recorder.fileNames();
     info += "Flight recorder: " + std::to_string(names.size()) + " file" + (names.size() == 1 ? "" : "s")
             + (names.empty() ? std::string() : ", " + names.front() + " to " + names.back()) + "\n";

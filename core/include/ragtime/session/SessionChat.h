@@ -134,6 +134,8 @@ struct Message
         Text,
         File,
         Rule,
+        Note,           // a plugin's line (docs/PLUGINS.md): an App record's notice,
+                        // ours or heard, or a chat.note; not kept in the log
     };
 
     uint64_t id = 0;
@@ -163,6 +165,9 @@ struct Message
     std::vector<protocol::Reacted> reactions;
     uint8_t myReaction = 0;
     uint8_t myWaiting = 0;
+
+    // A note row: the plugin's name, shown after the text.
+    std::string appName;
 };
 
 // "Queued", "Sent", "Delivered", "Not delivered"; "" for one heard.
@@ -271,6 +276,20 @@ public:
         bool acceptsSessions = true;
         std::string software;       // "Ragtime 0.1.0"
         uint8_t takes = protocol::TAKES_ALL_V0;
+        std::vector<uint16_t> apps;     // the plugins running here, for the Hello
+    };
+
+    // How a plugin's App record in the stream fares: the host has read it
+    // (it goes in the next burst), then the far end's modem acknowledged it.
+    struct AppProgress
+    {
+        enum class What
+        {
+            Transmitted,
+            Delivered,
+        };
+        uint64_t id = 0;
+        What what = What::Transmitted;
     };
 
     // The host calls five times.
@@ -375,6 +394,18 @@ public:
     // Our reaction to the message: into the stream at once, or when Pause
     // sending lifts. False for a code not in the palette, or the one given.
     bool react(uint64_t id, uint8_t code, uint64_t nowMs);
+    // A plugin's App record (docs/PLUGINS.md) into the stream, ahead of
+    // file data as a message goes: its id for takeAppProgress(), or 0 with
+    // no session connected. One the session ends under before it is
+    // delivered just stops being reported.
+    uint64_t sendApp(const protocol::App& app, uint64_t nowMs);
+    std::vector<AppProgress> takeAppProgress();
+    // App records the far end sent, for the plugins.
+    std::vector<protocol::Record> takeApps();
+    // A plugin's line in the tab (Kind::Note). Returns its row.
+    uint64_t addNote(const std::string& from, const std::string& text, const std::string& appName, bool ours,
+                     uint64_t nowMs);
+
     // Pause sending: new messages wait as Queued.
     void setPaused(bool paused, uint64_t nowMs);
     bool paused() const { return paused_; }
@@ -555,6 +586,19 @@ private:
     uint64_t cutBytes_ = 0;
     std::deque<std::pair<uint64_t, std::vector<uint8_t>>> queued_;  // messages paused, by id, coded
     std::vector<uint64_t> reactionsHeld_;   // messages whose myWaiting waits for Pause sending to lift
+    // Plugins' App records of ours not yet delivered, by the id sendApp
+    // gave (from nextId_, as messages' are, so the stream log follows
+    // them through cuts).
+    struct AppOut
+    {
+        uint64_t id = 0;
+        uint64_t streamEnd = 0;
+        bool written = false;
+        bool transmitted = false;
+    };
+    std::deque<AppOut> appsOut_;
+    std::vector<AppProgress> appProgress_;
+    std::vector<protocol::Record> appsHeard_;
 
     std::deque<Message> messages_;
     std::vector<Event> events_;

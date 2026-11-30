@@ -1,0 +1,19 @@
+{
+  "id": "telautograph",
+  "name": "Telautograph",
+  "version": "0.2.1",
+  "api": 1,
+  "app": 3,
+  "run": [
+    "python3",
+    "main.py"
+  ],
+  "start": "when_needed",
+  "uses": [
+    "broadcast",
+    "session",
+    "menu",
+    "tabs"
+  ],
+  "seals": true
+}

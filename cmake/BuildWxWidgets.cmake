@@ -67,4 +67,4 @@ if(APPLE AND wxVERSION VERSION_LESS 3.2.10)
                         "Update RAGTIME_WX_SOURCE or use the pinned fetched source.")
 endif()
 
-set(RAGTIME_WX_LIBS wx::html wx::net wx::core wx::base)
+set(RAGTIME_WX_LIBS wx::aui wx::html wx::net wx::core wx::base)

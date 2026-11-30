@@ -27,7 +27,9 @@ from "ragchew". Three ideas frame everything:
 Read `README.md` first: it is what Ragtime does, for its users.
 `docs/PROTOCOL.md` is what goes on the air (records, frames, sessions,
 text coding, seals, roll calls, pictures and voice).
-`docs/GEARBOX.md` covers the gearshift. `docs/DATA2G.md` is what data2g-host does at the edges Ragtime
+`docs/GEARBOX.md` covers the gearshift. `docs/PLUGINS.md` is the plugin
+API (plugins as child processes speaking JSON-RPC on stdio, their App
+records `0x50` on the air). `docs/DATA2G.md` is what data2g-host does at the edges Ragtime
 touches. `docs/FLIGHT_RECORDER.md` is the host-link recorder, the report
 and `--replay`. `docs/HOW_SEALS_WORK.md` is the plain-words primer on seals and
 repair (its figures are SVGs in `docs/images/how-seals-work/`); change it
@@ -479,6 +481,67 @@ into the APK, so rebuild it after changing them.
   spell as sotto covers a lost frame; the stop sign on a session voice
   card coming in (FileCancel `0x84`, keeping what came); Save as WAV on
   the cards' menus (`voice::wavFile`).
+- Plugins (2026-11-28, Jeff; docs/PLUGINS.md; built on
+  `dev/extensibility` from 2026-11-28 to 2026-11-30, then into `main`):
+  programs of their own, run as child processes speaking JSON-RPC on
+  stdio, sending and hearing App records (`0x50`) only through Ragtime.
+  `plugin::Link` (one plugin's end of the wire, with its `Outbox`: the
+  send states, holds and airtime budget) and `plugin::Switchboard`
+  (between the Links and the air: one burst on D2G for what they all let
+  go, the ragchew's stream, notices in the tabs, records held while a
+  plugin starts) are in core; `BroadcastChat::sendApps` and
+  `SessionChat::sendApp` carry them, and the Hellos list the apps
+  running. In the app, `PluginHost` finds the plugin folders, runs and
+  restarts the processes and keeps their stderr; Settings > Plugins
+  (`PluginsDialog`) switches each on and off, installs one (Install
+  plugin...: a plugin.json or a zip, `plugin::installFolder`) and
+  uninstalls one after asking; each plugin has a submenu
+  on the callsign menus (station list, Recent work, chat lines); and
+  `ragtime --plugin FOLDER` runs one for development. Since 2026-11-30
+  (Jeff: tabs, not windows; no tkinter; callbacks) a plugin shows
+  itself only in tabs after Files (PLUGINS.md "Tabs"): `plugin/Tab.h`
+  (core) reads its layouts, forms and paint ops, `plugin::Link` asks it
+  to paint each canvas layer (`tab.paint`, one in flight per layer) and
+  passes the mouse, keys and controls on, and `app/src/PluginTabs`
+  makes the standard widgets, replays the ops with wxGraphicsContext
+  and shows forms and popups; Ragtime draws nothing of a plugin's own.
+  The main window's tabs are `app/src/TabBook` (wxAuiNotebook with its
+  own tab drawer, the same on every platform; Jeff 2026-11-30: an [x]
+  on a plugin's tab), with an [x] only on plugin tabs and Search, and
+  the Session tab's bold and grey drawn there. Plugins hear the theme
+  (`theme` in hello and `tab.paint`, `theme.changed`, Jeff 2026-11-30)
+  and may name its colours (`"@text"`, `plugin::ThemeColour`), which
+  Ragtime fills in as it draws.
+  A plugin's version is its friendly `version` and a git `commit`
+  (Jeff, 2026-11-30: "Tank Wars", "3.0-beta", "da438c7"), stamped into
+  plugin.json by Install plugin... and install.py from the checkout's
+  HEAD (`plugin::gitCommit`), and shown in Settings, its log and reports.
+  The Python
+  package, `ragtime_plugin` (`plugins/python/`, standard library only),
+  is a plugin's end of the wire (`ui` for controls, `Canvas` for
+  painting), with `FakeRagtime` (Ragtime's end in memory, tabs
+  included, two of them paired as two stations) for a plugin's own tests,
+  and the Hello example (`plugins/python/examples/hello/`, app
+  `0xF000`); ctest runs its tests and, on Linux and the Mac, Hello as a
+  child process against `plugin::Link` (`tests/PluginPythonTest.cpp`).
+  Telautograph, the whiteboard (`plugins/python/telautograph/`, app 3,
+  in tabs, `telautograph/tabs.py`; its README has its bytes), is the first real plugin and the
+  API's testbed (Jeff, 2026-11-29). Its boards go on D2G or in
+  ragchews, with a catch-up of summaries and copies in a
+  ragchew; a batch is ordered by its record's header time, which
+  `send.state` gives the sender as `made`. Since 2026-11-29 (Jeff) a
+  plugin may send sealed on D2G (`send`'s `sealed`, PLUGINS.md
+  "Sealed sends"): a sealed App record is an item, its seal lists it
+  in an `apps` trailer with zeros in the digest list, so only stations
+  running that app ask for it (`Seals::setAppsWanted`), and the plugin
+  hears `send.state` `sealed` once the seal has gone. The manifest asks
+  (`"seals": true`) and Settings > Plugins' May seal lets it;
+  Telautograph's New board has Seal this board. A late joiner asks a
+  board's owner for it (Request this board, Jeff 2026-11-29: records
+  only, no snapshot file kind and nothing in core): a Request (type 5)
+  with a summary of what it holds, and the owner's operator agreeing,
+  the lacking batches go again as copies on D2G. Tic-tac-toe is only the
+  bench's game.
 - KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
   name in docs and the window, `PlainKiss` in code): a KISS modem that
   isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with
@@ -615,6 +678,7 @@ into the APK, so rebuild it after changing them.
 | `rig/` | `ragtime_rig`: `rig::HamlibRig`, the rig opened with Hamlib on a thread of its own, Hamlib's rig list and the serial ports. Kept out of core (no ports there); with `-DRAGTIME_HAMLIB=OFF` a stand-in that says Hamlib is missing |
 | `app/` | The wxWidgets app (`app/src/`). It draws and wires; logic goes in core. `MainFrame` is the one main window and owns the engines; `HostConnection` (data2g-host) and `RigConnection` (rigctld: questions, and the Ear's filter settings) are the only code with sockets, and `RigControl` holds the rig as Settings > Rig has it; `Prefs` holds every wxConfig key, and `appDataDir()` is where Ragtime keeps its own files (never wx's `GetUserDataDir()`: on Linux that is `~/.Ragtime`, the settings file); `app/src/globus/` is the Globus pane (`GlobusPanel`, `GlobusView`, `GlobusToggle`) |
 | `android/` | The Android app, a Gradle project of its own (`android/README.md`): Kotlin and Compose in `app/src/main/java/org/ragtime/radio/` (`MainActivity` draws the four views, `RadioModel` owns the worker and the state, `HostTransport` the sockets, `RadioService` the foreground service, `NativeCore` the JNI calls), the JNI library in `app/src/main/cpp/` (`Jni.cpp`, with a CMake of its own over core, `ragtime_image` and `platform/android/`), device tests in `app/src/androidTest/` and JVM tests in `app/src/test/`. The top-level CMake build never enters it |
+| `plugins/` | Code for plugins, which run outside Ragtime: `python/ragtime_plugin/` (the Python package, `Plugin` and `FakeRagtime`; standard library only, Python 3.8 or later), its tests in `python/tests/` (ctest `ragtime_python_plugin_sdk_test`) `python/examples/hello/` (the Hello template plugin, with its `plugin.json`), and `python/telautograph/` (Telautograph, the whiteboard: `telautograph/` its code, `tests/` ctest's `ragtime_telautograph_test`, README.md its bytes) |
 | `tests/` | ctest unit tests for core, plain executables on `tests/Check.h` (`CHECK`, `CHECK_EQ`). Add one with `ragtime_test(<name> <source>)` in `tests/CMakeLists.txt`. `FakeHost.*` is a fake data2g-host on loopback sockets (POSIX, so its test and the bench build only `if(UNIX)`); `FakeAirMain.cpp` is the bench `ragtime_fake_air`, and `ReplayHost.*` its `--replay`; `VoiceSynth.h` makes synthetic voices for the voice tests, and `VoiceChainMain.cpp` is `ragtime_voice_chain` (a WAV through the voice chain); `ChatListTest.cpp` and `RecentWorkPaneTest.cpp` are the wx tests, on real windows (`ragtime_widget_test` in `app/CMakeLists.txt`); `macos/` has the Mac's own tests (Core Audio, sotto in a bundle, the app quitting cleanly); `android/` has the Android adapter's tests (`ragtime_android_*_test`: the client, files, the gearshift, pictures and demo mode on fake hosts, with no phone; `Phone.h` is their pretend phone), built `if(UNIX)` |
 | `tools/` | Reference scripts: `icon/` (`make_leaf_svg.py` draws the icon, the Maple Leaf Rag's leaf going digital, as `app/res/ragtime.svg`; `make_icons.sh` renders its PNG and ICO; `make_android_icon.py` makes the Android app's vector icons from the same SVG), `globe/` (sunlit globe renderer, and the generators of the map tables in `core/src/globus/`: coasts and borders from Natural Earth, the big lakes from `ne_110m_lakes.geojson`, state and province lines from Natural Earth's 1:10m admin-1 lines, fetched for the run, for the countries in `gen_admin1_lines.py`), `gearbox/` (ladders), `ear/` (`pretend_radio.sh`, a pretend radio and data2g-host recorder in PipeWire for the Ear, and `make_radio_noise.py`, its audio), `ham_table/` (text table 0 generator and corpus: `gen_table.py --check`), `gcc16/check.py` (GCC 16 check), `android-smoke.sh` (builds the Android app and runs its device tests against a `ragtime_fake_air` you started), `codecs/` (the 2026-10-29 test of Ragtime's JPEG 2000 against JPEG XL, CompressAI and Cool-chic at 1.6 and 4 kB: scripts, bitstreams and results, its README says how to run them; not built) |
 | `cmake/` | CMake helpers. `ragtime_warnings(<target>)` gives every target `-Wall -Wextra` and, with `RAGTIME_WERROR` (on by default), `-Werror`; `Toolchain-mingw64.cmake` (the Windows cross build), `BuildWxWidgets.cmake` (wxWidgets 3.2.9, 3.2.11 on the Mac, cloned and built statically with `-DRAGTIME_BUILD_WX=ON`), `BuildHamlib.cmake` (Hamlib 4.7.2, as Data2G's packages carry, cloned and built statically with autotools, `-DRAGTIME_BUILD_HAMLIB=ON`, for the AppImage, Windows and the Mac; its poll thread, on by default since 4.6, is turned off when the rig opens), `BuildImageLibs.cmake` (OpenJPEG 2.5.3, libwebp 1.4.0, libde265 1.0.15 and libheif 1.18.2 cloned and built statically, `-DRAGTIME_BUILD_IMAGE_LIBS=ON`), `EmbedFile.cmake` (the window icon built in), `BuildSotto.cmake` (libsotto built when configuring, if missing), `FetchOpenJpeg.cmake` (OpenJPEG 2.5.3 alone, cloned and built in, `-DRAGTIME_FETCH_OPENJPEG=ON`: JPEG 2000 with no WebP or HEIF, as the Android app builds its pictures) |
@@ -693,7 +757,13 @@ clip 40 s in and every 4 minutes, and bots answer a session voice
 message with one (`RAGTIME_SOTTO` names the `libsotto.so` to play them);
 `--voice-file FILE.sot` has them offer that clip in a ragchew instead
 of their bulletin, so it plays while it arrives (slowly with `--rate
-150`). A call
+150`). `--app-bot tictactoe` has the first bot that takes sessions play the
+bench's tic-tac-toe (app 4, `tests/TicTacToe.h`) with anyone
+who invites it, on D2G or in a ragchew; `--app-bot telautograph` has
+it draw a little on Telautograph boards shown to it (sealed on a sealed
+board, so `--loss` brings repairs), and open one of
+its own on D2G, sending what a station that asks for it lacks (`tests/TelautographBot.h`, its bytes checked against
+the plugin's in `ragtime_telautograph_bot_test`). A call
 from host A or B is answered on its second try, and each host says
 `BUSY ON` and `BUSY OFF` around the others' group bursts. The hosts report SNRs,
 each bot at its own strength; `--no-snr` plays a host from before Data2G

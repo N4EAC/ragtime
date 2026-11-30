@@ -5,7 +5,6 @@
 
 #include <wx/event.h>
 #include <wx/htmllbox.h>
-#include <wx/notebook.h>
 #include <wx/settings.h>
 #include <wx/window.h>
 
@@ -119,42 +118,6 @@ void scrollbarBeside(wxWindow* window)
         gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(widget), FALSE);
 #else
     (void)window;
-#endif
-}
-
-bool styleTab(wxNotebook* book, size_t page, bool bold, bool grey)
-{
-#if defined(__WXGTK3__)
-    if (book == nullptr || page >= book->GetPageCount()) return false;
-    GtkWidget* notebook = static_cast<GtkWidget*>(book->GetHandle());
-    wxWindow* content = book->GetPage(page);
-    if (notebook == nullptr || !GTK_IS_NOTEBOOK(notebook) || content == nullptr) return false;
-    GtkWidget* tab = gtk_notebook_get_tab_label(GTK_NOTEBOOK(notebook), static_cast<GtkWidget*>(content->GetHandle()));
-    // wx packs the label into a box, beside the tab's image if it has one.
-    GtkWidget* label = tab != nullptr && GTK_IS_LABEL(tab) ? tab : nullptr;
-    if (label == nullptr && tab != nullptr && GTK_IS_CONTAINER(tab))
-    {
-        GList* children = gtk_container_get_children(GTK_CONTAINER(tab));
-        for (GList* child = children; child != nullptr && label == nullptr; child = child->next)
-            if (GTK_IS_LABEL(child->data)) label = GTK_WIDGET(child->data);
-        g_list_free(children);
-    }
-    if (label == nullptr) return false;
-    // The label's own attributes: wx's SetPageText leaves them be.
-    PangoAttrList* attrs = pango_attr_list_new();
-    if (bold) pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
-    // Greyed as the theme greys an insensitive label: its own colour, at
-    // half strength, so it works light or dark, picked or not.
-    if (grey) pango_attr_list_insert(attrs, pango_attr_foreground_alpha_new(0x8000));
-    gtk_label_set_attributes(GTK_LABEL(label), attrs);
-    pango_attr_list_unref(attrs);
-    return true;
-#else
-    (void)book;
-    (void)page;
-    (void)bold;
-    (void)grey;
-    return false;
 #endif
 }
 

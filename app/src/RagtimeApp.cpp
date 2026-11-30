@@ -45,6 +45,9 @@ public:
         parser.AddOption("", "config", "keep settings in this file instead of the usual place "
                                        "(two Ragtimes on one computer, a test bench)",
                          wxCMD_LINE_VAL_STRING);
+        parser.AddOption("", "plugin", "run the plugin in this folder, on for this run (docs/PLUGINS.md); "
+                                       "may be given more than once",
+                         wxCMD_LINE_VAL_STRING);
         parser.AddSwitch("", "version", "print the version and quit");
     }
 
@@ -61,6 +64,12 @@ public:
             setConfigPath(std::string(path.utf8_str()));
             delete wxConfigBase::Set(new wxFileConfig("Ragtime", wxEmptyString, path, wxEmptyString,
                                                       wxCONFIG_USE_LOCAL_FILE));
+        }
+        // Each --plugin, in the order given.
+        for (const wxCmdLineArg& arg : parser.GetArguments())
+        {
+            if (arg.GetKind() == wxCMD_LINE_OPTION && arg.GetLongName() == "plugin")
+                addDevPlugin(std::string(arg.GetStrVal().utf8_str()));
         }
         return wxApp::OnCmdLineParsed(parser);
     }

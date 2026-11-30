@@ -5,9 +5,9 @@ if(RAGTIME_BUILD_WX)
     include(BuildWxWidgets)
 else()
     if(APPLE)
-        find_package(wxWidgets 3.2.10 REQUIRED COMPONENTS html net core base)
+        find_package(wxWidgets 3.2.10 REQUIRED COMPONENTS aui html net core base)
     else()
-        find_package(wxWidgets 3.2 REQUIRED COMPONENTS html net core base)
+        find_package(wxWidgets 3.2 REQUIRED COMPONENTS aui html net core base)
     endif()
     set(RAGTIME_WX_LIBS ${wxWidgets_LIBRARIES})
 endif()
@@ -56,6 +56,10 @@ add_executable(ragtime WIN32
     src/Pictures.cpp
     src/ReactionChips.cpp
     src/SealBadge.cpp
+    src/PluginHost.cpp
+    src/PluginsDialog.cpp
+    src/PluginTabs.cpp
+    src/TabBook.cpp
     src/Prefs.cpp
     src/QuitSignal.cpp
     src/Report.cpp

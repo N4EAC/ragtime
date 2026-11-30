@@ -240,7 +240,8 @@ void BroadcastChat::setSettings(const Settings& settings, uint32_t newestItem)
     next.callsign = protocol::normalCallsign(settings.callsign);
     bool newCall = next.callsign != settings_.callsign || numbering_.callsign() != next.callsign;
     bool changed = newCall || next.locator != settings_.locator || next.acceptsSessions != settings_.acceptsSessions
-                   || next.software != settings_.software || next.takes != settings_.takes;
+                   || next.software != settings_.software || next.takes != settings_.takes
+                   || next.apps != settings_.apps;
     settings_ = next;
     if (newCall) numbering_ = protocol::Numbering(settings_.callsign, newestItem);
     if (changed) helloSent_ = false;
@@ -279,6 +280,8 @@ protocol::Record BroadcastChat::helloRecord(uint32_t time)
     hello.acceptsSessions = settings_.acceptsSessions;
     hello.locator = settings_.locator;
     hello.software = settings_.software;
+    hello.apps = settings_.apps;
+    if (hello.apps.size() > protocol::MAX_HELLO_APPS) hello.apps.resize(protocol::MAX_HELLO_APPS);
     return numbering_.record(hello, time);
 }
 
@@ -1044,6 +1047,66 @@ bool BroadcastChat::resend(uint64_t id, const std::string& mode, uint64_t nowMs)
     return true;
 }
 
+uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
+                                 const std::string& label, std::vector<uint32_t>* seqs)
+{
+    if (seqs != nullptr) seqs->assign(apps.size(), 0);
+    if (settings_.callsign.empty() || apps.empty()) return 0;
+    uint32_t time = seconds(nowMs);
+    std::vector<protocol::Record> records;
+    bool hello = helloDue(nowMs);
+    if (hello) records.push_back(helloRecord(time));
+    std::vector<protocol::Record> items;
+    size_t coded = 0;
+    for (size_t i = 0; i < apps.size(); i++)
+    {
+        // Only one that will code takes a number: a sealed one takes an
+        // item's, and a seal would list a number that never went.
+        protocol::Record r;
+        r.body = apps[i];
+        r.header.callsign = settings_.callsign;
+        r.header.time = time;
+        if (protocol::encodeRecord(r).empty()) continue;
+        r = numbering_.record(apps[i], time);
+        if (seqs != nullptr) (*seqs)[i] = r.header.seq;
+        if (protocol::isItem(r)) items.push_back(r);
+        records.push_back(std::move(r));
+        coded++;
+    }
+    if (coded == 0) return 0;
+    std::vector<std::vector<uint8_t>> frames = packFrames(records);
+    if (frames.empty()) return 0;
+    uint64_t burst = broadcast(std::move(frames), mode, nowMs, label);
+    if (burst != 0 && hello)
+    {
+        helloSent_ = true;
+        helloMs_ = nowMs;
+        helloBurst_ = burst;
+    }
+    if (onItems_ && burst != 0 && !items.empty()) onItems_(items, burst, mode, nowMs);
+    return burst;
+}
+
+uint64_t BroadcastChat::addNote(const std::string& from, const std::string& to, const std::string& text,
+                                const std::string& appName, bool ours, uint64_t nowMs)
+{
+    Message m;
+    m.id = nextId_++;
+    m.kind = Message::Kind::Note;
+    m.ours = ours;
+    m.from = from;
+    m.to = to;
+    m.text = text;
+    m.appName = appName;
+    m.atMs = nowMs;
+    m.time = seconds(nowMs);
+    m.state = State::Heard;
+    messages_.push_back(m);
+    trim();
+    version_++;
+    return m.id;
+}
+
 protocol::Record BroadcastChat::record(protocol::Body body, uint32_t time, uint32_t item)
 {
     return numbering_.record(std::move(body), time, item);
@@ -1767,7 +1830,8 @@ void BroadcastChat::trim()
         Message m = std::move(messages_.front());
         messages_.pop_front();
         m.past = true;
-        dropped.push_back(std::move(m));
+        // Notes aren't kept: scrolled back up to, they aren't there.
+        if (m.kind != Message::Kind::Note) dropped.push_back(std::move(m));
     }
     if (log_ != nullptr && !dropped.empty()) pages_.giveBack(std::move(dropped));
 }

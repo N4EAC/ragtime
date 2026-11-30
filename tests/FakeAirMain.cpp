@@ -9,7 +9,7 @@
 //
 //   ragtime_fake_air [--bots N] [--airtime MS] [--call CALL] [--fade] [--rate BPS]
 //                    [--loss PCT] [--files] [--voice] [--voice-file FILE.sot] [--no-snr] [--no-cut]
-//                    [--no-reasons] [--no-hands] [--lose-headers PCT] [--plain-kiss [BYTES]]
+//                    [--no-reasons] [--no-hands] [--lose-headers PCT] [--app-bot tictactoe|telautograph] [--plain-kiss [BYTES]]
 //                    [--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-yaesu] [--rig-swr X]
 //                     [--rig-noise DB]]
 //   ragtime_fake_air --replay FILE|FOLDER... [--from TIME] [--speed X]
@@ -89,6 +89,19 @@
 // --dial-hop moves the dial to 14.250 MHz, outside the US data segments,
 // for one minute in every three, so receive only shows.
 //
+// --app-bot tictactoe has the first bot that takes sessions play
+// tic-tac-toe, the example plugin's game (app 4, tests/TicTacToe.h), with
+// anyone who invites it, on D2G or in a ragchew: its Hello lists app 4,
+// it answers each move a few seconds later, and answers again a move it
+// hears twice. --app-bot telautograph has it draw a little on Telautograph
+// boards (app 3, tests/TelautographBot.h): shown a board, on D2G or in a
+// ragchew, it signs it with a face a few seconds later and ticks what its
+// owner draws after (at most every 45 s, eight times); in a ragchew it
+// swaps summaries and sends what the other side lacks; and 90 s in it
+// opens a board of its own on D2G and adds a squiggle every 3 minutes, six
+// times, and sends what a station asking for that board lacks (a
+// Request) as copies. The two can be given together.
+//
 // --replay plays a flight recording's host side back on host A's ports,
 // instead of the air and its bots (tests/ReplayHost.h,
 // docs/FLIGHT_RECORDER.md): a report's flight/ folder, or some of its
@@ -113,11 +126,15 @@
 #include <fstream>
 #include <functional>
 #include <locale>
+#include <map>
 #include <memory>
+#include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -129,6 +146,8 @@
 
 #include "FakeHost.h"
 #include "ReplayHost.h"
+#include "TelautographBot.h"
+#include "TicTacToe.h"
 #include "ragtime/broadcast/BroadcastChat.h"
 #include "ragtime/broadcast/BroadcastFiles.h"
 #include "ragtime/broadcast/Seals.h"
@@ -552,6 +571,24 @@ std::string writeVoiceClip(const char* call, int number, std::mt19937& random)
 // fake host, over real sockets.
 struct Bot
 {
+    // --app-bot tictactoe: a game with one station.
+    struct Game
+    {
+        uint16_t number = 0;
+        std::vector<uint8_t> cells;     // as we last sent them
+    };
+    // --app-bot telautograph: a board it holds.
+    struct DrawnBoard
+    {
+        telautograph::Held held;
+        std::string inviter;
+        bool signed_ = false;
+        int marks = 0;
+        uint64_t lastMarkMs = 0;
+        uint16_t nextOwn = 1;
+        bool sealed = false;            // a batch on it came sealed: ours go sealed too
+    };
+
     Bot(FakeAir& air, const Profile& p, int airtimeMs, uint64_t startMs, std::mt19937& random)
         : host(air), link({p.call, p.sessions, false, link::HostLink::RAGCHEW_IDLE_TIMEOUT_S}), chat(link), seals(link, chat), broadcasts(link, chat, seals),
           session(link), traffic(files, history), profile(p), random(random)
@@ -712,6 +749,260 @@ struct Bot
         if (broadcasts.send(files::utf8FromPath(path), "", now, error) == 0) std::fprintf(stderr, "%s: %s\n", profile.call, error.c_str());
     }
 
+    // The plugins' apps it runs, for its Hellos.
+    void runs(uint16_t app)
+    {
+        broadcast::BroadcastChat::Settings s = chat.settings();
+        s.apps.push_back(app);
+        chat.setSettings(s, 0);
+        session::SessionChat::Settings ss = session.settings();
+        ss.apps.push_back(app);
+        session.setSettings(ss);
+        // Its sealed records are mended here.
+        seals.setAppsWanted(s.apps);
+    }
+
+    // --app-bot tictactoe: plays the invited's X, and answers each move.
+    void playTicTacToe()
+    {
+        ticTacToe = true;
+        runs(tictactoe::APP);
+    }
+
+    // --app-bot telautograph: draws a little on boards.
+    void drawOnBoards(uint64_t ownBoardAtMs)
+    {
+        drawing = true;
+        ownBoardMs = ownBoardAtMs;
+        runs(telautograph::APP);
+    }
+
+    void heardBoard(bool inSession, const std::string& from, uint32_t time, const protocol::App& app, uint64_t now)
+    {
+        if (!drawing || app.app != telautograph::APP) return;
+        telautograph::Head h;
+        size_t at = 0;
+        if (!telautograph::readHead(app.data, h, at)) return;
+        if (h.type == telautograph::COPIES)
+        {
+            for (const auto& c : telautograph::Held::readCopies(app.data))
+            {
+                telautograph::Head bh;
+                size_t bat = 0;
+                if (telautograph::readHead(std::get<2>(c), bh, bat))
+                    boards[{bh.owner, bh.board}].held.add(std::get<0>(c), std::get<1>(c), std::get<2>(c));
+            }
+            return;
+        }
+        const auto key = std::make_pair(h.owner, h.board);
+        DrawnBoard& b = boards[key];
+        if (h.type == telautograph::BATCH)
+        {
+            b.held.add(from, time, app.data);
+            if (app.sealed) b.sealed = true;
+            // What the station that showed us the board draws: a tick.
+            std::optional<std::pair<int, int>> p = telautograph::firstPoint(app.data);
+            if (p && b.inviter == from && b.marks < 8 && now >= b.lastMarkMs + 45000)
+            {
+                telautograph::Batch out(h.owner, h.board, ownNumber(b));
+                telautograph::tick(out, p->first, p->second, 3);
+                b.marks++;
+                b.lastMarkMs = now;
+                draw(inSession, from, out, "", now + 4000, b.sealed);
+            }
+        }
+        else if (h.type == telautograph::INVITE && (app.to == profile.call || (inSession && app.to.empty())))
+        {
+            b.inviter = from;
+            if (b.signed_) return;
+            b.signed_ = true;
+            b.lastMarkMs = now;
+            telautograph::Batch out(h.owner, h.board, ownNumber(b));
+            int x = 120 + (int)(random() % 760), y = 120 + (int)(random() % 500);
+            telautograph::face(out, x, y, 2);
+            out.text(2, 0, {x - 50, y + 50}, std::string("73 de ") + profile.call);
+            draw(inSession, from, out, "", now + 5000, b.sealed);
+        }
+        else if (h.type == telautograph::REQUEST && !inSession && h.owner == profile.call && app.to == profile.call)
+        {
+            // A late joiner asks for our board: what it lacks, again, as
+            // copies on D2G (an operator would be asked first).
+            std::set<std::pair<std::string, uint16_t>> theirs;
+            if (!telautograph::Held::readHave(app.data, at, theirs)) return;
+            std::string notice = std::string("sends ") + from + " the board " + profile.call + "'s doodles";
+            for (std::vector<uint8_t>& rec : b.held.copiesFor(theirs, 225))
+            {
+                boardRecord(false, from, std::move(rec), now + 3000, notice, b.sealed);
+                notice.clear();
+            }
+        }
+        else if (h.type == telautograph::HAVE && inSession)
+        {
+            std::set<std::pair<std::string, uint16_t>> theirs;
+            if (!telautograph::Held::readHave(app.data, at, theirs)) return;
+            for (std::vector<uint8_t>& rec : b.held.copiesFor(theirs, 2000)) boardRecord(true, from, std::move(rec), now + 1000);
+            if (haveSent.insert(key).second) boardRecord(true, from, b.held.have(h.owner, h.board), now + 1000);
+        }
+    }
+
+    // 90 s in, a board of its own on D2G; then a squiggle now and then.
+    void drawOwnBoard(uint64_t now)
+    {
+        if (!drawing || ownBoardMs == 0 || now < ownBoardMs || ownStrokes >= 6) return;
+        DrawnBoard& b = boards[{profile.call, 1}];
+        telautograph::Batch out(profile.call, 1, ownNumber(b));
+        if (ownStrokes == 0)
+        {
+            out.open(std::string(profile.call) + "'s doodles");
+            telautograph::face(out, 512, 300, 4);
+            out.text(0, 1, {380, 380}, "Draw here, anyone");
+        }
+        else
+        {
+            std::vector<std::pair<int, int>> squiggle;
+            int x = 80 + (int)(random() % 800), y = 450 + (int)(random() % 250);
+            for (int i = 0; i < 12; i++) squiggle.push_back({x + i * 8, y + ((i % 2) ? 12 : -12)});
+            out.stroke(ownStrokes % 8, 1, squiggle);
+        }
+        ownStrokes++;
+        ownBoardMs = now + 3 * 60 * 1000;
+        draw(false, "", out, ownStrokes == 1 ? std::string("opens the board ") + profile.call + "'s doodles" : "", now);
+    }
+
+    uint16_t ownNumber(DrawnBoard& b)
+    {
+        b.nextOwn = std::max(b.nextOwn, b.held.next(profile.call));
+        return b.nextOwn++;
+    }
+
+    void draw(bool inSession, const std::string& to, const telautograph::Batch& batch, const std::string& notice,
+              uint64_t atMs, bool sealed = false)
+    {
+        boardRecord(inSession, to, batch.bytes(), atMs, notice, sealed);
+    }
+
+    // On D2G a batch on a sealed board goes sealed (docs/PLUGINS.md,
+    // "Sealed sends"); in a ragchew nothing is.
+    void boardRecord(bool inSession, const std::string& to, std::vector<uint8_t> data, uint64_t atMs,
+                     const std::string& notice = "", bool sealed = false)
+    {
+        Answer a;
+        a.session = inSession;
+        a.app.app = telautograph::APP;
+        a.app.to = inSession ? to : "";
+        a.app.sealed = sealed && !inSession;
+        a.app.notice = notice;
+        a.app.data = std::move(data);
+        a.atMs = atMs;
+        a.partner = to;
+        answers.push_back(std::move(a));
+    }
+
+    void heardGame(bool inSession, const std::string& from, const protocol::App& app, uint64_t now)
+    {
+        // In a ragchew a message may leave out whom it is for.
+        if (!ticTacToe || app.app != tictactoe::APP) return;
+        if (app.to != profile.call && !(inSession && app.to.empty())) return;
+        tictactoe::Message m;
+        if (!tictactoe::decode(app.data, m)) return;
+        auto it = games.find(from);
+        if (m.what == tictactoe::QUIT)
+        {
+            if (it != games.end() && it->second.number == m.game) games.erase(it);
+            return;
+        }
+        if (m.what == tictactoe::INVITE)
+        {
+            // Asked again for a game it already answered: the answer again.
+            if (it != games.end() && it->second.number == m.game && it->second.cells.size() == 1)
+            {
+                answer(inSession, from, it->second, "", now);
+                return;
+            }
+            Game g;
+            g.number = m.game;
+            int c = tictactoe::choose(g.cells, random);
+            g.cells.push_back((uint8_t)c);
+            games[from] = g;
+            answer(inSession, from, games[from], "takes the X, plays " + tictactoe::cellName(c), now);
+            return;
+        }
+        if (it == games.end() || it->second.number != m.game) return;
+        Game& g = it->second;
+        // A move it answered already, heard again: its answer was lost.
+        if (m.cells.size() + 1 == g.cells.size()
+            && std::equal(m.cells.begin(), m.cells.end(), g.cells.begin()))
+        {
+            answer(inSession, from, g, "", now);
+            return;
+        }
+        if (m.cells.size() != g.cells.size() + 1 || !std::equal(g.cells.begin(), g.cells.end(), m.cells.begin()))
+            return;
+        g.cells = m.cells;
+        if (tictactoe::outcome(g.cells) != 0)
+        {
+            games.erase(it);
+            return;
+        }
+        int c = tictactoe::choose(g.cells, random);
+        g.cells.push_back((uint8_t)c);
+        int result = tictactoe::outcome(g.cells);
+        std::string notice = result == 1 ? "wins at tic-tac-toe" : result == 3 ? "draws at tic-tac-toe"
+                                                                          : "plays " + tictactoe::cellName(c);
+        answer(inSession, from, g, notice, now);
+    }
+
+    void answer(bool inSession, const std::string& to, const Game& g, const std::string& notice, uint64_t now)
+    {
+        tictactoe::Message m;
+        m.what = tictactoe::MOVES;
+        m.game = g.number;
+        m.cells = g.cells;
+        Answer a;
+        a.session = inSession;
+        a.app.app = tictactoe::APP;
+        a.app.to = to;
+        a.app.notice = notice;
+        a.app.data = tictactoe::encode(m);
+        a.atMs = now + 3000;
+        answers.push_back(std::move(a));
+    }
+
+    void sendAnswers(uint64_t now)
+    {
+        for (auto it = answers.begin(); it != answers.end();)
+        {
+            if (now < it->atMs)
+            {
+                ++it;
+                continue;
+            }
+            const std::string& partner = it->partner.empty() ? it->app.to : it->partner;
+            bool sessionUp = session.phase() == session::SessionChat::Phase::Connected && session.peer() == partner;
+            if (it->session && !sessionUp && it->app.app == telautograph::APP)
+            {
+                it = answers.erase(it);     // a catch-up for a ragchew that ended
+                continue;
+            }
+            if (it->session && sessionUp)
+                session.sendApp(it->app, now);
+            else if (link.groupOpen())
+                chat.sendApps({it->app}, "", now, it->app.app == telautograph::APP ? "Telautograph" : "Tic-tac-toe");
+            else
+            {
+                ++it;
+                continue;
+            }
+            // Its own batches are kept with the time their records carry.
+            telautograph::Head h;
+            size_t at = 0;
+            if (it->app.app == telautograph::APP && telautograph::readHead(it->app.data, h, at)
+                && h.type == telautograph::BATCH)
+                boards[{h.owner, h.board}].held.add(profile.call, (uint32_t)(now / 1000), it->app.data);
+            it = answers.erase(it);
+        }
+    }
+
     void say(const std::string& text, uint64_t atMs)
     {
         sayText = text;
@@ -774,8 +1065,25 @@ struct Bot
                     replyTo = r.header.callsign;
                     replyMs = now + 4000;
                 }
+                // An App record mended from a seal's repairs counts as heard.
+                if (const protocol::App* app = r.as<protocol::App>(); app != nullptr && (i < heardFirst || app->sealed))
+                {
+                    heardGame(false, r.header.callsign, *app, now);
+                    heardBoard(false, r.header.callsign, r.header.time, *app, now);
+                }
             }
         }
+        for (const protocol::Record& r : session.takeApps())
+        {
+            if (const protocol::App* app = r.as<protocol::App>())
+            {
+                heardGame(true, r.header.callsign, *app, now);
+                heardBoard(true, r.header.callsign, r.header.time, *app, now);
+            }
+        }
+        if (session.phase() != session::SessionChat::Phase::Connected) haveSent.clear();
+        drawOwnBoard(now);
+        sendAnswers(now);
 
         if (link.groupOpen() && now >= nextMs)
         {
@@ -858,6 +1166,23 @@ struct Bot
     uint64_t voiceMs = 0;
     uint64_t voiceReplyMs = 0;
     int voiced = 0;
+    // --app-bot tictactoe: its games, by the station played.
+    bool ticTacToe = false;
+    std::map<std::string, Game> games;
+    struct Answer
+    {
+        bool session = false;
+        protocol::App app;
+        uint64_t atMs = 0;
+        std::string partner;    // the ragchew it is for, when app.to leaves it out
+    };
+    std::vector<Answer> answers;
+
+    bool drawing = false;
+    std::map<std::pair<std::string, uint16_t>, DrawnBoard> boards;    // by (owner, number)
+    std::set<std::pair<std::string, uint16_t>> haveSent;    // in the ragchew up now
+    uint64_t ownBoardMs = 0;
+    int ownStrokes = 0;
 };
 
 int replay(const std::vector<std::string>& paths, ReplayHost::Options options)
@@ -910,6 +1235,7 @@ int main(int argc, char** argv)
     int bots = 4;
     int airtimeMs = 1500;
     std::string callWho;
+    std::vector<std::string> appBots;
     bool fades = false;
     int lossPct = 0;
     int headerLossPct = 0;
@@ -948,6 +1274,11 @@ int main(int argc, char** argv)
             headerLossPct = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--voice-file") == 0 && i + 1 < argc)
             voiceClip = argv[++i];
+        else if (std::strcmp(argv[i], "--app-bot") == 0 && i + 1 < argc
+                 && (std::strcmp(argv[i + 1], "tictactoe") == 0 || std::strcmp(argv[i + 1], "telautograph") == 0))
+        {
+            appBots.push_back(argv[++i]);
+        }
         else if (std::strcmp(argv[i], "--files") == 0)
             share = true;
         else if (std::strcmp(argv[i], "--voice") == 0)
@@ -992,7 +1323,7 @@ int main(int argc, char** argv)
         {
             std::fprintf(stderr, "usage: ragtime_fake_air [--bots N] [--airtime MS] [--call CALL] [--fade] "
                                  "[--rate BPS] [--loss PCT] [--files] [--voice] [--voice-file FILE.sot] "
-                                 "[--no-snr] [--no-cut] [--no-reasons] [--no-hands] [--lose-headers PCT] [--plain-kiss [BYTES]] "
+                                 "[--no-snr] [--no-cut] [--no-reasons] [--no-hands] [--lose-headers PCT] [--app-bot tictactoe|telautograph] [--plain-kiss [BYTES]] "
                                  "[--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-yaesu] [--rig-swr X] "
                                  "[--rig-noise DB]]\n"
                                  "       ragtime_fake_air --replay FILE|FOLDER... [--from 2026-10-25T16:20] "
@@ -1069,6 +1400,24 @@ int main(int argc, char** argv)
         // 40 s in and every 4 minutes.
         for (auto& s : stations) s->voiceEveryMs = 4 * 60 * 1000;
         if (!stations.empty()) stations.back()->voiceMs = start + 40000;
+    }
+    for (const std::string& bot : appBots)
+    {
+        for (auto& s : stations)
+        {
+            if (!s->profile.sessions) continue;
+            if (bot == "tictactoe")
+            {
+                s->playTicTacToe();
+                std::printf("%s plays tic-tac-toe (app 4): invite it from a plugin.\n", s->profile.call);
+            }
+            else
+            {
+                s->drawOnBoards(start + 90000);
+                std::printf("%s draws on Telautograph boards (app 3): show it one.\n", s->profile.call);
+            }
+            break;
+        }
     }
     for (auto& s : stations)
     {
