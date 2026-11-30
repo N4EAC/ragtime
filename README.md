@@ -49,6 +49,15 @@ modem. Current features include:
   shown among the ones around it. Enter or a double click takes you to
   the line in its own tab, a past ragchew read only, and a strip there
   steps to the other lines found.
+- Spelling: misspelled words in the entry lines get a wavy red
+  underline once typed, and a right-click on one offers the
+  dictionary's guesses, Add to my words and Ignore. Callsigns, grid
+  squares, numbers, Q-codes and ham words (tnx, fer, FB, OM, ragchew)
+  are left alone. It uses the system's own spell checker when there is
+  one: Enchant or Hunspell with an installed dictionary on Linux (on
+  Ubuntu, `hunspell-en-us`), the Windows spell checker, the Mac's own.
+  Settings > Spelling turns it off, picks the language and edits your
+  words. With no dictionary, nothing is underlined.
 - Voice messages, coded with [sotto](https://github.com/baitisj/sotto),
   Jeff's vocoder: 300 bytes for each second of speech at 2,400 bit/s,
   150 at 1,200, 75 at 600 or 50 at 400, every rate with sotto's
@@ -215,6 +224,7 @@ have them under their own names.
 | PipeWire 0.3 headers | `libpipewire-0.3-dev` | The Ear's listening | `-DRAGTIME_PIPEWIRE=OFF` |
 | OpenJPEG 2.5 and libwebp | `libopenjp2-7-dev libwebp-dev` | Inline pictures: JPEG 2000 both ways, WebP read | `-DRAGTIME_PICTURES=OFF` |
 | libheif, with its libde265 plugin | `libheif-dev libheif-plugin-libde265` | Pictures read from HEIF (phones' `.heic`) | `-DRAGTIME_HEIF=OFF` |
+| Enchant 2 or Hunspell, and a dictionary | `libenchant-2-2` or `libhunspell-1.7-0`, and `hunspell-en-us` | Spelling in the entry lines, loaded at run time: nothing is needed to build | Nothing is underlined |
 | git | `git` | Building libsotto for voice when configuring (below) | `-DRAGTIME_BUILD_SOTTO=OFF`, or a warning and no voice |
 
 Warnings are errors by default. If a compiler we haven't tried stops

@@ -22,8 +22,10 @@ wxColour phraseColour(const wxColour& background)
 } // namespace
 
 void highlightPhrases(wxTextCtrl* entry, const std::string& utf8,
-                      const std::vector<ragtime::text::HamText::PhraseSpan>& spans)
+                      const std::vector<ragtime::text::HamText::PhraseSpan>& spans,
+                      const std::vector<ragtime::text::WordSpan>& misspelled)
 {
+    const wxColour red = badText();
     const wxColour tint = phraseColour(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW));
 #if defined(__WXGTK3__)
     // A single-line wxTextCtrl is a GtkEntry. Pango counts in bytes of the
@@ -40,6 +42,19 @@ void highlightPhrases(wxTextCtrl* entry, const std::string& utf8,
         attr->end_index = (guint)(span.start + span.length);
         pango_attr_list_insert(list, attr);
     }
+    for (const auto& word : misspelled)
+    {
+        if (word.start + word.length > utf8.size()) continue;
+        PangoAttribute* wave = pango_attr_underline_new(PANGO_UNDERLINE_ERROR);
+        wave->start_index = (guint)word.start;
+        wave->end_index = (guint)(word.start + word.length);
+        pango_attr_list_insert(list, wave);
+        PangoAttribute* colour =
+            pango_attr_underline_color_new((guint16)(red.Red() * 257), (guint16)(red.Green() * 257), (guint16)(red.Blue() * 257));
+        colour->start_index = wave->start_index;
+        colour->end_index = wave->end_index;
+        pango_attr_list_insert(list, colour);
+    }
     gtk_entry_set_attributes(gtkEntry, list);
     pango_attr_list_unref(list);
 #else
@@ -47,6 +62,7 @@ void highlightPhrases(wxTextCtrl* entry, const std::string& utf8,
     auto position = [&utf8](size_t byte) { return (long)wxString::FromUTF8(utf8.data(), byte).length(); };
     wxTextAttr plain;
     plain.SetBackgroundColour(entry->GetBackgroundColour());
+    plain.SetFontUnderlined(wxTEXT_ATTR_UNDERLINE_NONE);
     entry->SetStyle(0, entry->GetLastPosition(), plain);
     wxTextAttr phrase;
     phrase.SetBackgroundColour(tint);
@@ -54,6 +70,13 @@ void highlightPhrases(wxTextCtrl* entry, const std::string& utf8,
     {
         if (span.start + span.length > utf8.size()) continue;
         entry->SetStyle(position(span.start), position(span.start + span.length), phrase);
+    }
+    wxTextAttr wrong;
+    wrong.SetFontUnderlined(wxTEXT_ATTR_UNDERLINE_SPECIAL, red);
+    for (const auto& word : misspelled)
+    {
+        if (word.start + word.length > utf8.size()) continue;
+        entry->SetStyle(position(word.start), position(word.start + word.length), wrong);
     }
 #endif
 }

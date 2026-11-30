@@ -63,6 +63,8 @@ add_executable(ragtime WIN32
     src/FindStrip.cpp
     src/SessionPage.cpp
     src/SettingsDialog.cpp
+    src/SpellBackend.cpp
+    src/Spelling.cpp
     src/RecentWorkPane.cpp
     src/StationList.cpp
     src/Thresholds.cpp
@@ -110,6 +112,13 @@ else()
     endif()
 endif()
 target_link_libraries(ragtime PRIVATE ragtime_core ragtime_rig ragtime_audio ragtime_image ragtime_denoise ${RAGTIME_WX_LIBS})
+# The spell checker is the system's, found at run time (SpellBackend.cpp):
+# Enchant or Hunspell through dlopen, the Windows one through COM.
+if(WIN32)
+    target_link_libraries(ragtime PRIVATE ole32 uuid)
+else()
+    target_link_libraries(ragtime PRIVATE ${CMAKE_DL_LIBS})
+endif()
 ragtime_warnings(ragtime)
 
 if(RAGTIME_TESTS AND NOT WIN32)
@@ -117,6 +126,17 @@ if(RAGTIME_TESTS AND NOT WIN32)
     add_test(NAME ragtime_app_version COMMAND ragtime --version)
     set_tests_properties(ragtime_app_version PROPERTIES
         PASS_REGULAR_EXPRESSION "^Ragtime ${PROJECT_VERSION}")
+endif()
+
+# The system's spell checker, when it has an English dictionary: skipped
+# (77) with none. No wx, no display.
+if(RAGTIME_TESTS AND NOT WIN32)
+    add_executable(ragtime_spell_backend_test ${PROJECT_SOURCE_DIR}/tests/SpellBackendTest.cpp src/SpellBackend.cpp)
+    target_include_directories(ragtime_spell_backend_test PRIVATE src ${PROJECT_SOURCE_DIR}/tests)
+    target_link_libraries(ragtime_spell_backend_test PRIVATE ragtime_core ${CMAKE_DL_LIBS})
+    ragtime_warnings(ragtime_spell_backend_test)
+    add_test(NAME ragtime_spell_backend_test COMMAND ragtime_spell_backend_test)
+    set_tests_properties(ragtime_spell_backend_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 
 # Widget checks on real windows: skipped (77) with no display.

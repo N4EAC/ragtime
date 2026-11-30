@@ -345,6 +345,20 @@ into the APK, so rebuild it after changing them.
   to 4, 8 or 12 kHz, or Auto fits it past the filter's high edge
   (`ear::AutoSpan`; FM and AM start at 8 kHz, and on FM the Ear draws
   and sets no filter).
+- Spelling (2026-11-30, Spud's ask through Jeff: the system's own
+  checker when installed): `text::SpellCheck` (core,
+  `core/src/text/Spelling`) picks the words worth looking up (nothing
+  with a digit, so no callsign, square or number; no links or file
+  names), passes Q-codes and the ham words (`isHamWord`) and the
+  operator's own (`words.txt` in `appDataDir()`, `spellingWordsPath()`),
+  and leaves the word still being typed alone. The dictionary is the
+  system's, found at run time and never linked (`app/src/SpellBackend`:
+  Enchant 2, else Hunspell, through `dlopen`; the Windows spell checker
+  through COM; on the Mac `EnableProofCheck`, the system's own, with no
+  ham words). `app/src/Spelling` draws the wavy underline with the
+  phrase highlight (`highlightPhrases`), gives a flagged word's
+  right-click menu (guesses, Add to my words, Ignore) and Settings >
+  Spelling (on by default, the language, Edit my words...).
 - Reactions (2026-10-26, Jeff's idea): the Reaction
   record (`0x14`) names one of 20 palette entries (12 emoji, 8 ham words,
   `protocol/Reactions.h`, frozen like text table 0). On D2G ours rides

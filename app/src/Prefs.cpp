@@ -551,6 +551,13 @@ std::string hotFrequenciesPath()
     return std::string(file.GetFullPath().utf8_str());
 }
 
+std::string spellingWordsPath()
+{
+    if (!configPath.empty()) return configPath + ".words.txt";
+    wxFileName file(wxString::FromUTF8(appDataDir()), "words.txt");
+    return std::string(file.GetFullPath().utf8_str());
+}
+
 std::string flightRecorderDir()
 {
     if (!configPath.empty()) return configPath + ".flight";
