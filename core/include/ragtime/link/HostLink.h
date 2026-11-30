@@ -6,7 +6,8 @@
 //
 // What it does:
 // - Opening: MYCALL, CHAT ON, DATA2G ON, LISTEN, BW500 or BW2300, BCAST
-//   OPEN D2G FROM <call>, then MODES. DATA2G ON (Data2G PR #118) asks for
+//   OPEN D2G FROM <call>, then MODES; KISS P and REFS ON on the KISS
+//   port once BCAST PORT comes. DATA2G ON (Data2G PR #118) asks for
 //   host byte offsets in CLEANTXBUFFER's answers; a host from before it
 //   answers WRONG, which is not refused, and sessions there go without
 //   cuts. Once the host takes it, TIMEOUT and TXPOWER (Data2G PR #122)
@@ -31,6 +32,15 @@
 //   hasn't sent (a cut), and its answers and SETTLED reports come back as
 //   Clean events.
 //
+// - Plain KISS: a modem that answers BCAST OPEN with WRONG has no Data2G
+//   groups (Mercury, say). The link then broadcasts on KISS port 0 itself
+//   (plainKiss): each frame cut into marked segments of the modem's frame
+//   size (link/PlainKiss.h), as KISS data frames; a burst is Sent at the
+//   PTT OFF after it keyed (or, from a modem that never says PTT, once its
+//   airtime has passed); the one mode listed is PLAIN_MODE, so the
+//   engines' airtimes are this modem's; no BCAST MODE, KISS commands or
+//   Hands. Sessions are the same as on data2g-host.
+//
 // The time is always passed in, so tests run it on a simulated clock.
 #ifndef RAGTIME_LINK_HOST_LINK_H
 #define RAGTIME_LINK_HOST_LINK_H
@@ -44,6 +54,7 @@
 #include <vector>
 
 #include "ragtime/link/Data2GLink.h"
+#include "ragtime/link/PlainKiss.h"
 
 namespace ragtime
 {
@@ -63,6 +74,10 @@ public:
         // host's own (Data2G's is 5 minutes). Each host keeps its own, so
         // a longer one holds a quiet session only if both ends set it.
         double idleTimeoutS = 0.0;
+        // Plain KISS (a modem with no Data2G groups): its frame size in
+        // bytes and the seconds one frame takes on the air.
+        int plainFrameBytes = PLAIN_FRAME_BYTES_DEFAULT;
+        double plainFrameSeconds = PLAIN_FRAME_SECONDS_DEFAULT;
     };
 
     enum class BurstState
@@ -107,6 +122,9 @@ public:
         {
             GroupOpen,          // the D2G port is open: number
             GroupClosed,
+            PlainKiss,          // the host answered BCAST OPEN with WRONG: no
+                                // Data2G groups there (another KISS modem), so
+                                // broadcasts go as plain KISS on port 0
             ModesChanged,       // modes() has a new list
             Ptt,                // on
             Busy,               // on
@@ -160,6 +178,9 @@ public:
     // A broadcast written to the host but not sent is given up after this
     // much time with no session up.
     static constexpr uint64_t NOT_SENT_MS = 2 * 60 * 1000;
+    // A plain KISS burst from a modem that never says PTT is Sent this long
+    // after its segments' airtime.
+    static constexpr uint64_t PLAIN_SENT_SLACK_MS = 10000;
     // A command the host hasn't answered in this long is taken as answered.
     static constexpr uint64_t ANSWER_MS = 10 * 1000;
     // An ABORT the host hasn't followed with DISCONNECTED in this long ends
@@ -214,6 +235,9 @@ public:
     void setCallsign(const std::string& callsign) { settings_.callsign = callsign; }
     void setAcceptSessions(bool accept, uint64_t nowMs);
     void setNarrow(bool narrow, uint64_t nowMs);
+    // The plain KISS modem's frame size and airtime (Settings > Station).
+    // Bursts written already keep theirs; the mode listed changes at once.
+    void setPlainKiss(int frameBytes, double frameSeconds);
     // TIMEOUT s now, if the host takes DATA2G ON, and on every connect; 0
     // puts back the host's own, as first read.
     void setIdleTimeout(double seconds, uint64_t nowMs);
@@ -355,6 +379,10 @@ public:
     bool commandConnected() const { return commandUp_; }
     // The D2G group is open: broadcasts can go.
     bool groupOpen() const { return groupPort_ >= 0; }
+    // The host refused BCAST OPEN: it has no Data2G groups (a KISS modem
+    // that isn't Data2G, such as Mercury), so broadcasts go as plain KISS
+    // on port 0, groupOpen() is true with port 0, and there are no Hands.
+    bool plainKiss() const { return plain_; }
     int groupPort() const { return groupPort_; }
     const std::string& groupMode() const { return groupMode_; }
     const std::vector<ModeInfo>& modes() const { return modes_; }
@@ -390,6 +418,9 @@ private:
             std::vector<int> channels;
         };
         std::optional<Listen> listen;
+        // Plain KISS: keyed since it was written, and its airtime.
+        bool keyed = false;
+        uint64_t airMs = 0;
     };
 
     void advance(uint64_t nowMs);
@@ -405,6 +436,12 @@ private:
     void finishSession(SessionEnd end, const CommandEvent::Disconnect& why = CommandEvent::Disconnect());
     void sendIdleTimeout(uint64_t nowMs);
     void heldChanged();
+    void groupOpened(int port);
+    void becomePlain(uint64_t nowMs);
+    void plainPtt(bool on, uint64_t nowMs);
+    void plainSent(uint64_t nowMs);
+    void plainHeard(const KissFrame& frame, uint64_t nowMs);
+    uint64_t notSentMs(const Burst& burst) const;
     void askSn(uint64_t nowMs);
     Burst* current();
     void emit(Event event) { events_.push_back(std::move(event)); }
@@ -455,6 +492,10 @@ private:
     std::vector<std::string> channelsComing_;  // the MODES answer's CHANNELS
 
     int groupPort_ = -1;
+    bool plain_ = false;                // BCAST OPEN answered WRONG: plain KISS on port 0
+    bool pttSeen_ = false;              // the host has said PTT since the ports came up
+    uint8_t plainNumber_ = 0;           // the next plain KISS frame number
+    PlainReassembler plainIn_;
     std::string groupMode_;
     std::vector<ModeInfo> modes_;
     bool ptt_ = false;

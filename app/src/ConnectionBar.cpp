@@ -33,7 +33,7 @@ ConnectionBar::ConnectionBar(wxWindow* parent)
     callsign_ = new wxStaticText(this, wxID_ANY, "No callsign");
     callsign_->SetFont(callsign_->GetFont().Bold());
     callsign_->SetToolTip("Your callsign: Settings > Station");
-    auto* group = new wxStaticText(this, wxID_ANY, "Group D2G");
+    auto* group = group_ = new wxStaticText(this, wxID_ANY, "Group D2G");
     group->SetToolTip("The broadcast group Ragtime opens on data2g-host");
     dial = new wxButton(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
     dial->Hide();
@@ -155,6 +155,17 @@ void ConnectionBar::arrange(int width)
 void ConnectionBar::setCallsign(const wxString& callsign)
 {
     callsign_->SetLabel(callsign.empty() ? wxString("No callsign") : callsign);
+    Layout();
+}
+
+void ConnectionBar::setPlainKiss(bool plain)
+{
+    wxString label = plain ? "KISS without extensions" : "Group D2G";
+    if (group_->GetLabel() == label) return;
+    group_->SetLabel(label);
+    group_->SetToolTip(plain ? "This modem has no Data2G groups: Ragtime broadcasts KISS without extensions on its port 0, "
+                               "heard only by Ragtimes on the same kind of modem"
+                             : "The broadcast group Ragtime opens on data2g-host");
     Layout();
 }
 

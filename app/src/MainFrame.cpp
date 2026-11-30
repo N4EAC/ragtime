@@ -71,6 +71,7 @@
 #include "SearchPage.h"
 #include "SessionPage.h"
 #include "SettingsDialog.h"
+#include "Spelling.h"
 #include "StationList.h"
 #include "Theme.h"
 #include "Thresholds.h"
@@ -538,6 +539,8 @@ void MainFrame::buildMenus()
                      "Lets Ragtime send and key the rig again after the SWR went over 3:1");
     settings->Append(ID_GEARSHIFT, "&Gearshift...\tCtrl+G");
     settings->AppendCheckItem(ID_NARROW, "&500 Hz only\tCtrl+5");
+    settings->AppendSeparator();
+    Spelling::get().addMenu(this, settings);
 
     auto* help = new wxMenu;
     help->Append(ID_SAVE_REPORT, "Save a &report...",
@@ -987,6 +990,7 @@ void MainFrame::buildLayout()
 void MainFrame::applyPrefs(bool reconnect)
 {
     link_.setCallsign(prefs_.callsign);
+    link_.setPlainKiss(prefs_.plainFrameBytes, prefs_.plainFrameSeconds);
     applyVoicePrefs();
     broadcast::BroadcastChat::Settings s;
     s.callsign = prefs_.callsign;
@@ -1109,7 +1113,8 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
             case Event::Type::ModesChanged:
             {
                 std::vector<gearbox::HostMode> modes;
-                for (const link::ModeInfo& m : link_.modes())
+                // A modem without extensions has one mode, its own: no gears.
+                for (const link::ModeInfo& m : link_.plainKiss() ? std::vector<link::ModeInfo>() : link_.modes())
                 {
                     gearbox::HostMode h;
                     h.name = m.name;
@@ -1136,6 +1141,10 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
                 break;
             case Event::Type::Refused:
                 note_ = "data2g-host refused \"" + e.text + "\"";
+                break;
+            case Event::Type::PlainKiss:
+                note_ = "This modem has no D2G groups (it refused BCAST OPEN): broadcasting KISS without extensions on its port 0";
+                showGear();
                 break;
             case Event::Type::TxPower:
                 autoAlc_.hostLevel(e.value, now);
@@ -1310,14 +1319,26 @@ void MainFrame::showConnection()
     {
         state = "Waiting for your callsign";
     }
+    else if (host_ && host_->state() == HostConnection::State::Connected && link_.plainKiss())
+    {
+        state = "Connected, KISS without extensions";
+        tip = wxString::Format(
+            "The modem on these ports answered BCAST OPEN with WRONG: it isn't data2g-host and has no D2G "
+            "groups. Ragtime broadcasts KISS without extensions on its port 0 instead, in frames of %d bytes, %.1f s each "
+            "(Settings > Station): only Ragtimes on the same kind of modem hear them. No Hands (roll calls), "
+            "gearshift or SNRs here. A frame bigger than the modem's is cut short there and lost.",
+            prefs_.plainFrameBytes, prefs_.plainFrameSeconds);
+    }
     else if (host_ && host_->state() == HostConnection::State::Connected && !link_.groupOpen())
     {
         state = "Connected, opening D2G";
     }
-    if (host_ && !host_->lastError().empty()) tip = utf8(host_->lastError());
+    if (tip.empty() && host_ && !host_->lastError().empty()) tip = utf8(host_->lastError());
     if (tip.empty()) tip = "Ragtime talks to a data2g-host you run; it never starts one. Settings > Station";
     hostTip_ = tip;
-    wxString text = "data2g-host " + utf8(prefs_.host + ":" + std::to_string(prefs_.commandPort)) + utf8(DOT) + state;
+    bar_->setPlainKiss(link_.plainKiss());
+    wxString text = (link_.plainKiss() ? "Modem " : "data2g-host ")
+                    + utf8(prefs_.host + ":" + std::to_string(prefs_.commandPort)) + utf8(DOT) + state;
     if (text == hostText_) return;
     hostText_ = text;
     SetStatusText(text, FIELD_HOST);
@@ -3463,6 +3484,7 @@ std::vector<PictureGear> MainFrame::pictureGears(bool broadcast, const std::stri
 
     // Then every gear of the ladder the host offers, for the operator to
     // pick instead.
+    const std::size_t firstPick = gears.size();
     for (const gearbox::Gear& gear : gearshift_.ladder())
     {
         link::ModeInfo info = broadcast::findMode(offered, gear.mode);
@@ -3471,6 +3493,20 @@ std::vector<PictureGear> MainFrame::pictureGears(bool broadcast, const std::stri
                                 "Gear " + std::to_string(gear.number) + " \xc2\xb7 " + shortName(gear.mode)
                                     + " (needs about " + gearbox::formatDb(gear.threshold) + ")",
                                 gear.mode));
+    }
+    // No ladder (no thresholds yet, so the Gear button says "host"): the
+    // modes data2g-host offers, slowest first, so a gear can still be
+    // picked rather than the list sitting greyed on its one entry.
+    if (gears.size() == firstPick)
+    {
+        const int maxWidthHz = gearshift_.narrowOnly() ? link::NARROW_MODE_MAX_HZ : 0;
+        for (const link::ModeInfo& m : picture::pickableModes(offered, maxWidthHz))
+        {
+            const double bps =
+                gearbox::payloadBitsPerSecond(m.bytesPerCodeword, m.maxCodewords, m.secondsAtOne, m.secondsAtMax);
+            gears.push_back(gearFor(m, shortName(m.name) + " (" + gearbox::formatSpeed(bps) + ")",
+                                    broadcast ? m.name : std::string()));
+        }
     }
     return gears;
 }
@@ -4150,6 +4186,13 @@ void MainFrame::gearChanged()
 
 void MainFrame::showGear()
 {
+    if (link_.plainKiss())
+    {
+        broadcast_->setGearLabel("modem", "This modem isn't data2g-host: it sends in its own mode, set on the "
+                                          "modem itself. Ragtime has no gears for it.");
+        if (gearDialog_) gearDialog_->follow();
+        return;
+    }
     std::optional<gearbox::Gear> gear = gearshift_.current();
     const wxString width = wxString(" Up to ") + gearbox::widthLabel(gearshift_.effectiveWidth())
                            + ". Opens the gearshift: speed, width and path.";

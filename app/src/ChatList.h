@@ -82,8 +82,8 @@ public:
     void UpdateScrollbar() override;
 
     // Forget the rows' HTML and heights with wx's built rows: every row, or
-    // the ones named. wx calls RefreshAll from SetItemCount too: a count
-    // that only grows keeps them all (rows keep their places).
+    // the ones named. A count that only grows keeps them all (rows keep
+    // their places): showRows sets it without forgetting, and redraws.
     void RefreshAll() override;
     void RefreshRow(size_t row) override;
     void RefreshRows(size_t from, size_t to) override;
@@ -143,7 +143,6 @@ private:
 
     bool following_ = true;
     bool pinning_ = false;     // inside our own scroll
-    bool growing_ = false;     // inside SetItemCount, rows only added
     wxSize laidOut_;           // the client size the rows were built for
     size_t seenTop_ = 0;       // the top row at the last scroll bar update
     wxString clickedWord_;     // the word under the last click, and where it was

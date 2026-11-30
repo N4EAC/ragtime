@@ -27,6 +27,7 @@
 #include "FindStrip.h"
 #include "Html.h"
 #include "PhraseHighlight.h"
+#include "Spelling.h"
 #include "ReactionChips.h"
 #include "SealBadge.h"
 #include "Theme.h"
@@ -651,6 +652,7 @@ BroadcastPage::BroadcastPage(wxWindow* parent, const BroadcastChat& chat)
         showPhrases();
         e.Skip();
     });
+    Spelling::get().attach(compose_, [this]() { showPhrases(); });
     send_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { send(); });
     gear_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         if (onGear_) onGear_();
@@ -919,7 +921,8 @@ void BroadcastPage::address(const std::string& call)
 void BroadcastPage::showPhrases()
 {
     std::string typed(compose_->GetValue().utf8_str());
-    highlightPhrases(compose_, typed, ragtime::broadcast::BroadcastChat::phrases(typed));
+    highlightPhrases(compose_, typed, ragtime::broadcast::BroadcastChat::phrases(typed),
+                     Spelling::get().misspelled(typed, typingAtEnd(compose_)));
 }
 
 void BroadcastPage::focusCompose()

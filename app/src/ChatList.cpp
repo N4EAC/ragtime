@@ -146,10 +146,14 @@ void ChatList::showRows(size_t count)
         refreshChanged();
         if (count != GetItemCount())
         {
-            // wxHtmlListBox's own SetItemCount forgets every row built.
-            growing_ = true;
+            // wxHtmlListBox's own SetItemCount forgets every row built, so
+            // wxVListBox's, which keeps them. Neither draws anything: with
+            // the list not yet full, nothing scrolls either, so the new row
+            // went undrawn until its state next changed, but for the strip
+            // a Mac's scroll bar redraws over it (issue #198). The rows on
+            // screen are drawn again from the ones built.
             wxVListBox::SetItemCount(count);
-            growing_ = false;
+            Refresh();
         }
     }
     pinning_ = false;
@@ -160,12 +164,6 @@ void ChatList::showRows(size_t count)
 
 void ChatList::RefreshAll()
 {
-    if (growing_)
-    {
-        // The rows built stay; the window is redrawn.
-        wxVListBox::RefreshAll();
-        return;
-    }
     kept_.clear();
     untracked_.clear();
     wxHtmlListBox::RefreshAll();

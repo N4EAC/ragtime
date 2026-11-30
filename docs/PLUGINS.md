@@ -18,10 +18,6 @@ it doesn't know, and Ragtime does the same.
 What goes on the air is in [PROTOCOL.md](PROTOCOL.md), "Apps": the App
 record (`0x50`) and the app number table.
 
-The API is being built on the `dev/extensibility` branch, a piece at a
-time; until it reaches `main`, some of what this page describes may not
-be there yet.
-
 ## The shape of it
 
 - **A plugin is a child process.** Ragtime starts it from its manifest

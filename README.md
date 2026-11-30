@@ -13,7 +13,13 @@ who is likely around now, and the best time of day to check in to the
 D2G net to find them.
 
 Status: 0.4.0-beta. Ragtime connects to data2g-host,
-chats on the D2G broadcast group. Current features include:
+chats on the D2G broadcast group. On a KISS modem that isn't Data2G,
+such as Mercury, it chats, ragchews and sends files too: it broadcasts
+on the modem's port 0 with KISS alone, without Data2G's extensions
+(docs/PROTOCOL.md, "KISS without extensions"), set
+to the modem's frame size in Settings > Station, without the gearshift,
+roll calls or SNRs, and heard only by Ragtimes on the same kind of
+modem. Current features include:
 - "Globus," which plots your friend's maidenhead coordinates
    on a globe,
 - "Gearshift," a graphical representation of different Data2G modes,
@@ -32,7 +38,9 @@ chats on the D2G broadcast group. Current features include:
   at a time, back to the first.
 - "Recent work," under the station list: the stations you hear and
   work, the ones likely around at this hour first, from two weeks of
-  the path log (who was heard when, and on which band).
+  the path log (who was heard when, and on which band). Each shows the
+  band it was last heard on beside its S/N, and under it when it was
+  last heard.
   Click one you have ragchewed with and the Session tab shows your
   earlier ragchews with it, read only, until you click it again or
   pick another station.
@@ -41,6 +49,15 @@ chats on the D2G broadcast group. Current features include:
   shown among the ones around it. Enter or a double click takes you to
   the line in its own tab, a past ragchew read only, and a strip there
   steps to the other lines found.
+- Spelling: misspelled words in the entry lines get a wavy red
+  underline once typed, and a right-click on one offers the
+  dictionary's guesses, Add to my words and Ignore. Callsigns, grid
+  squares, numbers, Q-codes and ham words (tnx, fer, FB, OM, ragchew)
+  are left alone. It uses the system's own spell checker when there is
+  one: Enchant or Hunspell with an installed dictionary on Linux (on
+  Ubuntu, `hunspell-en-us`), the Windows spell checker, the Mac's own.
+  Settings > Spelling turns it off, picks the language and edits your
+  words. With no dictionary, nothing is underlined.
 - Voice messages, coded with [sotto](https://github.com/baitisj/sotto),
   Jeff's vocoder: 300 bytes for each second of speech at 2,400 bit/s,
   150 at 1,200, 75 at 600 or 50 at 400, every rate with sotto's
@@ -207,6 +224,7 @@ have them under their own names.
 | PipeWire 0.3 headers | `libpipewire-0.3-dev` | The Ear's listening | `-DRAGTIME_PIPEWIRE=OFF` |
 | OpenJPEG 2.5 and libwebp | `libopenjp2-7-dev libwebp-dev` | Inline pictures: JPEG 2000 both ways, WebP read | `-DRAGTIME_PICTURES=OFF` |
 | libheif, with its libde265 plugin | `libheif-dev libheif-plugin-libde265` | Pictures read from HEIF (phones' `.heic`) | `-DRAGTIME_HEIF=OFF` |
+| Enchant 2 or Hunspell, and a dictionary | `libenchant-2-2` or `libhunspell-1.7-0`, and `hunspell-en-us` | Spelling in the entry lines, loaded at run time: nothing is needed to build | Nothing is underlined |
 | git | `git` | Building libsotto for voice when configuring (below) | `-DRAGTIME_BUILD_SOTTO=OFF`, or a warning and no voice |
 
 Warnings are errors by default. If a compiler we haven't tried stops
@@ -244,18 +262,17 @@ hiss band (codecs 3, 4 and 5), from and to 16 kHz.
 **The build makes it for you.** On Linux, configuring Ragtime (`cmake -S
 . -B build`) builds libsotto when none is found, in about ten seconds,
 into `build/build-sotto/out/`, where the program finds it. It runs once,
-and again only when the pinned commit changes. It needs `git`, `cmake`,
-`make` and a C compiler. If it can't build libsotto
+and again only when the pinned commit changes. It needs `git`, `make`
+and a C compiler. If it can't build libsotto
 (offline, say), configuring goes on with a warning, and the next
 configure tries again. `-DRAGTIME_BUILD_SOTTO=OFF` turns it off.
 
 To build it by hand instead:
 
-    packaging/build-sotto.sh      # build-sotto/out/libsotto.so.0 and libcodec2.so.1.2
+    packaging/build-sotto.sh      # build-sotto/out/libsotto.so.0
 
-Either way, it clones sotto, builds the Codec 2 fork that sotto carries
-(Ubuntu's own `libcodec2` won't do), and leaves `libsotto.so.0` in a
-`build-sotto/out/` folder. Ragtime looks for libsotto in these places,
+Either way, it clones sotto, builds libsotto (which needs only `libm`),
+and leaves `libsotto.so.0` in a `build-sotto/out/` folder. Ragtime looks for libsotto in these places,
 in order:
 
 1. `$RAGTIME_SOTTO`, the full path to the file, for a libsotto kept
@@ -270,20 +287,19 @@ in order:
 It takes the first that loads and says `sotto v3.8`; one from an older
 pin is passed over.
 
-libsotto finds its `libcodec2` in its `build-sotto` folder, so leave
-that folder where it is. The microphone deck shows which sotto loaded (hover
-over its codec line to see the path), or why none did.
+The microphone deck shows which sotto loaded (hover over its codec line
+to see the path), or why none did.
 
-The macOS ZIP carries both dylibs in `Ragtime.app/Contents/Frameworks`;
+The macOS ZIP carries the dylib in `Ragtime.app/Contents/Frameworks`;
 see [macOS voice codecs](docs/MACOS.md#voice-codecs) for building them.
 
-The AppImage carries libsotto and its Codec 2 (`make-appimage.sh` runs
-`build-sotto.sh`). The Windows zip carries `sotto.dll` and
-`libcodec2.dll` beside `ragtime.exe`: `make-zip.sh` cross-builds them
+The AppImage carries libsotto (`make-appimage.sh` runs
+`build-sotto.sh`). The Windows zip carries `sotto.dll` beside
+`ragtime.exe`: `make-zip.sh` cross-builds it
 with `packaging/windows/build-sotto.sh` at the same pinned commit, or
-takes them from `RAGTIME_SOTTO_DLL_DIR`. (Zips up to 0.3.1-beta had none, so
-they couldn't record or play voice: issue #166.) The macOS zip carries `libsotto.0.dylib` and
-its Codec 2 in `Ragtime.app/Contents/Frameworks`, built by
+takes it from `RAGTIME_SOTTO_DLL_DIR`. (Zips up to 0.3.1-beta had none, so
+they couldn't record or play voice: issue #166.) The macOS zip carries `libsotto.0.dylib`
+in `Ragtime.app/Contents/Frameworks`, built by
 `packaging/macos/build-sotto.sh`; the app looks there after
 `$RAGTIME_SOTTO` ([docs/MACOS.md](docs/MACOS.md)).
 
@@ -323,6 +339,9 @@ stations of its own. Nothing goes on the radio.
 Set any callsign and locator in Settings > Station; the address
 127.0.0.1 and ports 8100 and 8300 are the defaults. A second Ragtime
 with its own `--config` file and ports 8110 and 8310 talks to the first.
+
+`ragtime_fake_air --plain-kiss` plays modems that aren't Data2G, as
+Mercury is: Ragtime broadcasts KISS without extensions on them.
 
 A tester's report (Help > Save a report) plays back the same way:
 `ragtime_fake_air --replay flight/` gives a Ragtime the host's side of
@@ -477,11 +496,14 @@ MIT. See [LICENSE](LICENSE).
 ### Voice
 
 Voice messages are coded with [sotto](https://github.com/baitisj/sotto),
-by Jeff Baitis (AG7EW). Ragtime loads it at run time as a shared library
-(`libsotto.so`, `sotto.dll`, `libsotto.0.dylib`), because sotto's analysis and synthesis come
-from David Rowe's [Codec 2](https://github.com/drowe67/codec2), which is
-LGPL-2.1; the rest of sotto is MIT. sotto's codebook was trained on
-Codec 2's own test recordings and on these datasets, both under
+by Jeff Baitis (AG7EW), MIT. Ragtime loads it at run time as a shared
+library (`libsotto.so`, `sotto.dll`, `libsotto.0.dylib`), so it runs
+without it and an operator can swap in another build. sotto's sinusoidal
+model follows David Rowe's [Codec 2](https://github.com/drowe67/codec2),
+in new code of sotto's own; its FFT is Mark Borgerding's
+[KISS FFT](https://github.com/mborgerding/kissfft) (BSD-3), whose notice
+ships with each package. sotto's codebook was trained on Codec 2's own
+test recordings and on these datasets, both under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
 
 - [Speech Commands](https://arxiv.org/abs/1804.03209), Pete Warden,

@@ -27,6 +27,7 @@
 #include "FindStrip.h"
 #include "Html.h"
 #include "PhraseHighlight.h"
+#include "Spelling.h"
 #include "Pictures.h"
 #include "ReactionChips.h"
 #include "SealBadge.h"
@@ -446,10 +447,10 @@ SessionPage::SessionPage(wxWindow* parent, const SessionChat& session, const rag
 
     compose_->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { send(); });
     compose_->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) {
-        std::string typed(compose_->GetValue().utf8_str());
-        highlightPhrases(compose_, typed, ragtime::text::HamText::phraseSpans(typed));
+        showPhrases();
         e.Skip();
     });
+    Spelling::get().attach(compose_, [this]() { showPhrases(); });
     send_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { send(); });
     sendFile_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         if (onSendFile_) onSendFile_();
@@ -964,6 +965,14 @@ void SessionPage::setPaused(bool paused, const wxString& why)
 void SessionPage::focusCompose()
 {
     if (compose_->IsEnabled() && !showingWords_) compose_->SetFocus();
+}
+
+void SessionPage::showPhrases()
+{
+    if (showingWords_) return;
+    std::string typed(compose_->GetValue().utf8_str());
+    highlightPhrases(compose_, typed, ragtime::text::HamText::phraseSpans(typed),
+                     Spelling::get().misspelled(typed, typingAtEnd(compose_)));
 }
 
 void SessionPage::send()

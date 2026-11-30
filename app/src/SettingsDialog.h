@@ -117,6 +117,8 @@ private:
     wxTextCtrl* host_ = nullptr;
     wxSpinCtrl* kissPort_ = nullptr;
     wxSpinCtrl* commandPort_ = nullptr;
+    wxSpinCtrl* plainBytes_ = nullptr;
+    wxSpinCtrlDouble* plainSeconds_ = nullptr;
     wxStaticText* dataPort_ = nullptr;
     wxSpinCtrlDouble* txLevel_ = nullptr;
     std::optional<double> hostTxLevel_;     // the host's, as the dialog opened

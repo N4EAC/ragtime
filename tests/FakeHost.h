@@ -70,6 +70,15 @@
 //   or an open window holds the group's bursts. A Hand lasts setHandMs
 //   (0 in tests, 10560 on the bench). With setHands(false), a host from
 //   before it: no REF, and HAND is WRONG.
+// - With setPlainKiss, a KISS modem that isn't Data2G, as Mercury 1.9.24
+//   is (read from its source): DATA2G ON, BCAST OPEN, BCAST MODE, HAND,
+//   TIMEOUT and TXPOWER are WRONG, MODES answers "MODE 1 DATAC3" and OK.
+//   KISS data frames on port 0 go on the air, each cut to the frame size
+//   as Mercury cuts them, and reach the other plain hosts' port 0 as
+//   they were sent, with PTT ON and PTT OFF around each burst; no HEARD,
+//   LOST, REF or acks. KISS command 0x02 (KISS P) goes on the air as
+//   data, as Mercury reads it (VARA's raw data), and is counted.
+//   Plain hosts and data2g-hosts don't hear each other.
 #ifndef RAGTIME_TESTS_FAKE_HOST_H
 #define RAGTIME_TESTS_FAKE_HOST_H
 
@@ -140,6 +149,11 @@ public:
     // How far off this host's bursts land as the others hear them, Hz:
     // their REF lines' offset.
     void setOffsetHz(double hz) { offsetHz_ = hz; }
+    // A KISS modem that isn't Data2G, with frames of this many bytes.
+    void setPlainKiss(int frameBytes);
+    bool plainKiss() const { return plain_; }
+    // KISS commands 0x02 (KISS P) a plain host sent on the air as data.
+    size_t strayKeyings() const { return strayKeyings_; }
     // A Hand waits to go, or this host's window is armed or open.
     bool handWaiting() const { return handOut_.has_value(); }
     bool handListening() const { return window_.has_value(); }
@@ -334,6 +348,10 @@ private:
         std::vector<Landed> heard;
     };
     std::optional<Window> window_;
+
+    bool plain_ = false;
+    int plainFrameBytes_ = 0;
+    size_t strayKeyings_ = 0;
 
     bool reportsSnr_ = false;
     double signalDb_ = 0.0;

@@ -68,7 +68,7 @@ Python host needs only numpy and scipy; torch is for training.
 | `CLEANTXBUFFER [n]` | `CLEANTXBUFFER OK a b c` / `LATE` / `BUFFEREMPTY` / `FAILED` | Then `CLEANTXBUFFER SETTLED a b c [UNKNOWN]` (PROTOCOL.md, "Cuts") |
 | `SN` | `SN snr` | The session partner's last burst, pilot S/N in 2500 Hz. `WRONG` before one |
 | `VERSION` | `VERSION Data2G x.y.z` | |
-| `BCAST OPEN D2G FROM call` | `BCAST PORT n` | A KISS port for the group, each burst naming the sender |
+| `BCAST OPEN D2G FROM call` | `BCAST PORT n` | A KISS port for the group, each burst naming the sender. Only data2g-host has groups: another modem on the same ports answers `WRONG` (below) |
 | `BCAST MODE n mode` | `OK` / `WRONG` | The port's transmit mode (below) |
 | `MODES` | `MODE ...` lines, then `OK` | `MODE name width-Hz bytes-per-codeword max-codewords seconds-at-1 seconds-at-max`, narrowest first. Since PR #186, `CHANNELS awgn mpg mpp mpd` and one `THRESHOLD name dB...` per mode (same order, `-` for never reached) follow before `OK` |
 
@@ -80,6 +80,15 @@ any burst the host keys, our session ACK bursts in `ack-*` modes
 included, so a client takes the session's gear from the others;
 `data2g/host.py` at 859724a),
 `IAMALIVE` (every 60 s).
+
+A modem that isn't Data2G but takes VARA-style commands and KISS on
+the same ports (Mercury, for one) answers `DATA2G ON` and `BCAST OPEN`
+with `WRONG`. Ragtime then sends no KISS commands (Mercury reads KISS
+command `0x02`, KISS P, as VARA's raw data and keys the radio with it)
+and broadcasts on port 0 with KISS without extensions instead
+(`HostLink::plainKiss`, PROTOCOL.md "KISS without extensions"). A ragchew works there as here, over the
+command and data ports. data2g-host never refuses `BCAST OPEN`, so
+nothing changes on it.
 
 Broadcast statuses reach a client only once it has sent a `BCAST`
 command:
@@ -262,7 +271,7 @@ design is in Data2G's `docs/hand-burst.md`, the commands in `docs/arq.md`
   KISS frames it belongs to, so SETHARDWARE `REFS ON` on the KISS port
   (`C0 06 "REFS ON" C0`, per connection) has the same line come there as
   a REF frame (SETHARDWARE, subcommand `0x11`, then the text) ahead of
-  that burst's frames. `HostLink` sends `REFS ON` as the ports come up,
+  that burst's frames. `HostLink` sends `REFS ON` once `BCAST PORT` comes,
   and each `Heard` frame carries its burst's reference; a host from
   before the PR logs a warning and ignores it.
 - **`HAND SEND ref tag d channel hex16`.** Answers burst `ref` with a
