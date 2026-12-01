@@ -1050,6 +1050,12 @@ bool HostLink::canListen(double delayS, int tag, const std::vector<int>& channel
            && std::none_of(bursts_.begin(), bursts_.end(), [](const Burst& b) { return b.listen.has_value(); });
 }
 
+bool HostLink::windowBusy() const
+{
+    return listenAsked_ || window_.has_value()
+           || std::any_of(bursts_.begin(), bursts_.end(), [](const Burst& b) { return b.listen.has_value(); });
+}
+
 bool HostLink::handListen(uint64_t burstId, double delayS, int tag, const std::vector<int>& channels,
                           uint64_t nowMs)
 {

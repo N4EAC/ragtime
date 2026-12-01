@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "ragtime/link/Data2GLink.h"
 #include "ragtime/plugin/Room.h"
 #include "ragtime/protocol/Fields.h"
 
@@ -74,6 +75,9 @@ const char* reasonName(Reason reason)
     case Reason::NotSent: return "not_sent";
     case Reason::Stopped: return "stopped";
     case Reason::NoSeals: return "no_seals";
+    case Reason::NoHands: return "no_hands";
+    case Reason::HandsUnavailable: return "hands_unavailable";
+    case Reason::BadHands: return "bad_hands";
     }
     return "";
 }
@@ -99,6 +103,7 @@ Retry retryFor(Reason reason)
     case Reason::NoSession:
     case Reason::SessionEnded:
     case Reason::Held:
+    case Reason::HandsUnavailable:
     case Reason::NotSent: return Retry::WhenReady;
     default: return Retry::No;
     }
@@ -131,6 +136,11 @@ bool validCall(const std::string& call)
 
 } // namespace
 
+double handsWindowSeconds(const HandsAsk& ask)
+{
+    return ask.delayS + link::HAND_SECONDS + 2.0 * link::HAND_SEARCH_S;
+}
+
 Outbox::Outbox(Limits limits) : limits_(limits), roomBroadcast_(MIN_BROADCAST_ROOM), roomSession_(SESSION_ROOM)
 {
 }
@@ -159,9 +169,11 @@ bool Outbox::operatorPresent(uint64_t nowMs) const
 
 double Outbox::costOf(const Send& send) const
 {
-    size_t bytes = roomTaken(send.data.size(), send.notice) + RECORD_OVERHEAD;
-    if (airtime_) return std::max(0.0, airtime_(bytes));
-    return (double)bytes;
+    size_t bytes = roomTaken(send.data.size(), send.notice, send.hands.has_value()) + RECORD_OVERHEAD;
+    // A Hand window holds the channel as long as its burst does.
+    double window = send.hands ? handsWindowSeconds(*send.hands) : 0.0;
+    if (airtime_) return std::max(0.0, airtime_(bytes)) + window;
+    return (double)bytes + window;
 }
 
 double Outbox::bytesPerSecond() const
@@ -275,7 +287,7 @@ Submitted Outbox::submit(Send send, const Conditions& now, uint64_t nowMs)
     };
     size_t room = send.path == Path::Session ? roomSession_ : roomBroadcast_;
     if (!validNotice(send.notice)) return refuse(Reason::BadNotice);
-    if (roomTaken(send.data.size(), send.notice) > room) return refuse(Reason::TooBig);
+    if (roomTaken(send.data.size(), send.notice, send.hands.has_value()) > room) return refuse(Reason::TooBig);
     if (send.data.empty() && send.notice.empty()) return refuse(Reason::TooBig);
     if (!send.to.empty() && !validCall(send.to)) return refuse(Reason::BadTo);
     if (now.callsign.empty() || !now.hostUp) return refuse(Reason::HostDown);
@@ -286,6 +298,19 @@ Submitted Outbox::submit(Send send, const Conditions& now, uint64_t nowMs)
     }
     // A ragchew's stream is reliable already: no seal there.
     if (send.path == Path::Session) send.sealed = false;
+    if (send.hands)
+    {
+        // A window is for one burst on D2G: never in a ragchew, never
+        // sealed (a repair would come long after), never riding.
+        const HandsAsk& h = *send.hands;
+        if (send.path == Path::Session || send.sealed) return refuse(Reason::BadHands);
+        if (!(h.delayS >= HANDS_DELAY_MIN_S && h.delayS <= HANDS_DELAY_MAX_S)) return refuse(Reason::BadHands);
+        if (h.channels != 0 && h.channels != 8 && h.channels != 20 && h.channels != 40)
+            return refuse(Reason::BadHands);
+        if (!hands_) return refuse(Reason::NoHands);
+        if (!now.handsHere) return refuse(Reason::HandsUnavailable);
+        send.rideS = 0;
+    }
     if (send.sealed && !seals_) return refuse(Reason::NoSeals);
     if (send.path == Path::Session || send.sealed) send.rideS = 0;
     send.rideS = std::min(send.rideS, MAX_RIDE_S);
@@ -309,7 +334,7 @@ Submitted Outbox::submit(Send send, const Conditions& now, uint64_t nowMs)
     return out;
 }
 
-std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs, bool riding)
+std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs, bool riding, bool handsFree)
 {
     prune(nowMs);
     std::vector<Release> out;
@@ -365,6 +390,21 @@ std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs, bool
             queue(e, block.why, block.held, block.afterS, nowMs);
             continue;
         }
+        if (e.send.hands)
+        {
+            // Its own burst, once the station's one window is free: a
+            // roll call's, a seal's or another plugin's may be open.
+            if (riding)
+            {
+                queue(e, QueuedWhy::Channel, Hold::None, 0.0, nowMs);
+                continue;
+            }
+            if (!handsFree || !now.handsHere)
+            {
+                blockWith(QueuedWhy::Channel, Hold::None, 0.0);
+                continue;
+            }
+        }
         if (session)
         {
             if (now.sessionBusy)
@@ -396,6 +436,7 @@ std::vector<Release> Outbox::release(const Conditions& now, uint64_t nowMs, bool
             }
         }
         e.withHost = true;
+        if (e.send.hands) handsFree = false;
         queue(e, QueuedWhy::Channel, Hold::None, 0.0, nowMs);
         Release r;
         r.id = e.id;

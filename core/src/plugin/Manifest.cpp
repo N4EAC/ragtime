@@ -139,6 +139,15 @@ bool parseManifest(const std::string& text, Manifest& out, std::string& error)
         }
         m.seals = seals->boolean;
     }
+    if (const json::Value* hands = v.member("hands"))
+    {
+        if (!hands->isBool())
+        {
+            error = "plugin.json's \"hands\" must be true or false";
+            return false;
+        }
+        m.hands = hands->boolean;
+    }
     out = std::move(m);
     return true;
 }

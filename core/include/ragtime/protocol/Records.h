@@ -383,6 +383,16 @@ constexpr size_t MAX_APP_NOTICE = 48;
 constexpr uint16_t APP_NONE = 0;
 constexpr uint16_t APP_RESERVED = 0xFFFF;
 
+// An App record's Hand window (docs/PROTOCOL.md, "Plugins' Hands"): its
+// sender listens for Hands delay after the burst, over the first so many
+// channels, and the plugins that heard it may answer in them.
+struct AppHands
+{
+    uint16_t round = 0;             // the sender's own number for it, never 0
+    uint8_t delayTenths = 50;       // the Hands go this long after the burst ends, in 0.1 s
+    uint8_t channels = 40;          // the window's channels, the first so many (8, 20 or 40)
+};
+
 struct App
 {
     uint16_t app = APP_NONE;    // never APP_NONE or APP_RESERVED
@@ -390,6 +400,7 @@ struct App
     std::string notice;         // words shown to people, at most MAX_APP_NOTICE bytes, or empty
     bool start = false;         // a receiver with the plugin, not running, starts it
     bool sealed = false;        // an item: numbered, sealed and repaired
+    std::optional<AppHands> hands;  // a Hand window after its burst (never sealed)
     std::vector<uint8_t> data;  // the plugin's bytes, any length
 };
 

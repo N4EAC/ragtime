@@ -617,6 +617,16 @@ void setPluginSeals(const std::string& id, bool seals)
     saveBool(pluginKey(id, "Seals").c_str(), seals);
 }
 
+bool pluginHands(const std::string& id)
+{
+    return loadBool(pluginKey(id, "Hands").c_str(), true);
+}
+
+void setPluginHands(const std::string& id, bool hands)
+{
+    saveBool(pluginKey(id, "Hands").c_str(), hands);
+}
+
 std::string spellingWordsPath()
 {
     if (!configPath.empty()) return configPath + ".words.txt";

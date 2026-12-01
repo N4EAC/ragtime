@@ -76,6 +76,7 @@ Result:
 | `locator` | string | This station's Maidenhead locator, 4 or 6 characters, or empty |
 | `max_data` | object | `broadcast` and `session`: the most bytes of `data` one `send` may carry on each path (below) |
 | `seals` | boolean | Whether it may send sealed (Sealed sends, below): its manifest asks for seals and the operator lets it |
+| `hands` | boolean | Whether it may use Hands (Hands, below): its manifest asks for them and the operator lets it |
 | `tabs` | boolean | Whether this Ragtime shows plugins' tabs (Tabs, below). A Ragtime without them leaves it out |
 | `cards` | boolean | Whether this Ragtime shows cards in chat (`chat.card`, below). A Ragtime without them leaves it out |
 | `theme` | object | Light or dark, and the theme's colours (Light and dark, below) |
@@ -114,6 +115,7 @@ Params:
 | `start` | boolean, optional | Ask a Ragtime that has this plugin, but not running, to start it for this message (it holds the message for up to 2 minutes while it starts). Default false |
 | `sealed` | boolean, optional | On D2G, seal it: stations that miss it ask for it again, as for a sealed chat line (Sealed sends, below). Ignored in a ragchew, whose stream is reliable. Default false |
 | `ride_s` | number, optional | On D2G and unsealed only: it may wait up to this many seconds (0 to 600) for a burst that goes anyway, and rides in it (Riding along, below). Ignored in a ragchew and when sealed. Default 0 |
+| `hands` | object, optional | On D2G and unsealed only: open a Hand window after its burst, which the stations that hear it may answer (Hands, below). `delay_s`, 3 to 20 (default 5), and `channels`, 8, 20 or 40 (default all this station has). It takes 4 bytes of `max_data` and goes in a burst of its own, never riding |
 
 The result says Ragtime took it, or why not:
 
@@ -149,9 +151,9 @@ lost with the ragchew; the `session` event that ends it says so.
 
 | `retry` | Meaning |
 | --- | --- |
-| `"no"` | Not as it is: the message itself is wrong (`too_big`, `bad_to`, `bad_notice`, `bad_app`, `no_seals`) |
+| `"no"` | Not as it is: the message itself is wrong (`too_big`, `bad_to`, `bad_notice`, `bad_app`, `no_seals`, `no_hands`, `bad_hands`) |
 | `"after"` | Wait `after_s` seconds, then try (`budget`, `queue_full`) |
-| `"when_ready"` | Wait for a `transport` notification that says the path is ready, then try (`host_down`, `no_session`, `session_ended`, `held`, `not_sent`) |
+| `"when_ready"` | Wait for a `transport` notification that says the path is ready, then try (`host_down`, `no_session`, `session_ended`, `held`, `not_sent`, `hands_unavailable`) |
 
 `reason` is one of:
 
@@ -170,6 +172,9 @@ lost with the ragchew; the `session` event that ends it says so.
 | `not_sent` | data2g-host didn't send it: it dropped the frame, or the burst waited 2 minutes |
 | `stopped` | The plugin is being turned off |
 | `no_seals` | Sent sealed, and this plugin may not seal: its manifest doesn't ask for seals, or the operator unticked May seal. Send it unsealed, or not at all |
+| `no_hands` | Asked for a Hand window, and this plugin may not use Hands: its manifest doesn't ask for them, or the operator unticked May raise hands |
+| `bad_hands` | Asked for a Hand window in a ragchew, sealed, or with a `delay_s` or `channels` out of range |
+| `hands_unavailable` | Asked for a Hand window, and data2g-host hasn't shown it does Hands (no Hand reference heard yet, or a KISS modem without extensions), or no channel could be had |
 
 ### Why sending is held
 
@@ -270,6 +275,104 @@ and each repair round is more. So:
   moves, a poll's votes). A chat-like plugin should leave it off, as
   chat seals are off by default.
 
+## Hands
+
+A plugin may ask the stations that hear a message to answer it by Hand,
+all at once, in the same few seconds: Data2G's show of hands, as Request
+roll call uses it (PROTOCOL.md, "Roll calls" and "Plugins' Hands"). Each
+Hand carries the answering station's callsign and 32 bits of its
+plugin's own. It is for questions with many short answers:
+
+- **Finding a match** (Tyler's Radio Arcade): "who wants a game, and
+  which?" A send lists the games this station wants; every station whose
+  operator wants one of them raises a Hand whose value says which (a bit
+  for each game, say). The asker then invites one of them by name.
+- **A poll** (voting): a send carries the question and the answers;
+  each station that votes raises a Hand whose value is its answer. The
+  poller can ask again in rounds until a closing time, each round's
+  message listing (in its own bytes) the voters already counted, so
+  they stay quiet and the others have the channels.
+
+A Hand is never a message: 32 bits is all it says, nothing in it is
+sealed or repaired, and Hands in one channel at once usually all fail.
+A plugin that needs more asks the station that raised its Hand, by name.
+
+**Opening a window.** `send` with `hands` (D2G, unsealed) puts a window
+in the App record: a `round` of Ragtime's own, the delay after the
+burst at which the Hands go, and the channels. Ragtime arms the host
+before the burst can go and sends the record in a burst of its own,
+once the station's one window is free (a roll call's, a seal round's
+and other plugins' come first; `queued`, `why: "channel"`, meanwhile).
+The window holds the channel for its delay, the Hand and the search
+either side, about `delay_s` + 12 s, and that time counts against the
+plugin's airtime budget beside the burst's. A longer delay gives
+plugins more time to decide; a shorter one takes less of the net's
+time. Fewer channels suit a net with few stations (and a host on the
+500 Hz setting has only 8).
+
+**Answering one.** A `message` with a window has `hands`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `round` | number | The window's round, for `hands.raise` |
+| `delay_s` | number | The Hands go this long after its burst |
+| `channels` | number | The window's channels |
+| `can_raise` | boolean | Whether this station may answer it |
+| `raise_within_s` | number, when it can | Answer within this long of `heard`, or it is too late: the delay less a second |
+| `why` | string, when it can't | `no_hands` (this plugin may not use Hands) or `no_reference` (the host gave its burst no Hand reference) |
+
+`hands.raise` (request) answers it: `from` (the window's sender),
+`round` and `value`, a whole number from 0 to 4,294,967,295. Ragtime
+packs the value with this station's callsign, picks its channel, and
+gives the host the Hand to send `delay_s` after the burst. The result
+is `{"state": "waiting", "channel": n}`, or `{"state": "refused",
+"reason": ...}`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `no_hands` | This plugin may not use Hands |
+| `no_window` | No window from that sender and round was heard |
+| `raised` | This station answered that window already: one Hand a window |
+| `too_late` | Past `raise_within_s` |
+| `no_reference` | The host gave the burst no Hand reference, so no Hand can answer it |
+| `busy` | Another Hand of this station's waits to go (a roll call's answer, a repair request, another plugin's): the host sends one at a time |
+| `in_ragchew` | A ragchew is up: Hands are for the net |
+| `held` | Sending is held (paused, the SWR trip, the plugin's sending off) |
+| `no_callsign` | This station has no callsign set |
+| `hands_unavailable`, `host` | The host has no Hand channels, or didn't take the Hand |
+
+Then `hands.raised` (notification) says how it went: `from`, `round`,
+`channel` and `state`, `sent` (it went), `dropped` (the host gave up:
+the burst it answers was never heard to end) or `refused` (the host
+refused it, the slot already past).
+
+**Hands heard.** In a window of ours, each Hand heard comes as
+`hands.heard` (notification):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | The send that opened the window |
+| `round` | number | Its round |
+| `from` | string, optional | The station that raised it |
+| `hash` | number, optional | In place of `from`, for a callsign too long for a Hand that Ragtime hasn't heard in full: its 22-bit hash (PROTOCOL.md, "Roll calls") |
+| `value` | number | The plugin's 32 bits |
+| `snr` | number, optional | The S/N the host heard the Hand at |
+| `channel` | number | The channel it came in |
+| `late_ms` | number | How late it started, by the host's clock |
+
+Ragtime drops a Hand in the wrong channel for its call (a false
+decode), our own call's, and a second from one call: each station
+counts once a window. Then `hands.end` (notification): `id`, `round`,
+`heard` (how many came), `short_ms` when our own burst ran into the
+window's head, and `outcome`: `done`, `no_window` (the host refused the
+window, so the record went without one), `lost` (the host gave up on
+it) or `not_sent`.
+
+**Permission.** Only a plugin whose manifest says `"hands": true` may
+use Hands, and the operator can untick May raise hands for it in
+Settings > Plugins (ticked when the manifest asks). `hello`'s result and
+`limits` say whether it may.
+
 ## Hearing: `message`
 
 A notification for every App record with this plugin's app number that
@@ -290,6 +393,7 @@ Ragtime hears, on D2G or in a ragchew, whoever it is addressed to:
 | `heard` | number | When Ragtime heard it |
 | `snr` | number, optional | The burst's S/N in dB (D2G, from a host that reports it), or the partner's last (ragchew) |
 | `locator` | string, optional | The sender's locator, if Ragtime knows it |
+| `hands` | object, optional | Its Hand window, when its sender opened one (Hands, below): `round`, `delay_s`, `channels`, `can_raise`, and `raise_within_s` when it can or `why` when it can't |
 
 Ragtime never reads or changes the bytes. It hands over each record once:
 the same record heard twice on D2G (the same sender, sequence number,
@@ -315,8 +419,8 @@ the same object at any time.
 | `budget.window_s` | number | The window, in seconds |
 | `budget.bytes_per_s` | number, optional | Bytes a second on D2G at the gear in use, from the mode's airtime: what a plugin can weigh a long send by (Telautograph answers a request by itself under 10 s of it). A burst's own cost is on top, so a short send takes longer than this says. Missing when no mode is known |
 
-`limits` is a notification with a new `max_data` and `seals`, as
-`hello`'s result gives them, when either changes.
+`limits` is a notification with a new `max_data`, `seals` and `hands`,
+as `hello`'s result gives them, when any changes.
 
 ## This station: `station`
 
@@ -757,6 +861,7 @@ each one in Settings > Plugins. A new one starts switched off.
 | `uses` | What it does, shown in Settings: `broadcast`, `session`, `menu`, `tabs` |
 | `url` | Where people can get it, shown with notices on a Ragtime without it |
 | `seals` | `true` if it sends some messages sealed (Sealed sends). Optional, default `false`: a sealed send from a plugin without it is refused |
+| `hands` | `true` if it opens or answers Hand windows (Hands). Optional, default `false`: a window or a Hand from a plugin without it is refused |
 
 Settings > Plugins' **Install plugin...** takes a plugin's `plugin.json`,
 or a zip holding the plugin (at its top, or in the one folder there),
@@ -823,8 +928,8 @@ installs one), or put `plugins/python` on `PYTHONPATH`.
 
 - `Plugin(app, name, version, max_data, commit)` says hello (with
   `commit` when given), answers pings and `shutdown`, keeps what Ragtime
-  last said (`call`, `locator`, `max_data`, `seals`, `transport`,
-  `partner`), and
+  last said (`call`, `locator`, `max_data`, `seals`, `hands`,
+  `transport`, `partner`), and
   turns each notification into a call to the plugin's handlers.
 - `FakeRagtime` is Ragtime's end in memory, for the plugin's own tests:
   no Ragtime, no radio and no process.
@@ -856,7 +961,7 @@ The handlers, each a decorator (several may share one event):
 | Handler | Called with | When |
 | --- | --- | --- |
 | `on_ready` | | `hello` is answered: the plugin may send |
-| `on_message` | a `Message`: `path`, `sender`, `to`, `for_me`, `data` (bytes), `notice`, `start`, `sealed`, `repaired`, `time`, `heard`, `snr`, `locator` | `message` |
+| `on_message` | a `Message`: `path`, `sender`, `to`, `for_me`, `data` (bytes), `notice`, `start`, `sealed`, `repaired`, `time`, `heard`, `snr`, `locator`, and `hands`, a `HandsWindow` (`round`, `delay_s`, `channels`, `can_raise`, `raise_within_s`, `why`) or None | `message` |
 | `on_transport` | a `Transport`: `host_up`, `broadcast_ready`, `broadcast_held`, `mode`, `session_up`, `partner`, `session_ready`, `session_held`, `seconds_left`, `window_s`, `bytes_per_s`, and `ready(path)`, `held(path)` | `transport` |
 | `on_session` | `state`, `partner`, the params | `session` |
 | `on_menu` | `item`, `call`, `source` | `menu.invoked` |
@@ -864,7 +969,10 @@ The handlers, each a decorator (several may share one event):
 | `on_notice_opened` | a `Message` as `on_message` gives, with `ours` | `notice.opened`: show what the notice is about |
 | `on_card_clicked` | `tab`, `id`, `button` (`""` for the picture) | `card.clicked` |
 | `on_station` | `call`, `locator` | `station` |
-| `on_limits` | the new `max_data` (and `seals` has been set) | `limits` |
+| `on_limits` | the new `max_data` (and `seals` and `hands` have been set) | `limits` |
+| `on_hand` | a `Hand`: `sender` (None when only `hash` came), `hash`, `value`, `snr`, `channel`, `late_ms`, `round`, and `outgoing`, the send whose window it was | `hands.heard` |
+| `on_hands_end` | the `Outgoing` whose window ended, with `hands_outcome`, `hands_heard` and `hands_short_ms` | `hands.end` |
+| `on_hand_raised` | a `RaisedHand` (below), once it is done | `hands.raised`, or a refusal |
 | `on_theme` | a `Theme`: `dark`, `window`, `text`, `face`, `face_text`, `grey`, `highlight`, `highlight_text`; also `plugin.theme` | `theme.changed` |
 | `on_shutdown` | | `shutdown`, or stdin closed |
 | `on_paint` | a `Canvas` (below), with the theme it was asked in as `canvas.theme` | `tab.paint`: draw on it, and the ops are the answer |
@@ -874,14 +982,23 @@ The handlers, each a decorator (several may share one event):
 | `on_tab_closed` | `tab` | `tab.closed` |
 
 `send(data, path="broadcast", to=None, notice=None, start=False,
-on_state=None, sealed=False, ride_s=0)` returns an `Outgoing`, whose `state` follows the
+on_state=None, sealed=False, ride_s=0, hands=None, on_hand=None,
+on_hands_end=None)` returns an `Outgoing`, whose `state` follows the
 message ("sending" until Ragtime answers, then the states above), with
 `why`, `held`, `reason`, `retry`, `after_s`, `time` and `made` as the last
 `send.state` gave them, `gone` once it is on the air, `lost` when a
 ragchew ended with it undelivered, and `done` when nothing more will
 happen to it (for a sealed one, once it is `sealed`). `on_state(outgoing)`
-is called at each change. `room(path,
-notice)` says how many bytes of data fit with a notice. The other
+is called at each change. `hands=True`, or `{"delay_s": ..., "channels":
+...}`, opens a Hand window after it: `on_hand(hand)` gets each Hand heard
+in it (as `on_hand` handlers do), and `on_hands_end(outgoing)` its end;
+the `Outgoing` keeps `round`, `hands_heard` and `hands_outcome`.
+`raise_hand(message, value, on_state=None)` answers a heard message's
+window (or `raise_hand(sender, value, round=n)`), and returns a
+`RaisedHand`: `sender`, `round`, `value`, `state` ("asking", "waiting",
+then "sent", "dropped" or "refused"), `channel`, `reason` and `done`,
+with `on_state(raised)` at each change. `room(path, notice, hands)` says
+how many bytes of data fit with a notice (and a window). The other
 requests are `set_menu(items)`, `set_menu_for(call, items)`,
 `note(text, tab, call)`, `card(text, tab, id, call, picture,
 background, buttons)` (`picture` a `Canvas` from `card_canvas(width,
@@ -989,7 +1106,16 @@ that theme), `chat_line()` (the operator sends a chat line on D2G, and
 what waits to ride along goes with it; a rider whose time is up goes
 alone), `lose_next` (the pair misses
 the next messages; a sealed one reaches it repaired at its seal), `ping`
-and `shutdown`. `FakeRagtime(seals=True)` lets the plugin seal. Nothing moves by
+and `shutdown`. `FakeRagtime(seals=True)` lets the plugin seal.
+`FakeRagtime(hands=True)` lets it use Hands (`set_hands`; `hands_here=False`
+plays a host without them): a window goes alone, one at a time, and
+ends `delay_s` + 11.76 s after its burst or at `end_window(outcome)`; a
+paired fake hears it, and a Hand its plugin raises goes `delay_s` after
+the burst and comes to ours in the window. `hand(sender, value, snr,
+hash)` plays a third station's Hand in our open window, `hear(...,
+hands={"round", "delay_s", "channels"})` a third station's window,
+`drop_hand()` the host giving up on our Hand, and `raised` lists the
+Hands of ours that went. Nothing moves by
 itself: `pump()` lets both ends handle what waits, and `advance(seconds)`
 moves the fake's clock, which the plugin's timers run on. `pair(a, b)`
 joins two fakes as two stations: what one transmits, the other hears.
@@ -1051,6 +1177,5 @@ tic-tac-toe (above) against anyone who invites it, and with
 ## Coming later
 
 These are planned as additions to version 1, so a plugin written now
-keeps working: layers on Globus, Hands (roll calls for an app, with
-Ragtime timing the window), and the piece the whiteboard plugin still
-needs, a pick on the globe.
+keeps working: layers on Globus, and the piece the whiteboard plugin
+still needs, a pick on the globe.

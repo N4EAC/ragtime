@@ -103,6 +103,30 @@ struct Card
     bool update = false;            // it replaces a card shown before under its id
 };
 
+// A Hand window an App record heard came with (docs/PLUGINS.md, "Hands"):
+// its plugin may answer with hands.raise until raiseWithinS have passed.
+struct HeardHands
+{
+    uint16_t round = 0;
+    double delayS = 0.0;
+    int channels = 0;
+    double raiseWithinS = 0.0;      // from when it was heard
+    std::string cannot;             // why no Hand can be raised for it, "" when one can
+};
+
+// A Hand heard in a window of ours.
+struct HandHeard
+{
+    uint64_t id = 0;                // the send that asked for the window
+    uint16_t round = 0;
+    std::string call;               // empty when only the hash came, with hash set
+    std::optional<uint32_t> hash;
+    uint32_t value = 0;
+    std::optional<double> snr;
+    int channel = 0;
+    int lateMs = 0;
+};
+
 // An App record for this plugin, heard.
 struct Heard
 {
@@ -113,6 +137,7 @@ struct Heard
     std::optional<double> snr;
     std::string locator;            // the sender's, when known
     bool repaired = false;          // rebuilt from a seal's repairs, not heard as sent
+    std::optional<HeardHands> hands;
 };
 
 class Link
@@ -151,6 +176,9 @@ public:
         std::function<void(uint64_t token, const std::string& tab, const Form& form)> ask;
         std::function<void(uint64_t token, const std::string& tab, const std::vector<PopupItem>& items)> popup;
         std::function<void()> bell;
+        // hands.raise: a Hand answering from's window round with value.
+        // "" when it waits with the host (channel set), else why not.
+        std::function<std::string(const std::string& from, uint16_t round, uint32_t value, int& channel)> raiseHand;
         // Each text's width and height in pixels in this font, as the
         // paint would draw it.
         std::function<std::vector<std::pair<double, double>>(const FontSpec& font, const std::vector<std::string>& texts)>
@@ -197,11 +225,22 @@ public:
     // hello's answer and in limits.
     void setSeals(bool may);
     bool seals() const { return outbox_.seals(); }
+    // Whether it may use Hands: its manifest asks ("hands": true) and the
+    // operator lets it (Settings > Plugins). Told as seals is.
+    void setHands(bool may);
+    bool hands() const { return outbox_.hands(); }
 
     // A line from the plugin's stdout, without its newline.
     void onLine(const std::string& line, uint64_t nowMs);
 
     void heard(const Heard& heard, uint64_t nowMs);
+    // Hands (docs/PLUGINS.md, "Hands"): one heard in a window of ours; the
+    // window over ("done", "no_window", "lost", "not_sent") with how many
+    // were heard and how much of its head our own burst cut off; and how a
+    // Hand of ours went ("sent", "dropped", "refused").
+    void handHeard(const HandHeard& hand);
+    void handsEnded(uint64_t id, uint16_t round, const std::string& outcome, size_t heard, int shortMs);
+    void handRaised(const std::string& from, uint16_t round, const std::string& state, int channel);
     void sessionStarted(const std::string& partner, std::optional<bool> hasApp);
     void sessionEnded(const std::string& partner, const std::string& reason);
     void menuInvoked(const std::string& item, const std::string& call, const std::string& from, uint64_t nowMs);
@@ -242,7 +281,8 @@ public:
 
     // The messages that may go now: the app makes App records of them and
     // hands them to its chat, then reports back below.
-    std::vector<Release> release(uint64_t nowMs, bool riding = false);
+    // handsFree: a Hand window could be had now (Outbox::release).
+    std::vector<Release> release(uint64_t nowMs, bool riding = false, bool handsFree = false);
     // madeS is the record's header time (what the far end's `message`
     // says as `time`), or 0 if unknown.
     void transmitted(uint64_t id, uint32_t timeS, uint32_t madeS = 0);
@@ -268,6 +308,7 @@ private:
     void chatCard(const Message& m, uint64_t nowMs);
     void showCard(Card card, uint64_t nowMs);
     void requestCall(const Message& m);
+    void raiseHand(const Message& m, uint64_t nowMs);
     // tab.*: answered when a request; a notification that can't be done
     // is noted as the problem.
     void tabMethod(const Message& m, uint64_t nowMs, bool isRequest);

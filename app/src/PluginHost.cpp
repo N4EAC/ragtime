@@ -213,6 +213,7 @@ void PluginHost::scan()
             p->on = dev || pluginOn(p->manifest.id);
             p->sends = dev || pluginSends(p->manifest.id);
             p->seals = dev || pluginSeals(p->manifest.id);
+            p->hands = dev || pluginHands(p->manifest.id);
             p->state = p->on ? State::Waiting : State::Off;
         }
         plugins_.push_back(std::move(p));
@@ -286,6 +287,16 @@ void PluginHost::setSeals(const std::string& id, bool seals)
     if (hooks_.changed) hooks_.changed();
 }
 
+void PluginHost::setHands(const std::string& id, bool hands)
+{
+    Plugin* p = find(id);
+    if (p == nullptr) return;
+    p->hands = hands;
+    if (!p->dev) setPluginHands(id, hands);
+    if (p->link) p->link->setHands(hands);
+    if (hooks_.changed) hooks_.changed();
+}
+
 void PluginHost::restart(const std::string& id)
 {
     Plugin* p = find(id);
@@ -312,6 +323,11 @@ plugin::Link::Callbacks PluginHost::callbacksFor(Plugin& p)
         std::string line = (pp->manifest.name.empty() ? pp->manifest.id : pp->manifest.name) + " asks"
                            + (why.empty() ? std::string() : ": " + why);
         return hooks_.requestCall ? hooks_.requestCall(call, line) : std::string("busy");
+    };
+    cb.raiseHand = [this, pp](const std::string& from, uint16_t round, uint32_t value, int& channel) {
+        if (!pp->link) return std::string("hands_unavailable");
+        if (!pp->sends) return std::string("held");
+        return board_.raise(pp->link.get(), from, round, value, HostConnection::nowMs(), channel);
     };
     cb.chatNote = [this, pp](const std::string& tab, const std::string& text, const std::string& call) {
         if (hooks_.chatNote) hooks_.chatNote(tab, text, call, pp->manifest.name);
@@ -385,6 +401,7 @@ void PluginHost::start(Plugin& p, const std::string& why)
     p.link->setStation(station_);
     p.link->setTheme(PluginTabs::theme(), 0);
     p.link->setSeals(p.seals);
+    p.link->setHands(p.hands);
     p.process = new PluginProcess(this);
     p.pid = wxExecute(argv.data(), wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE, p.process, &env);
     if (p.pid <= 0)
@@ -713,9 +730,9 @@ void PluginHost::sessionDelivered(uint64_t id)
 }
 
 void PluginHost::heard(plugin::Path path, const protocol::Record& record, std::optional<double> snr,
-                       const std::string& locator, uint64_t nowMs, bool repaired)
+                       const std::string& locator, uint64_t nowMs, bool repaired, std::optional<link::HandRef> ref)
 {
-    board_.heard(path, record, (uint32_t)(nowMs / 1000), snr, locator, nowMs, repaired);
+    board_.heard(path, record, (uint32_t)(nowMs / 1000), snr, locator, nowMs, repaired, ref);
 }
 
 void PluginHost::sessionStarted(const std::string& partner, bool greeted, const std::vector<uint16_t>& theirApps)
