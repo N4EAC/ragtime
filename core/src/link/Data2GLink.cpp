@@ -275,9 +275,17 @@ bool hexDigits(const std::string& text, size_t most)
 
 bool refWords(const std::vector<std::string>& w, HandRef& ref)
 {
-    if (w.size() != 5 || upper(w[0]) != "REF" || !toInt(w[1], ref.id) || ref.id < 1) return false;
-    return toDouble(w[2], ref.endS) && toDouble(w[3], ref.offsetHz) && toDouble(w[4], ref.snr)
-           && std::isfinite(ref.endS) && std::isfinite(ref.offsetHz) && std::isfinite(ref.snr);
+    // REF id end offset snr, then LOST for a burst whose header was heard
+    // but not its data (Data2G since 2026-11-16). Its snr is from power
+    // alone, or "nan" when nothing measured it.
+    if (w.size() != 5 && w.size() != 6) return false;
+    if (upper(w[0]) != "REF" || !toInt(w[1], ref.id) || ref.id < 1) return false;
+    ref.lost = w.size() == 6;
+    if (ref.lost && upper(w[5]) != "LOST") return false;
+    if (!toDouble(w[2], ref.endS) || !toDouble(w[3], ref.offsetHz) || !toDouble(w[4], ref.snr)) return false;
+    if (!std::isfinite(ref.endS) || !std::isfinite(ref.offsetHz)) return false;
+    if (std::isinf(ref.snr)) return false;
+    return true;
 }
 
 } // namespace

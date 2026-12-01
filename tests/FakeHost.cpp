@@ -328,7 +328,7 @@ void FakeHost::onCommand(const std::string& line)
         char* end = nullptr;
         double v = std::strtod(w[1].c_str(), &end);
         bool ok = end != nullptr && *end == '\0' && std::isfinite(v)
-                  && (verb == "TIMEOUT" ? v > 0.0 : v >= -60.0 && v <= 20.0);
+                  && (verb == "TIMEOUT" ? v > 0.0 : v >= -60.0 && v <= 0.0);
         if (ok) value = v;
         reply(ok ? "OK" : "WRONG");
     }

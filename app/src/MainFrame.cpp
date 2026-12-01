@@ -112,6 +112,7 @@ enum
     ID_PLUGINS_SETTINGS,
     ID_CLEAR_SWR_TRIP,
     ID_NARROW,
+    ID_SEAL_CHAT,
     ID_GLOBUS,
     ID_EAR,
     ID_VOICE_DECK,
@@ -546,6 +547,10 @@ void MainFrame::buildMenus()
                      "Lets Ragtime send and key the rig again after the SWR went over 3:1");
     settings->Append(ID_GEARSHIFT, "&Gearshift...\tCtrl+G");
     settings->AppendCheckItem(ID_NARROW, "&500 Hz only\tCtrl+5");
+    settings->AppendCheckItem(ID_SEAL_CHAT, "Seal my broadcast &messages",
+                              "A minute after you stop sending, a seal goes out listing your messages, so a station "
+                              "that missed one can ask for it again. It is a transmission of its own: 10 to 60 s of "
+                              "airtime on a poor link. Files you broadcast are always sealed.");
     settings->AppendSeparator();
     Spelling::get().addMenu(this, settings);
 
@@ -583,6 +588,7 @@ void MainFrame::buildMenus()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { clearSwrTrip(); }, ID_CLEAR_SWR_TRIP);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(rig_ && rig_->swrTripped()); }, ID_CLEAR_SWR_TRIP);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { setNarrow(e.IsChecked()); }, ID_NARROW);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { setSealChat(e.IsChecked()); }, ID_SEAL_CHAT);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { setGlobus(e.IsChecked()); }, ID_GLOBUS);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { setEar(e.IsChecked()); }, ID_EAR);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { setVoiceDeck(e.IsChecked()); }, ID_VOICE_DECK);
@@ -1019,6 +1025,7 @@ void MainFrame::applyPrefs(bool reconnect)
     seals_.setChain(prefs_.callsign, loadSealChain(protocol::normalCallsign(prefs_.callsign)));
     savedSeal_ = seals_.chain().number;
     seals_.setSealText(prefs_.sealChat);
+    GetMenuBar()->Check(ID_SEAL_CHAT, prefs_.sealChat);
     seals_.setSlowResendSeconds(prefs_.slowRepairMinutes * 60.0);
     seals_.setRepairFloor(prefs_.repairFloor);
     seals_.setRepairCapSeconds(prefs_.repairCap ? prefs_.repairCapMinutes * 60.0 : 0.0);
@@ -4417,6 +4424,14 @@ void MainFrame::setNarrow(bool narrow)
     saveGearshift(gearshift_);
     showGear();
     if (host_) host_->flush();
+}
+
+void MainFrame::setSealChat(bool on)
+{
+    prefs_.sealChat = on;
+    saveStationPrefs(prefs_);
+    seals_.setSealText(on);
+    GetMenuBar()->Check(ID_SEAL_CHAT, on);
 }
 
 //-------------------------------------------------------------------------

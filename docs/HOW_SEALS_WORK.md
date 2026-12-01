@@ -45,8 +45,8 @@ and nothing else on the net has that name.
 - **Files are always sealed.** A broadcast file's announce (its name,
   size and whole-file fingerprint) is listed in a seal, and repairs of
   its pieces hang off that seal.
-- **Chat is sealed only if you ask for it**, with Settings, "Seal my
-  broadcast messages". It is off by default. A seal is a transmission of
+- **Chat is sealed only if you ask for it**, with "Seal my broadcast
+  messages" on the Settings menu. It is off by default. A seal is a transmission of
   its own. On a poor path that is not cheap: Andrew measured 350 bytes
   at 30 to 60 s at Data2G's lowest working rungs, and a seal over six
   lines is about 100 bytes. Plain chat must never wait on a seal, so

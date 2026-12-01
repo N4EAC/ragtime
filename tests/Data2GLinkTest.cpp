@@ -251,6 +251,17 @@ void testHands()
     CHECK(parseCommandLine("REF 3 1.0 0.0").type == Type::Other);
     CHECK(parseHandRef("REF 4 10.00 0.0 3.5") && parseHandRef("REF 4 10.00 0.0 3.5")->id == 4);
     CHECK(!parseHandRef("REF 4 nan 0.0 3.5"));
+    CHECK(!parseHandRef("REF 4 10.00 0.0 3.5").value().lost);
+    // A burst whose header was heard and its data lost (Data2G since
+    // 2026-11-16), its S/N from power, or none.
+    e = parseCommandLine("REF 13 4080.50 1.5 -9.0 LOST");
+    CHECK(e.type == Type::Ref && e.handRef.id == 13 && e.handRef.lost && e.handRef.snr == -9.0);
+    std::optional<HandRef> unmeasured = parseHandRef("REF 14 4090.00 0.0 nan LOST");
+    CHECK(unmeasured && unmeasured->lost && std::isnan(unmeasured->snr));
+    CHECK(parseHandRef("REF 15 4091.00 0.0 nan") && !parseHandRef("REF 15 4091.00 0.0 nan")->lost);
+    CHECK(!parseHandRef("REF 16 4092.00 0.0 inf"));
+    CHECK(!parseHandRef("REF 17 4093.00 0.0 -3.0 FOUND"));
+    CHECK(!parseHandRef("REF 18 4094.00 0.0 -3.0 LOST 1"));
 
     e = parseCommandLine("HAND SENT 5");
     CHECK(e.type == Type::HandSent && e.number == 5);

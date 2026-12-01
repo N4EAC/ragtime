@@ -315,6 +315,7 @@ private:
     // (Stations::weakestPath).
     void updatePathSnr(uint64_t nowMs);
     void setNarrow(bool narrow);
+    void setSealChat(bool on);
 
     // The radio: its dial read through rigctld or Hamlib (set only when the
     // operator picks a frequency on it), sending held outside the US data
