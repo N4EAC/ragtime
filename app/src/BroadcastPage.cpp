@@ -213,11 +213,11 @@ void snugButton(wxWindow* button)
 
 // A notice's plugin name after its line, " · Telautograph": a link when
 // its plugin can open it (docs/PLUGINS.md, "notice.opened").
-wxString noteName(const std::string& appName, bool link)
+wxString noteName(const std::string& appName, bool link, bool picked)
 {
     if (appName.empty()) return wxString();
     wxString name = htmlEscape(appName);
-    return wxString::FromUTF8(" \xc2\xb7 ") + (link ? "<a href=\"plugin\">" + name + "</a>" : name);
+    return wxString::FromUTF8(" \xc2\xb7 ") + (link ? htmlLink("plugin", name, picked) : name);
 }
 
 wxString clock(uint64_t ms)
@@ -415,7 +415,8 @@ private:
     {
         wxString font = picked ? wxString() : " color=\"" + htmlColour(secondaryText()) + "\"";
         std::string line = m.from.empty() ? m.text : m.from + " " + m.text;
-        wxString name = noteName(m.appName, m.app != 0 && owner_->noticeOpens_ && owner_->noticeOpens_(m.app));
+        wxString name = noteName(m.appName, m.app != 0 && owner_->noticeOpens_ && owner_->noticeOpens_(m.app),
+                                 picked);
         wxString html;
         html << "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"2\"><tr>"
              << "<td width=\"" << BADGE_ROOM << "\" valign=\"top\"></td>"
