@@ -32,6 +32,7 @@ struct Manifest
     std::vector<std::string> uses;  // "broadcast", "session", "menu"
     std::string url;
     bool seals = false;             // it sends some messages sealed ("seals": true)
+    bool hands = false;             // it asks for Hands and raises them ("hands": true)
 };
 
 // Reads plugin.json's text. False, with a reason for the operator in

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,6 +80,9 @@ enum class Reason
     NotSent,
     Stopped,
     NoSeals,    // sent sealed, and this plugin may not seal
+    NoHands,    // asked for Hands, and this plugin may not use them
+    HandsUnavailable,   // asked for Hands, and this host has none (yet)
+    BadHands,   // asked for Hands in a ragchew, sealed, or with numbers out of range
 };
 
 enum class Retry
@@ -107,6 +111,7 @@ struct Conditions
     bool sessionUp = false;
     std::string partner;
     bool sessionBusy = false;       // the stream is busy with a file and this plugin has had its half
+    bool handsHere = false;         // the host has shown it does Hands (docs/PLUGINS.md, "Hands")
 };
 
 struct Limits
@@ -123,6 +128,23 @@ struct Limits
     uint64_t heldMaxMs = 2 * 60 * 1000;     // held this long, a message is rejected
 };
 
+// A Hand window after a message's burst (docs/PLUGINS.md, "Hands"): the
+// plugins that hear it answer delayS after the burst ends, in the first
+// so many channels (8, 20 or 40; 0 for all this station has).
+constexpr double HANDS_DELAY_MIN_S = 3.0;
+constexpr double HANDS_DELAY_MAX_S = 20.0;
+constexpr double HANDS_DELAY_S = 5.0;
+
+struct HandsAsk
+{
+    double delayS = HANDS_DELAY_S;
+    int channels = 0;
+};
+
+// How long a window holds the channel: the delay, the Hand and the
+// search either side of it.
+double handsWindowSeconds(const HandsAsk& ask);
+
 struct Send
 {
     Path path = Path::Broadcast;
@@ -134,6 +156,8 @@ struct Send
     // D2G only, unsealed: it may wait this long for a burst that goes
     // anyway (a chat line, another plugin's message), then goes alone.
     uint32_t rideS = 0;
+    // D2G only, unsealed: a Hand window after its burst, which goes alone.
+    std::optional<HandsAsk> hands;
 };
 
 // The longest a message may wait to ride along (docs/PLUGINS.md, "ride_s").
@@ -190,6 +214,11 @@ public:
     // the operator lets it. A sealed send is refused (NoSeals) otherwise.
     void setSeals(bool may) { seals_ = may; }
     bool seals() const { return seals_; }
+    // Whether it may use Hands: its manifest asks ("hands": true) and the
+    // operator lets it. A send asking for a window is refused (NoHands)
+    // otherwise.
+    void setHands(bool may) { hands_ = may; }
+    bool hands() const { return hands_; }
 
     // The operator used the plugin (its menu, tab or window).
     void operatorActive(uint64_t nowMs);
@@ -205,7 +234,9 @@ public:
     // here, queued, until transmitted() or failed().
     // riding: a burst goes now anyway, so messages waiting to ride along
     // may go in it too, with no gap of their own.
-    std::vector<Release> release(const Conditions& now, uint64_t nowMs, bool riding = false);
+    // handsFree: a Hand window could be had now. At most one message
+    // asking for one is let go, and never while riding: it goes alone.
+    std::vector<Release> release(const Conditions& now, uint64_t nowMs, bool riding = false, bool handsFree = false);
     void transmitted(uint64_t id, uint32_t timeS, uint32_t madeS = 0);
     void delivered(uint64_t id);
     // A sealed message transmitted on D2G: the seal listing it has gone.
@@ -263,6 +294,7 @@ private:
     size_t roomSession_ = 0;
     std::function<double(size_t)> airtime_;
     bool seals_ = false;
+    bool hands_ = false;
     std::deque<Entry> entries_;
     struct Spent
     {

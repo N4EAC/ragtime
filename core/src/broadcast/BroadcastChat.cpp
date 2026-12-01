@@ -512,12 +512,22 @@ bool BroadcastChat::canCallRoll() const
     return whyNoRollCall().empty();
 }
 
+bool BroadcastChat::rollUnderWay() const
+{
+    return std::any_of(messages_.begin(), messages_.end(), [](const Message& m) {
+        return m.kind == Message::Kind::RollCall && m.ours
+               && (m.roll == Message::Roll::Calling || m.roll == Message::Roll::Listening)
+               && m.state != State::NotSent && m.state != State::Cancelled;
+    });
+}
+
 std::string BroadcastChat::whyNoRollCall() const
 {
     if (settings_.callsign.empty()) return "no callsign set";
     if (link_.plainKiss()) return "this modem has no Hands (KISS without extensions, not data2g-host)";
     if (!link_.handsSeen()) return "data2g-host hasn't shown it does Hands yet (Data2G PR #146)";
     if (link_.handChannels() <= 0) return "no Hand channels";
+    if (pluginWindowOpen()) return "a plugin's Hand window is open";
     for (const Message& m : messages_)
     {
         if (m.kind == Message::Kind::RollCall && m.ours
@@ -604,6 +614,11 @@ void BroadcastChat::answerRollCall(const protocol::Record& record, const protoco
     if (link_.sessionState() != link::HostLink::SessionState::None) return add("we're in a ragchew");
     // The host sends one Hand at a time: a roll call heard while ours for
     // another waits goes unanswered.
+    if (handTo_.empty() && handWaiting())
+    {
+        handNotes_.push_back("Heard " + from + "'s roll call while a plugin's Hand waits to go: one at a time");
+        return add("a plugin's Hand was still waiting to go");
+    }
     if (!handTo_.empty())
     {
         handNotes_.push_back("Heard " + from + "'s roll call while our Hand for " + handTo_
@@ -1081,7 +1096,8 @@ bool BroadcastChat::resend(uint64_t id, const std::string& mode, uint64_t nowMs)
 }
 
 uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
-                                 const std::string& label, std::vector<uint32_t>* seqs)
+                                 const std::string& label, std::vector<uint32_t>* seqs,
+                                 const link::HostLink::HandWindow* window)
 {
     if (seqs != nullptr) seqs->assign(apps.size(), 0);
     if (settings_.callsign.empty() || apps.empty()) return 0;
@@ -1109,7 +1125,7 @@ uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const s
     if (coded == 0) return 0;
     std::vector<std::vector<uint8_t>> frames = packFrames(records);
     if (frames.empty()) return 0;
-    uint64_t burst = broadcast(std::move(frames), mode, nowMs, label);
+    uint64_t burst = broadcast(std::move(frames), mode, nowMs, label, window);
     if (burst != 0 && hello)
     {
         helloSent_ = true;

@@ -197,6 +197,9 @@ void setPluginSends(const std::string& id, bool sends);
 // Whether a plugin whose manifest asks for seals may seal what it sends.
 bool pluginSeals(const std::string& id);
 void setPluginSeals(const std::string& id, bool seals);
+// Whether a plugin whose manifest asks for Hands may use them.
+bool pluginHands(const std::string& id);
+void setPluginHands(const std::string& id, bool hands);
 
 // The spell checker's own words (text::parseWordList): beside the --config
 // file (<config>.words.txt), or appDataDir()/words.txt.

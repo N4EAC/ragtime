@@ -1176,6 +1176,9 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
                 break;
         }
         seals_.onEvent(e, now);
+        // After the seals, which leave a Hand event alone while a plugin's
+        // Hand waits.
+        if (plugins_) plugins_->onHandEvent(e, now);
         broadcastFiles_.onEvent(e, now);
         for (const protocol::Record& r : chat_.onEvent(e, now))
         {
@@ -1193,7 +1196,8 @@ void MainFrame::onHostEvents(const std::vector<Event>& events)
             {
                 const broadcast::Station* s = stations_.find(r.header.callsign);
                 plugins_->heard(plugin::Path::Broadcast, r, s != nullptr ? s->snrDb : std::nullopt,
-                                locatorOf(r.header.callsign), now);
+                                locatorOf(r.header.callsign), now, false,
+                                e.type == Event::Type::Heard ? e.handRef : std::nullopt);
             }
         }
         // Stations that checked in by Hand to our roll call.
@@ -5045,6 +5049,7 @@ void MainFrame::setupPlugins()
         else if (rig_ && rig_->swrTripped())
             c.held = plugin::Hold::SwrTrip;
         c.sessionUp = session_.phase() == session::SessionChat::Phase::Connected;
+        c.handsHere = link_.handsSeen() && !link_.plainKiss() && link_.handChannels() > 0;
         if (c.sessionUp) c.partner = session_.peer();
         return c;
     };
@@ -5121,6 +5126,35 @@ void MainFrame::setupPlugins()
         if (id != 0) host_->flush();
         return id;
     };
+    // Plugins' Hands (docs/PLUGINS.md, "Hands"): one window and one Hand
+    // at a time, shared with roll calls and seal rounds.
+    h.air.listen = [this](const protocol::App& app, const std::string& label, uint64_t now,
+                          const plugin::Switchboard::Air::Window& w) {
+        link::HostLink::HandWindow window;
+        window.delayS = w.delayS;
+        window.tag = w.tag;
+        for (int c = 0; c < w.channels; c++) window.channels.push_back(c);
+        std::vector<uint32_t> seqs;
+        uint64_t burst = chat_.sendApps({app}, broadcastMode(), now, label, &seqs, &window);
+        if (burst != 0) host_->flush();
+        return burst;
+    };
+    h.air.windowFree = [this](uint64_t now) {
+        return link_.handsSeen() && !link_.plainKiss() && link_.handChannels() > 0 && !link_.windowBusy()
+               && !chat_.rollUnderWay() && !seals_.handRoundOpen(now);
+    };
+    h.air.handChannels = [this]() { return link_.handChannels(); };
+    h.air.raise = [this](int ref, int tag, double delayS, int channel, uint64_t payload,
+                         uint64_t now) -> std::string {
+        // As a roll call's answer: none from a ragchew, one at a time.
+        if (link_.sessionState() != link::HostLink::SessionState::None) return "in_ragchew";
+        if (paused_ || held_ || (rig_ && rig_->swrTripped())) return "held";
+        if (chat_.handWaiting() || seals_.handWaiting()) return "busy";
+        if (!link_.handSend(ref, tag, delayS, channel, payload, now)) return "host";
+        host_->flush();
+        return "";
+    };
+    h.air.findCall = [this](uint32_t hash) { return chat_.findCall(hash); };
     h.air.notice = [this](const plugin::Notice& n) {
         uint64_t now = HostConnection::nowMs();
         if (n.path == plugin::Path::Session)
@@ -5136,6 +5170,8 @@ void MainFrame::setupPlugins()
     };
     h.appsChanged = [this]() { pluginAppsChanged(); };
     plugins_ = std::make_unique<PluginHost>(std::move(h));
+    chat_.setPluginHands([this]() { return plugins_ && plugins_->handWaiting(); },
+                         [this]() { return plugins_ && plugins_->windowOpen(); });
     pluginTabs_ = std::make_unique<PluginTabs>(tabs_, [this](const std::string& id) -> plugin::Link* {
         return plugins_ ? plugins_->link(id) : nullptr;
     });

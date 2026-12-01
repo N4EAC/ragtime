@@ -27,11 +27,14 @@ constexpr size_t MAX_NOTICE = protocol::MAX_APP_NOTICE;
 // can't be packed.
 size_t broadcastRoom(const std::string& callsign);
 
-// The bytes a message takes from its room: its data, and its notice with
-// the notice's length byte.
-inline size_t roomTaken(size_t dataBytes, const std::string& notice)
+// A Hand window's fields in the App record: round 2, delay 1, channels 1.
+constexpr size_t HANDS_FIELDS = 4;
+
+// The bytes a message takes from its room: its data, its notice with
+// the notice's length byte, and a Hand window's fields when it asks for one.
+inline size_t roomTaken(size_t dataBytes, const std::string& notice, bool hands = false)
 {
-    return dataBytes + (notice.empty() ? 0 : notice.size() + 1);
+    return dataBytes + (notice.empty() ? 0 : notice.size() + 1) + (hands ? HANDS_FIELDS : 0);
 }
 
 } // namespace ragtime::plugin

@@ -11,6 +11,7 @@
 
 #include <wx/button.h>
 #include <wx/checkbox.h>
+#include <wx/dataview.h>
 #include <wx/dcbuffer.h>
 #include <wx/dcmemory.h>
 #include <wx/dialog.h>
@@ -21,7 +22,6 @@
 #include <wx/mstream.h>
 #include <wx/panel.h>
 #include <wx/listbox.h>
-#include <wx/listctrl.h>
 #include <wx/radiobut.h>
 #include <wx/scrolwin.h>
 #include <wx/settings.h>
@@ -236,34 +236,45 @@ private:
             }
             case Control::Kind::Table:
             {
-                auto* lc = new wxListCtrl(parent_, wxID_ANY, wxDefaultPosition,
-                                          wxSize(-1, parent_->FromDIP(vertical_ ? 160 : 90)),
-                                          wxLC_REPORT | wxLC_SINGLE_SEL);
-                // GTK's table is wx's own, which keeps the colours it was
-                // made with: these follow the light and dark switch.
-                followThemeBackground(lc, wxSYS_COLOUR_LISTBOX);
-                followThemeText(lc, [] { return wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT); });
+                // The toolkit's own table (GTK's tree view, the Mac's), as the
+                // Files tab's are: its rows and headings follow the light and
+                // dark switch as the system draws them.
+                auto* dv = new wxDataViewListCtrl(parent_, wxID_ANY, wxDefaultPosition,
+                                                  wxSize(-1, parent_->FromDIP(vertical_ ? 160 : 90)),
+                                                  wxDV_SINGLE | wxDV_ROW_LINES | wxDV_HORIZ_RULES);
                 for (const plugin::Column& k : c.columns)
-                    lc->AppendColumn(utf8(k.label), k.right ? wxLIST_FORMAT_RIGHT : wxLIST_FORMAT_LEFT);
-                lc->Bind(wxEVT_LIST_ITEM_SELECTED, [this, i](wxListEvent& e) { tableUsed(i, e.GetIndex(), "pick"); });
-                lc->Bind(wxEVT_LIST_ITEM_ACTIVATED, [this, i](wxListEvent& e) { tableUsed(i, e.GetIndex(), "open"); });
+                    dv->AppendTextColumn(utf8(k.label), wxDATAVIEW_CELL_INERT, wxCOL_WIDTH_AUTOSIZE,
+                                         k.right ? wxALIGN_RIGHT : wxALIGN_LEFT, wxDATAVIEW_COL_RESIZABLE);
+                dv->Bind(wxEVT_DATAVIEW_SELECTION_CHANGED,
+                         [this, i, dv](wxDataViewEvent&) { tableUsed(i, dv->GetSelectedRow(), "pick"); });
+                dv->Bind(wxEVT_DATAVIEW_ITEM_ACTIVATED, [this, i, dv](wxDataViewEvent& e) {
+                    tableUsed(i, e.GetItem().IsOk() ? dv->ItemToRow(e.GetItem()) : -1, "open");
+                });
                 // A right click picks the row first, then asks for its menu.
-                lc->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK, [this, i, lc](wxListEvent& e) {
-                    long at = e.GetIndex();
+                dv->Bind(wxEVT_DATAVIEW_ITEM_CONTEXT_MENU, [this, i, dv](wxDataViewEvent& e) {
+                    if (!e.GetItem().IsOk()) return;
+                    int at = dv->ItemToRow(e.GetItem());
                     if (at < 0) return;
-                    if ((lc->GetItemState(at, wxLIST_STATE_SELECTED) & wxLIST_STATE_SELECTED) == 0)
-                        lc->SetItemState(at, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED,
-                                         wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED);
+                    if (!dv->IsRowSelected(at))
+                    {
+                        filling_ = true;
+                        dv->SelectRow(at);
+                        filling_ = false;
+                    }
                     tableUsed(i, at, "menu");
                 });
-                lc->Bind(wxEVT_LIST_KEY_DOWN, [this, i, lc](wxListEvent& e) {
+                dv->Bind(wxEVT_KEY_DOWN, [this, i, dv](wxKeyEvent& e) {
                     int key = e.GetKeyCode();
-                    if (key != WXK_DELETE && key != WXK_NUMPAD_DELETE) return;
-                    long at = lc->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+                    if (key != WXK_DELETE && key != WXK_NUMPAD_DELETE)
+                    {
+                        e.Skip();
+                        return;
+                    }
+                    int at = dv->GetSelectedRow();
                     if (at >= 0) tableUsed(i, at, "delete");
                 });
-                widgets_[i] = lc;
-                sizer_->Add(lc, 1, vertical_ ? (wxEXPAND | wxBOTTOM) : (wxEXPAND | wxRIGHT), gap);
+                widgets_[i] = dv;
+                sizer_->Add(dv, 1, vertical_ ? (wxEXPAND | wxBOTTOM) : (wxEXPAND | wxRIGHT), gap);
                 break;
             }
             case Control::Kind::Choice:
@@ -380,7 +391,7 @@ private:
             }
             break;
         case Control::Kind::Table:
-            if (auto* lc = dynamic_cast<wxListCtrl*>(w)) fillTable(i, lc, c);
+            if (auto* dv = dynamic_cast<wxDataViewListCtrl*>(w)) fillTable(i, dv, c);
             break;
         case Control::Kind::Choice:
             for (size_t k = 0; k < toggles_[i].size() && k < c.options.size(); k++)
@@ -415,43 +426,48 @@ private:
 
     // A table's rows, changed in place so its scroll stays, and the
     // plugin's pick. Picking a row here sends nothing back.
-    void fillTable(size_t i, wxListCtrl* lc, const Control& c)
+    void fillTable(size_t i, wxDataViewListCtrl* dv, const Control& c)
     {
         filling_ = true;
         if (c.rows != shownTables_[i])
         {
-            lc->Freeze();
-            long have = lc->GetItemCount();
-            while (have > (long)c.rows.size()) lc->DeleteItem(--have);
+            dv->Freeze();
+            unsigned columns = dv->GetColumnCount();
+            int have = dv->GetItemCount();
+            while (have > (int)c.rows.size()) dv->DeleteItem((unsigned)--have);
             for (size_t k = 0; k < c.rows.size(); k++)
             {
                 const plugin::TableRow& r = c.rows[k];
-                if ((long)k >= have) lc->InsertItem((long)k, utf8(r.cells.empty() ? std::string() : r.cells[0]));
-                for (size_t col = 0; col < r.cells.size(); col++)
+                auto cell = [&r](unsigned col) {
+                    return col < r.cells.size() ? utf8(r.cells[col]) : wxString();
+                };
+                if ((int)k >= have)
                 {
-                    if (lc->GetItemText((long)k, (int)col) != utf8(r.cells[col]))
-                        lc->SetItem((long)k, (int)col, utf8(r.cells[col]));
+                    wxVector<wxVariant> values;
+                    for (unsigned col = 0; col < columns; col++) values.push_back(wxVariant(cell(col)));
+                    dv->AppendItem(values);
+                    continue;
+                }
+                for (unsigned col = 0; col < columns; col++)
+                {
+                    if (dv->GetTextValue((unsigned)k, col) != cell(col))
+                        dv->SetTextValue(cell(col), (unsigned)k, col);
                 }
             }
-            // Each column as wide as its heading or its widest cell.
-            for (int col = 0; col < lc->GetColumnCount(); col++)
-            {
-                lc->SetColumnWidth(col, wxLIST_AUTOSIZE);
-                int cells = lc->GetColumnWidth(col);
-                lc->SetColumnWidth(col, wxLIST_AUTOSIZE_USEHEADER);
-                int heading = lc->GetColumnWidth(col);
-                lc->SetColumnWidth(col, std::max(cells, heading) + parent_->FromDIP(8));
-            }
-            lc->Thaw();
+            dv->Thaw();
             shownTables_[i] = c.rows;
         }
         for (size_t k = 0; k < c.rows.size(); k++)
         {
             bool picked = !c.value.empty() && c.rows[k].id == c.value;
-            bool is = (lc->GetItemState((long)k, wxLIST_STATE_SELECTED) & wxLIST_STATE_SELECTED) != 0;
-            if (picked != is)
-                lc->SetItemState((long)k, picked ? wxLIST_STATE_SELECTED : 0, wxLIST_STATE_SELECTED);
-            if (picked && !is) lc->EnsureVisible((long)k);
+            bool is = dv->IsRowSelected((int)k);
+            if (picked && !is)
+            {
+                dv->SelectRow((unsigned)k);
+                dv->EnsureVisible(dv->RowToItem((int)k));
+            }
+            else if (!picked && is)
+                dv->UnselectRow((unsigned)k);
         }
         filling_ = false;
     }

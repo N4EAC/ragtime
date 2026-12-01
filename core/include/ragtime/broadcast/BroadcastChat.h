@@ -364,8 +364,21 @@ public:
     // MAX_TYPED, or no callsign set.
     std::vector<uint64_t> send(const std::string& typed, const std::string& mode, uint64_t nowMs);
 
-    // A roll call's Hand of ours waits to go (the host sends one at a time).
-    bool handWaiting() const { return !handTo_.empty(); }
+    // A Hand of ours waits to go, a roll call's or a plugin's (the host
+    // sends one at a time).
+    bool handWaiting() const { return !handTo_.empty() || (pluginHandWaiting_ && pluginHandWaiting_()); }
+    // A plugin's Hand window is asked for or open: no roll call, and no
+    // seal round, until it is over.
+    bool pluginWindowOpen() const { return pluginWindowOpen_ && pluginWindowOpen_(); }
+    // The plugins' side of that (plugin::Switchboard's handWaiting and
+    // windowOpen).
+    void setPluginHands(std::function<bool()> handWaiting, std::function<bool()> windowOpen)
+    {
+        pluginHandWaiting_ = std::move(handWaiting);
+        pluginWindowOpen_ = std::move(windowOpen);
+    }
+    // A roll call of ours is calling or listening for its Hands.
+    bool rollUnderWay() const;
     // A station's call from a Hand's 22-bit hash, if we have heard it.
     std::string findCall(uint32_t hash) const;
 
@@ -418,8 +431,11 @@ public:
     // the burst, whose Sent or NotSent settles them; 0 with no callsign set
     // or nothing that could be coded. seqs, when given, gets each one's
     // number in order (0 for one that couldn't be coded).
+    // window, when given, is a plugin's Hand window after the burst
+    // (docs/PLUGINS.md, "Hands"): 0 if it can't be had.
     uint64_t sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
-                      const std::string& label, std::vector<uint32_t>* seqs = nullptr);
+                      const std::string& label, std::vector<uint32_t>* seqs = nullptr,
+                      const link::HostLink::HandWindow* window = nullptr);
     // A plugin's line in the tab (Kind::Note): a notice, ours or heard, or
     // a chat.note. Returns its row.
     uint64_t addNote(const std::string& from, const std::string& to, const std::string& text,
@@ -610,6 +626,8 @@ private:
     std::set<uint64_t> armed_;                      // bursts whose window the host took
     CallFinder callFinder_;
     uint64_t dialHz_ = 0;                           // setDial's, 0 when not known
+    std::function<bool()> pluginHandWaiting_;
+    std::function<bool()> pluginWindowOpen_;
 
     DraftFn draftCheck_;
     uint64_t helloBurst_ = 0;       // the burst of messages our latest Hello rode in

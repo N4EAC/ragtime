@@ -32,6 +32,7 @@ constexpr uint8_t APP_TO = 0x01;
 constexpr uint8_t APP_NOTICE = 0x02;
 constexpr uint8_t APP_START = 0x04;
 constexpr uint8_t APP_SEALED = 0x08;
+constexpr uint8_t APP_HANDS = 0x10;
 
 constexpr uint32_t MAX_SEQ = 0xFFFFFF;
 
@@ -271,11 +272,21 @@ bool encodeBody(const Body& body, std::vector<uint8_t>& out, bool canonical)
             else if constexpr (std::is_same_v<T, App>)
             {
                 if (b.app == APP_NONE || b.app == APP_RESERVED) return false;
+                // A window is for one burst: never sealed and repaired.
+                if (b.hands && (b.sealed || b.hands->round == 0 || b.hands->delayTenths == 0 || b.hands->channels == 0))
+                    return false;
                 putNumber(out, b.app, 2);
                 out.push_back((uint8_t)((b.to.empty() ? 0 : APP_TO) | (b.notice.empty() ? 0 : APP_NOTICE) |
-                                        (b.start ? APP_START : 0) | (b.sealed ? APP_SEALED : 0)));
+                                        (b.start ? APP_START : 0) | (b.sealed ? APP_SEALED : 0) |
+                                        (b.hands ? APP_HANDS : 0)));
                 if (!b.to.empty() && !putCallsign(out, b.to)) return false;
                 if (!b.notice.empty() && !putShortString(out, b.notice, MAX_APP_NOTICE)) return false;
+                if (b.hands)
+                {
+                    putNumber(out, b.hands->round, 2);
+                    out.push_back(b.hands->delayTenths);
+                    out.push_back(b.hands->channels);
+                }
                 out.insert(out.end(), b.data.begin(), b.data.end());
                 return true;
             }
@@ -539,6 +550,13 @@ DecodeResult decodeBody(uint8_t type, Reader& in, Record& out)
             if ((flags & APP_NOTICE) != 0 && !in.shortString(b.notice)) return DecodeResult::Malformed;
             b.start = (flags & APP_START) != 0;
             b.sealed = (flags & APP_SEALED) != 0;
+            if ((flags & APP_HANDS) != 0)
+            {
+                AppHands h;
+                if (!in.u16(h.round) || !in.u8(h.delayTenths) || !in.u8(h.channels)) return DecodeResult::Malformed;
+                if (b.sealed || h.round == 0 || h.delayTenths == 0 || h.channels == 0) return DecodeResult::Malformed;
+                b.hands = h;
+            }
             b.data = in.rest();
             return decoded(out, std::move(b));
         }

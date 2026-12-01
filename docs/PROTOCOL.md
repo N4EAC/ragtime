@@ -141,7 +141,7 @@ length.
 | `0x43` | RepairRequest | to, seal, seal digest, flags, items, items wanted, files | no |
 | `0x44` | ItemParity | seal, count, items, index, bytes | no |
 | `0x45` | SealRound | seal, delay, channels, flags | no |
-| `0x50` | App | app, flags, [to], [notice], data | no |
+| `0x50` | App | app, flags, [to], [notice], [hands], data | no |
 
 `0x41` was Ragtime 0.1's RepairRequest, which listed the pieces missing.
 It is retired: a newer station skips it as a type it doesn't know, and
@@ -1385,9 +1385,10 @@ D2G or in a ragchew, and shows their notices to people.
 | Field | Bytes | Meaning |
 | --- | --- | --- |
 | app | 2 | Which plugin (App numbers, below). Never 0 |
-| flags | 1 | Bit 0: a to follows. Bit 1: a notice follows. Bit 2: start wanted, a receiver with the plugin but not running starts it for this record. Bit 3: sealed (below). Other bits 0, and a receiver ignores any it doesn't know |
+| flags | 1 | Bit 0: a to follows. Bit 1: a notice follows. Bit 2: start wanted, a receiver with the plugin but not running starts it for this record. Bit 3: sealed (below). Bit 4: a Hand window follows ("Plugins' Hands", below). Other bits 0, and a receiver ignores any it doesn't know |
 | to | 2 to 8, when flagged | The station it is for, packed |
 | notice | 1 + n, when flagged | A short string, at most 48 bytes, shown to people: "invites K7ABC to tic-tac-toe" |
+| hands | 4, when flagged | The window: round (2, never 0), delay in tenths of a second (1, never 0) and channels (1, never 0). Never with bit 3 |
 | data | the rest | The plugin's bytes, any length from 0 |
 
 An App record is not an item: it carries the newest item's number, is
@@ -1416,6 +1417,57 @@ flags, so in its record digest.
   body as one already heard is passed to its plugin once.
 - **Hello's apps** list the plugins running at the sender, so a ragchew
   partner knows which plugins it can play with.
+
+### Plugins' Hands
+
+A plugin may ask the stations that hear one of its App records to
+answer it by Hand (docs/PLUGINS.md, "Hands"): who wants a game of
+chess, who votes for which answer. It is a roll call's window opened by
+a plugin, with 32 bits of the plugin's own in each Hand in place of the
+square and the S/N.
+
+- **The window.** The App record carries bit 4 and its window: a round
+  of the sender's own (never 0), the delay after the burst at which the
+  Hands go (3 to 20 s, in tenths), and the channels (the first 8, 20 or
+  40 of the sender's, no more than it has). It goes in a burst of its
+  own on D2G, never in a ragchew, never sealed and never repaired: a
+  window rebuilt a minute later is long closed. The sender arms it with
+  `HAND LISTEN` before the burst can go, as for a roll call. A station
+  has one window at a time (the host keeps one), shared by roll calls,
+  seal rounds and plugins: a plugin's waits until the others' are over,
+  and while it is open no roll call is called and a seal goes without
+  its SealRound.
+- **The tag** is byte 4 of SHA-256 over the sender's callsign, the byte
+  2, the app number and the round (both big-endian), so a plugin's
+  Hands never count in a roll call (byte 0), a seal round (byte 1) or
+  another plugin's window.
+- **Answering** is the plugin's to choose, with Ragtime's checks: only a
+  plugin running that app, allowed Hands by its operator, answers; one
+  Hand a window; not in a ragchew, nor while sending is held; only while
+  no other Hand of the station's waits to go (the host sends one at a
+  time); and only within the delay less a second of hearing the burst.
+  The Hand goes on the burst's reference `delay` after it, like a roll
+  call's answer.
+- **The channel** is the first 4 bytes of SHA-256 over the answering
+  station's callsign, the byte 2, the app number and the round,
+  big-endian, modulo the smaller of the window's channels and its own.
+- **The sender** takes each Hand that unpacks as a plugin's (below),
+  drops one whose call isn't in the channel that call would pick at 8,
+  20 or 40 channels (a false decode), one from its own call and a second
+  from a call heard already, and hands the rest to the plugin with the
+  S/N its host heard them at.
+
+**What a plugin's Hand says.** 63 bits, most significant first:
+
+| Field | Bits | Meaning |
+| --- | --- | --- |
+| version | 3 | 2 |
+| call | 28 | The answering station's callsign, as in a roll call's Hand: a standard callsign as a number, or `2^28 - 2^22` plus the 22-bit hash of any other |
+| value | 32 | The plugin's own: a game's number, a vote, a bit field of wants |
+
+A Hand of version 2 with a call number between the standard ones and the
+hashes is not ours: dropped. Version 1 is a repair round's ("Repairs by
+Hand").
 
 ### App numbers
 

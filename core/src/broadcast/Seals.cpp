@@ -827,6 +827,8 @@ std::optional<std::vector<uint8_t>> Seals::sealRoundFrame(const Making& m, uint6
     // window after it, so stations lacking something say so by Hand
     // (docs/PROTOCOL.md, "Repairs by Hand").
     if (m.seals.size() != 1 || handRound_ || !link_.handsSeen() || link_.handChannels() <= 0) return std::nullopt;
+    // One window at a time: a plugin's may be open.
+    if (chat_.pluginWindowOpen()) return std::nullopt;
     protocol::SealRound round;
     round.seal = m.seals.front().number;
     round.channels = (uint8_t)link_.handChannels();
