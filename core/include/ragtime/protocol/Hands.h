@@ -122,6 +122,31 @@ int repairChannel(const std::string& call, uint16_t seal, int channels);
 bool repairChannelFits(const std::string& call, uint16_t seal, int channel, int channels);
 int repairTag(const std::string& sender, uint16_t seal);
 
+// A plugin's Hand (docs/PROTOCOL.md, "Plugins' Hands"): after an App
+// record with a Hand window, the plugin at a station that heard it
+// answers with 32 bits of its own, under our callsign:
+//
+//   version 2 (3 bits) | call 28 | value 32
+constexpr int APP_HAND_VERSION = 2;
+
+struct AppHand
+{
+    std::string call;               // empty when only the hash came
+    std::optional<uint32_t> hash;
+    uint32_t value = 0;             // the plugin's
+};
+
+// 0 if the call isn't a callsign.
+uint64_t packAppHand(const AppHand& hand);
+// None for anything but a plugin's Hand.
+std::optional<AppHand> unpackAppHand(uint64_t payload);
+// The channel, and the tag, as for a roll call, seeded with a byte of 2
+// and the app's number beside the round, so a Hand for one plugin's
+// window never counts in another's.
+int appHandChannel(const std::string& call, uint16_t app, uint16_t round, int channels);
+bool appHandChannelFits(const std::string& call, uint16_t app, uint16_t round, int channel, int channels);
+int appHandTag(const std::string& caller, uint16_t app, uint16_t round);
+
 } // namespace protocol
 } // namespace ragtime
 

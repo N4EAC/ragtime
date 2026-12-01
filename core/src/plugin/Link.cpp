@@ -139,6 +139,7 @@ void Link::setStation(const Station& station)
         json::Value l = obj();
         l.set("max_data", maxDataValue());
         l.set("seals", json::Value::of(outbox_.seals()));
+        l.set("hands", json::Value::of(outbox_.hands()));
         notify("limits", l);
     }
 }
@@ -171,6 +172,20 @@ void Link::setSeals(bool may)
     json::Value l = obj();
     l.set("max_data", maxDataValue());
     l.set("seals", json::Value::of(may));
+    l.set("hands", json::Value::of(outbox_.hands()));
+    notify("limits", l);
+}
+
+void Link::setHands(bool may)
+{
+    may = may && manifest_.hands;
+    if (may == outbox_.hands()) return;
+    outbox_.setHands(may);
+    if (!started_) return;
+    json::Value l = obj();
+    l.set("max_data", maxDataValue());
+    l.set("seals", json::Value::of(outbox_.seals()));
+    l.set("hands", json::Value::of(may));
     notify("limits", l);
 }
 
@@ -288,6 +303,7 @@ void Link::handleRequest(const Message& m, uint64_t nowMs)
     else if (m.method == "chat.note") chatNote(m, nowMs);
     else if (m.method == "chat.card") chatCard(m, nowMs);
     else if (m.method == "session.request_call") requestCall(m);
+    else if (m.method == "hands.raise") raiseHand(m, nowMs);
     else if (m.method == "operator.active")
     {
         outbox_.operatorActive(nowMs);
@@ -399,6 +415,7 @@ void Link::hello(const Message& m)
     r.set("locator", json::Value::of(station_.locator));
     r.set("max_data", maxDataValue());
     r.set("seals", json::Value::of(outbox_.seals()));
+    r.set("hands", json::Value::of(outbox_.hands()));
     // It has tabs and cards (docs/PLUGINS.md, "Tabs", "Cards in chat").
     r.set("tabs", json::Value::of(true));
     r.set("cards", json::Value::of(true));
@@ -476,6 +493,34 @@ void Link::send(const Message& m, uint64_t nowMs)
             return;
         }
         s.rideS = (uint32_t)ride->number;
+    }
+    if (const json::Value* hands = p.member("hands"))
+    {
+        if (!hands->isObject())
+        {
+            refuse(m.id, INVALID_PARAMS, "hands must be an object");
+            return;
+        }
+        HandsAsk ask;
+        if (const json::Value* delay = hands->member("delay_s"))
+        {
+            if (!delay->isNumber())
+            {
+                refuse(m.id, INVALID_PARAMS, "hands.delay_s must be a number of seconds");
+                return;
+            }
+            ask.delayS = delay->number;
+        }
+        if (const json::Value* channels = hands->member("channels"))
+        {
+            if (!channels->isNumber() || channels->number != std::floor(channels->number))
+            {
+                refuse(m.id, INVALID_PARAMS, "hands.channels must be 8, 20 or 40");
+                return;
+            }
+            ask.channels = (int)std::max(-1.0, std::min(channels->number, 1000.0));
+        }
+        s.hands = ask;
     }
     Submitted r = outbox_.submit(std::move(s), conditions_, nowMs);
     json::Value v = obj();
@@ -677,6 +722,78 @@ void Link::requestCall(const Message& m)
     answer(m.id, r);
 }
 
+void Link::raiseHand(const Message& m, uint64_t nowMs)
+{
+    (void)nowMs;
+    const json::Value& p = m.params;
+    const std::string* from = p.stringAt("from");
+    auto round = p.numberAt("round");
+    auto value = p.numberAt("value");
+    if (from == nullptr || !round || !value)
+    {
+        refuse(m.id, INVALID_PARAMS, "hands.raise needs from, round and value");
+        return;
+    }
+    if (*round < 1 || *round > 65535 || *round != std::floor(*round))
+    {
+        refuse(m.id, INVALID_PARAMS, "round must be the window's, from its message");
+        return;
+    }
+    if (*value < 0 || *value > 4294967295.0 || *value != std::floor(*value))
+    {
+        refuse(m.id, INVALID_PARAMS, "value must be a whole number from 0 to 4294967295");
+        return;
+    }
+    std::string why;
+    int channel = -1;
+    if (!outbox_.hands()) why = "no_hands";
+    else if (!callbacks_.raiseHand) why = "hands_unavailable";
+    else why = callbacks_.raiseHand(*from, (uint16_t)*round, (uint32_t)*value, channel);
+    json::Value r = obj();
+    r.set("state", json::Value::of(why.empty() ? "waiting" : "refused"));
+    if (why.empty()) r.set("channel", json::Value::of(channel));
+    else r.set("reason", json::Value::of(why));
+    answer(m.id, r);
+}
+
+void Link::handHeard(const HandHeard& hand)
+{
+    if (!started_ || stopping_) return;
+    json::Value v = obj();
+    v.set("id", json::Value::of(hand.id));
+    v.set("round", json::Value::of((uint64_t)hand.round));
+    if (!hand.call.empty()) v.set("from", json::Value::of(hand.call));
+    if (hand.hash) v.set("hash", json::Value::of((uint64_t)*hand.hash));
+    v.set("value", json::Value::of((uint64_t)hand.value));
+    if (hand.snr) v.set("snr", json::Value::of(std::round(*hand.snr * 10.0) / 10.0));
+    v.set("channel", json::Value::of(hand.channel));
+    v.set("late_ms", json::Value::of(hand.lateMs));
+    notify("hands.heard", v);
+}
+
+void Link::handsEnded(uint64_t id, uint16_t round, const std::string& outcome, size_t heard, int shortMs)
+{
+    if (!started_ || stopping_) return;
+    json::Value v = obj();
+    v.set("id", json::Value::of(id));
+    v.set("round", json::Value::of((uint64_t)round));
+    v.set("outcome", json::Value::of(outcome));
+    v.set("heard", json::Value::of((uint64_t)heard));
+    if (shortMs > 0) v.set("short_ms", json::Value::of(shortMs));
+    notify("hands.end", v);
+}
+
+void Link::handRaised(const std::string& from, uint16_t round, const std::string& state, int channel)
+{
+    if (!started_ || stopping_) return;
+    json::Value v = obj();
+    v.set("from", json::Value::of(from));
+    v.set("round", json::Value::of((uint64_t)round));
+    v.set("state", json::Value::of(state));
+    v.set("channel", json::Value::of(channel));
+    notify("hands.raised", v);
+}
+
 void Link::heard(const Heard& h, uint64_t nowMs)
 {
     // Before hello nothing is handed over, and nothing remembered, so a
@@ -684,7 +801,8 @@ void Link::heard(const Heard& h, uint64_t nowMs)
     if (h.app.app != manifest_.app || !started_) return;
     HeardKey key{h.header.callsign, h.header.seq, h.header.time,
                  fnv1a(h.app.data, h.app.to + '\x01' + h.app.notice + (h.app.start ? "\x01" : "\x00")
-                                       + (h.app.sealed ? "\x01" : "\x00"))};
+                                       + (h.app.sealed ? "\x01" : "\x00")
+                                       + (h.app.hands ? "\x01" + std::to_string(h.app.hands->round) : std::string()))};
     if (std::find(heardOrder_.begin(), heardOrder_.end(), key) != heardOrder_.end()) return;
     heardOrder_.push_back(key);
     while (heardOrder_.size() > HEARD_REMEMBERED) heardOrder_.pop_front();
@@ -706,6 +824,18 @@ void Link::heard(const Heard& h, uint64_t nowMs)
     v.set("heard", json::Value::of(h.heardS));
     if (h.snr) v.set("snr", json::Value::of(std::round(*h.snr * 10.0) / 10.0));
     if (!h.locator.empty()) v.set("locator", json::Value::of(h.locator));
+    if (h.hands)
+    {
+        json::Value w = obj();
+        w.set("round", json::Value::of((uint64_t)h.hands->round));
+        w.set("delay_s", json::Value::of(std::round(h.hands->delayS * 10.0) / 10.0));
+        w.set("channels", json::Value::of(h.hands->channels));
+        bool can = h.hands->cannot.empty() && outbox_.hands();
+        w.set("can_raise", json::Value::of(can));
+        if (can) w.set("raise_within_s", json::Value::of(std::floor(h.hands->raiseWithinS * 10.0) / 10.0));
+        else w.set("why", json::Value::of(!h.hands->cannot.empty() ? h.hands->cannot : std::string("no_hands")));
+        v.set("hands", w);
+    }
     notify("message", v);
 }
 
@@ -774,10 +904,10 @@ void Link::noticeOpened(Path path, const std::string& from, const std::string& t
     setConditions(conditions_, mode_, nowMs);
 }
 
-std::vector<Release> Link::release(uint64_t nowMs, bool riding)
+std::vector<Release> Link::release(uint64_t nowMs, bool riding, bool handsFree)
 {
     if (!started_ || stopping_) return {};
-    std::vector<Release> out = outbox_.release(conditions_, nowMs, riding);
+    std::vector<Release> out = outbox_.release(conditions_, nowMs, riding, handsFree);
     flushChanges();
     return out;
 }

@@ -17,6 +17,7 @@ from ragtime_plugin import (  # noqa: E402
     FakeRagtime,
     Plugin,
     advance,
+    hand_channel,
     linear,
     menu_item,
     pair,
@@ -24,7 +25,7 @@ from ragtime_plugin import (  # noqa: E402
     start_session,
     ui,
 )
-from ragtime_plugin.fake import check_ops  # noqa: E402
+from ragtime_plugin.fake import check_ops, hand_tag  # noqa: E402
 import hello  # noqa: E402
 
 APP = 0xF001
@@ -507,6 +508,195 @@ class Pairs(unittest.TestCase):
         advance(2.0, a)
         self.assertEqual([m.data for m in heard], [b"late"])
         self.assertEqual(heard[0].time, a.clock.wall_start + 3)
+
+
+class Hands(unittest.TestCase):
+    """Hands: a window after a message, answered by the stations that hear
+    it (docs/PLUGINS.md, "Hands")."""
+
+    def two(self, hands=True):
+        a = FakeRagtime(call="AG7EW", hands=hands)
+        b = FakeRagtime(call="K7ABC", hands=hands)
+        pa = Plugin(app=APP, name="Games", version="1")
+        pb = Plugin(app=APP, name="Games", version="1")
+        a.attach(pa)
+        b.attach(pb)
+        pair(a, b)
+        pump(a, b)
+        return a, b, pa, pb
+
+    def test_hello_and_limits_say_hands(self):
+        fake, plugin = started(hands=True)
+        self.assertTrue(plugin.hands)
+        fake.set_hands(False)
+        fake.pump()
+        self.assertFalse(plugin.hands)
+        self.assertEqual(plugin.room("broadcast", hands=True), 229 - 4)
+
+    def test_a_match_by_hand(self):
+        # Tyler's case: ask who wants to play, the ones that do raise a Hand.
+        a, b, pa, pb = self.two()
+        windows = []
+
+        @pb.on_message
+        def heard(m):
+            windows.append(m.hands)
+            if m.data == b"chess?":
+                pb.raise_hand(m, 1)
+
+        raised = []
+        pb.on_hand_raised(raised.append)
+        hands, ends = [], []
+        out = pa.send(b"chess?", hands={"delay_s": 4, "channels": 8}, on_hand=hands.append,
+                      on_hands_end=ends.append)
+        pump(a, b)
+        self.assertEqual(out.state, "transmitted")
+        self.assertEqual(len(windows), 1)
+        w = windows[0]
+        self.assertTrue(w.can_raise)
+        self.assertEqual((w.delay_s, w.channels, w.raise_within_s), (4.0, 8, 3.0))
+        self.assertEqual(a.sent[0].round, w.round)
+        self.assertEqual(hands, [])          # nothing goes before the delay
+        advance(4.1, a, b)
+        self.assertEqual([(h.sender, h.value) for h in hands], [("K7ABC", 1)])
+        self.assertIs(hands[0].outgoing, out)
+        self.assertEqual(out.round, w.round)
+        self.assertEqual(len(raised), 1)
+        self.assertEqual((raised[0].state, raised[0].sender, raised[0].round), ("sent", "AG7EW", w.round))
+        self.assertEqual(b.raised[0][:3], ("AG7EW", w.round, 1))
+        self.assertEqual(ends, [])
+        advance(13, a, b)
+        self.assertEqual(ends, [out])
+        self.assertEqual(out.hands_outcome, "done")
+        self.assertEqual(len(out.hands_heard), 1)
+
+    def test_a_poll_by_rounds(self):
+        # Jeff's voting case: round after round, those counted stay quiet.
+        a = FakeRagtime(call="AG7EW", hands=True)
+        poller = Plugin(app=APP, name="Polls", version="1")
+        a.attach(poller)
+        a.pump()
+        votes = {}
+
+        @poller.on_hand
+        def vote(hand):
+            votes[hand.sender] = hand.value
+
+        first = poller.send(b"poll 1", hands=True)
+        a.pump()
+        self.assertTrue(a.hand("K7ABC", 2, snr=-12.5))
+        self.assertTrue(a.hand("W1AW", 1))
+        self.assertFalse(a.hand("W1AW", 1))       # one Hand a station a window
+        self.assertTrue(a.hand(None, 3, hash=12345))
+        # A second window waits for the first to end.
+        second = poller.send(b"poll 1, counted K7ABC W1AW", hands=True)
+        a.pump()
+        self.assertEqual(second.state, "queued")
+        advance(20, a)
+        self.assertEqual(first.hands_outcome, "done")
+        self.assertEqual(votes, {"K7ABC": 2, "W1AW": 1, None: 3})
+        self.assertEqual(first.hands_heard[2].hash, 12345)
+        self.assertEqual(first.hands_heard[0].snr, -12.5)
+        self.assertEqual(second.state, "transmitted")
+        self.assertNotEqual(a.sent[1].round, a.sent[0].round)
+        a.end_window("lost")
+        a.pump()
+        self.assertEqual(second.hands_outcome, "lost")
+
+    def test_raising_rules(self):
+        fake, plugin = started(hands=True)
+        msgs = []
+        plugin.on_message(msgs.append)
+        fake.hear(b"x", "K7ABC", hands={"round": 77, "delay_s": 5, "channels": 20})
+        fake.pump()
+        m = msgs[0]
+        self.assertEqual(m.hands.round, 77)
+        states = []
+        r = plugin.raise_hand(m, 0xFFFFFFFF, on_state=lambda h: states.append(h.state))
+        fake.pump()
+        self.assertEqual(r.state, "waiting")
+        self.assertEqual(r.channel, hand_channel("AG7EW", APP, 77, 20))
+        again = plugin.raise_hand("K7ABC", 1, round=77)
+        none = plugin.raise_hand("K7ABC", 1, round=78)
+        fake.pump()
+        self.assertEqual((again.state, again.reason), ("refused", "raised"))
+        self.assertEqual(none.reason, "no_window")
+        advance(5.1, fake)
+        self.assertEqual(states, ["waiting", "sent"])
+        # Too late: past the delay less a second.
+        fake.hear(b"y", "W1AW", hands={"round": 9, "delay_s": 3, "channels": 8})
+        advance(2.5, fake)
+        late = plugin.raise_hand(msgs[-1], 1)
+        fake.pump()
+        self.assertEqual(late.reason, "too_late")
+        with self.assertRaises(ValueError):
+            plugin.raise_hand(msgs[-1], -1)
+        with self.assertRaises(ValueError):
+            plugin.raise_hand(Message_without_window(), 1)
+
+    def test_a_hand_dropped(self):
+        fake, plugin = started(hands=True)
+        msgs = []
+        plugin.on_message(msgs.append)
+        fake.hear(b"x", "K7ABC", hands={"round": 5, "delay_s": 10, "channels": 40})
+        fake.pump()
+        gone = []
+        plugin.on_hand_raised(gone.append)
+        plugin.raise_hand(msgs[0], 3)
+        fake.pump()
+        self.assertTrue(fake.drop_hand())
+        fake.pump()
+        self.assertEqual([g.state for g in gone], ["dropped"])
+
+    def test_hands_need_leave_and_a_plain_send(self):
+        fake, plugin = started()
+        msgs = []
+        plugin.on_message(msgs.append)
+        fake.hear(b"x", "K7ABC", hands={"round": 5, "delay_s": 5, "channels": 8})
+        fake.pump()
+        self.assertFalse(msgs[0].hands.can_raise)
+        self.assertEqual(msgs[0].hands.why, "no_hands")
+        out = plugin.send(b"\x01", hands=True)
+        fake.pump()
+        self.assertEqual((out.reason, out.retry), ("no_hands", "no"))
+        fake.set_hands(True)
+        fake.pump()
+        for kwargs in ({"hands": {"delay_s": 2}}, {"hands": {"channels": 10}}, {"hands": True, "sealed": True}):
+            out = plugin.send(b"\x01", **kwargs)
+            fake.pump()
+            self.assertEqual(out.reason, "bad_hands", kwargs)
+        with self.assertRaises(ValueError):
+            plugin.send(b"\x01", hands={"delay": 5})
+        fake.hands_here = False
+        out = plugin.send(b"\x01", hands=True)
+        fake.pump()
+        self.assertEqual((out.reason, out.retry), ("hands_unavailable", "when_ready"))
+
+    def test_a_window_never_rides_along(self):
+        fake, plugin = started(hands=True, auto=False)
+        out = plugin.send(b"\x01", hands=True)
+        fake.pump()
+        fake.chat_line()
+        fake.pump()
+        self.assertEqual(out.state, "queued")
+        fake.transmit()
+        fake.pump()
+        self.assertEqual(out.state, "transmitted")
+        self.assertIsNotNone(fake.sent[0].round)
+
+    def test_channels_follow_the_core(self):
+        # The same picks as protocol::appHandChannel (PluginHandsTest.cpp).
+        self.assertEqual([hand_channel("K7ABC", 0xF000, 1, w) for w in (8, 20, 40)], [7, 15, 15])
+        self.assertEqual(hand_tag("AG7EW", 0xF000, 1), 45)
+        self.assertEqual(hand_channel("VE3XYZ", 3, 513, 40), 36)
+        self.assertEqual(hand_tag("VE3XYZ", 3, 513), 218)
+        self.assertEqual([hand_channel("K7ABC", 0xF000, 1, w) for w in (8, 20, 40)],
+                         [hand_channel("k7abc", 0xF000, 1, w) for w in (8, 20, 40)])
+        self.assertTrue(all(0 <= hand_channel("W1AW", 3, r, 40) < 40 for r in range(1, 50)))
+
+
+class Message_without_window:
+    pass
 
 
 class Tabs(unittest.TestCase):

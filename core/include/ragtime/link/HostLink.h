@@ -334,6 +334,9 @@ public:
     bool handListen(uint64_t burstId, double delayS, int tag, const std::vector<int>& channels, uint64_t nowMs);
     // Whether a window over these numbers could be armed now.
     bool canListen(double delayS, int tag, const std::vector<int>& channels) const;
+    // A window of ours is asked for, armed or open (canListen() turns true
+    // again once its burst has gone, while the window is still open).
+    bool windowBusy() const;
     // HAND CANCEL: stops our waiting Hand and any window (a burst waiting
     // on its window's OK goes without one). Always OK at the host.
     bool handCancel(uint64_t nowMs);

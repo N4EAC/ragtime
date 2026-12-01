@@ -392,6 +392,14 @@ public:
         std::vector<std::string> sentAgainFor;  // ours: it went again for these, who haven't asked since
     };
     ItemMark ourMark(uint32_t seq) const;
+    // A seal round of ours has its Hand window asked for or open, or a
+    // repair Hand of ours waits to go: a plugin's waits its turn
+    // (docs/PLUGINS.md, "Hands").
+    bool handRoundOpen(uint64_t nowMs) const
+    {
+        return handRound_ && (handRound_->sentMs == 0 || handWindowOpen(nowMs));
+    }
+    bool handWaiting() const { return ourHand_.has_value(); }
     ItemMark theirMark(const std::string& call, uint32_t seq) const;
 
     // Counts, for tests and the status line.

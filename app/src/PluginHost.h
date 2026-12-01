@@ -84,6 +84,7 @@ public:
         bool on = false;
         bool sends = true;
         bool seals = true;              // may seal, when its manifest asks to
+        bool hands = true;              // may use Hands, when its manifest asks to
         State state = State::Off;
         std::string problem;
         std::deque<std::string> log;    // the last LOG_LINES of stderr
@@ -121,6 +122,7 @@ public:
     void setOn(const std::string& id, bool on);
     void setSends(const std::string& id, bool sends);
     void setSeals(const std::string& id, bool seals);
+    void setHands(const std::string& id, bool hands);
     void restart(const std::string& id);
     static const char* stateName(State state);
 
@@ -142,7 +144,13 @@ public:
     void sessionTransmitted(uint64_t id, uint64_t nowMs);
     void sessionDelivered(uint64_t id);
     void heard(ragtime::plugin::Path path, const ragtime::protocol::Record& record, std::optional<double> snr,
-               const std::string& locator, uint64_t nowMs, bool repaired = false);
+               const std::string& locator, uint64_t nowMs, bool repaired = false,
+               std::optional<ragtime::link::HandRef> ref = std::nullopt);
+    // The host's Hand events, for plugins' windows and Hands
+    // (docs/PLUGINS.md, "Hands").
+    void onHandEvent(const ragtime::link::HostLink::Event& event, uint64_t nowMs) { board_.onEvent(event, nowMs); }
+    bool handWaiting() const { return board_.handWaiting(); }
+    bool windowOpen() const { return board_.windowOpen(); }
     // A ragchew started; greeted once the partner's Hello has come, with
     // the apps it lists (and again then).
     void sessionStarted(const std::string& partner, bool greeted, const std::vector<uint16_t>& theirApps);

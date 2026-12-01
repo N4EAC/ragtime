@@ -120,12 +120,17 @@ PluginsDialog::PluginsDialog(wxWindow* parent, PluginHost& host)
     seals_->SetToolTip("A plugin that asks for it may send some of what it sends on D2G sealed, so stations that "
                        "miss it ask for repairs, as sealed messages are. Each seal is a transmission of its own. "
                        "Untick, and it sends nothing sealed");
+    hands_ = new wxCheckBox(this, wxID_ANY, "May raise hands");
+    hands_->SetToolTip("A plugin that asks for it may open a Hand window after what it sends on D2G, as a roll "
+                       "call does, and answer other stations' windows by Hand: a poll's vote, a game's match. "
+                       "Each Hand is a transmission of its own, sent by itself. Untick, and it uses no Hands");
     restart_ = new wxButton(this, wxID_ANY, "Restart");
     uninstall_ = new wxButton(this, wxID_ANY, "Uninstall...");
     uninstall_->SetToolTip("Stops it and takes it out of the plugins folder, after asking");
     row->Add(on_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
     row->Add(sends_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
     row->Add(seals_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
+    row->Add(hands_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
     row->Add(restart_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     row->Add(uninstall_, 0, wxALIGN_CENTER_VERTICAL);
     sizer->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
@@ -161,6 +166,10 @@ PluginsDialog::PluginsDialog(wxWindow* parent, PluginHost& host)
     });
     seals_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& e) {
         if (!picked().empty()) host_.setSeals(picked(), e.IsChecked());
+        refresh();
+    });
+    hands_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& e) {
+        if (!picked().empty()) host_.setHands(picked(), e.IsChecked());
         refresh();
     });
     restart_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -229,6 +238,9 @@ void PluginsDialog::showPicked()
     // Only a plugin whose plugin.json says "seals": true seals anything.
     seals_->Enable(usable && !p->dev && p->manifest.seals);
     seals_->SetValue(p != nullptr && p->manifest.seals && p->seals);
+    // And only one whose plugin.json says "hands": true raises any.
+    hands_->Enable(usable && !p->dev && p->manifest.hands);
+    hands_->SetValue(p != nullptr && p->manifest.hands && p->hands);
     restart_->Enable(usable && p->on);
     uninstall_->Enable(p != nullptr && !p->dev);
     wxString about;

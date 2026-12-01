@@ -571,7 +571,18 @@ into the APK, so rebuild it after changing them.
   plugin's ops (`PluginTabs::paintCard`, served to the chat's HTML from
   memory by `app/src/PluginCards`) and up to four buttons, on this
   station only; sent again under its id it changes in place, and clicks
-  come back as `card.clicked`. Tic-tac-toe is only the bench's game.
+  come back as `card.clicked`. Since 2026-12-01 (Tyler's ask, through
+  Jeff, with the voting case in mind) a plugin may use Hands
+  (PLUGINS.md "Hands", PROTOCOL.md "Plugins' Hands"): a `send` with
+  `hands` opens a window after its burst (App record flag bit 4: round,
+  delay, channels; alone in its burst, never sealed, the window's time
+  counted in the budget), the plugins that hear it answer with
+  `hands.raise` (32 bits of their own beside the callsign, Hand version
+  2), and the sender's plugin hears `hands.heard` and `hands.end`. The
+  station's one window is shared by roll calls, seal rounds and plugins
+  (`Switchboard` holds a plugin's, `HostLink::windowBusy`); the manifest
+  asks (`"hands": true`) and Settings > Plugins' May raise hands lets
+  it. Tic-tac-toe is only the bench's game.
 - KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
   name in docs and the window, `PlainKiss` in code): a KISS modem that
   isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with
