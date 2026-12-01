@@ -36,6 +36,10 @@ API_VERSION = 1
 MAX_NOTICE = 48
 # What one chat.note may hold, in characters.
 MAX_NOTE = 200
+# A card's picture, in units a side, and its buttons (PLUGINS.md, "Cards in chat").
+MAX_CARD_WIDTH = 480
+MAX_CARD_HEIGHT = 360
+MAX_CARD_BUTTONS = 4
 
 # Ragtime's error codes, beside JSON-RPC's own (PLUGINS.md, "Errors").
 PARSE_ERROR = -32700
@@ -348,6 +352,7 @@ class Plugin:
         self.partner = None
         self.partner_has_app = None
         self.has_tabs = False       # this Ragtime shows plugins' tabs: hello's answer says
+        self.has_cards = False      # and cards in chat (chat.card)
         self.theme = Theme()        # light or dark: hello's answer and theme.changed say
         self.open_tabs = set()      # tabs opened and not closed since
         self.plugin_dir = os.environ.get("RAGTIME_PLUGIN_DIR") or os.getcwd()
@@ -410,6 +415,12 @@ class Plugin:
         with `ours` set for our own send's), to show what the line is
         about, in a tab."""
         return self._register("notice_opened", fn)
+
+    def on_card_clicked(self, fn):
+        """The operator clicked one of this plugin's cards in a chat:
+        fn(tab, id, button), `button` "" for the picture, else the
+        button's id."""
+        return self._register("card_clicked", fn)
 
     def _fire(self, event, *args):
         for fn in list(self._handlers.get(event, ())):
@@ -652,6 +663,7 @@ class Plugin:
         self._set_max_data(result.get("max_data"))
         self.seals = bool(result.get("seals", False))
         self.has_tabs = bool(result.get("tabs", False))
+        self.has_cards = bool(result.get("cards", False))
         if isinstance(result.get("theme"), dict):
             self.theme = Theme(result["theme"])
         self.ready = True
@@ -698,6 +710,8 @@ class Plugin:
                 self.log("ignored an opened notice with bad data: %s" % e)
                 return
             self._fire("notice_opened", m)
+        elif method == "card.clicked":
+            self._fire("card_clicked", p.get("tab", ""), p.get("id", ""), p.get("button", ""))
         elif method == "send.state":
             self._send_state(p)
         elif method == "session":
@@ -830,6 +844,35 @@ class Plugin:
         if call:
             params["call"] = call
         self.request("chat.note", params)
+
+    def card_canvas(self, width, height):
+        """A Canvas for a card's picture, `width` by `height` units (at
+        most MAX_CARD_WIDTH by MAX_CARD_HEIGHT), drawn on as a tab's layer
+        is, in the theme as it stands."""
+        return Canvas(None, "card", width, height, theme=self.theme)
+
+    def card(self, text="", tab="broadcast", id=None, call=None, picture=None, background=None, buttons=()):
+        """A card in the Broadcast or Session tab, on this station only: a
+        line like a note's, with a picture under it (a Canvas from
+        `card_canvas`, on `background`, the list's own colour when None)
+        and up to four buttons, (id, label) pairs. `id` names the card:
+        shown again under it, it replaces the card where it stands, and a
+        click on it comes to `on_card_clicked`. Cards with buttons need an
+        id."""
+        params = {"tab": tab, "text": text}
+        if id:
+            params["id"] = id
+        if call:
+            params["call"] = call
+        if picture is not None:
+            pic = {"width": int(round(picture.width)), "height": int(round(picture.height)), "ops": list(picture.ops)}
+            if background is not None:
+                pic["background"] = background
+            params["picture"] = pic
+        if buttons:
+            params["buttons"] = [{"id": b[0], "label": b[1]} if isinstance(b, (tuple, list)) else dict(b)
+                                 for b in buttons]
+        self.request("chat.card", params)
 
     def request_call(self, call, why="", on_result=None):
         """Ask the operator to call `call` for a ragchew. `on_result` gets

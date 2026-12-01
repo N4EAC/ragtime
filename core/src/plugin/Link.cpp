@@ -286,6 +286,7 @@ void Link::handleRequest(const Message& m, uint64_t nowMs)
     else if (m.method == "menu.set") menuSet(m, false);
     else if (m.method == "menu.set_for") menuSet(m, true);
     else if (m.method == "chat.note") chatNote(m, nowMs);
+    else if (m.method == "chat.card") chatCard(m, nowMs);
     else if (m.method == "session.request_call") requestCall(m);
     else if (m.method == "operator.active")
     {
@@ -398,8 +399,9 @@ void Link::hello(const Message& m)
     r.set("locator", json::Value::of(station_.locator));
     r.set("max_data", maxDataValue());
     r.set("seals", json::Value::of(outbox_.seals()));
-    // It has tabs (docs/PLUGINS.md, "Tabs").
+    // It has tabs and cards (docs/PLUGINS.md, "Tabs", "Cards in chat").
     r.set("tabs", json::Value::of(true));
+    r.set("cards", json::Value::of(true));
     r.set("theme", themeValue(theme_));
     answer(m.id, r);
 }
@@ -542,6 +544,121 @@ void Link::chatNote(const Message& m, uint64_t nowMs)
     notedEver_ = true;
     lastNoteMs_ = nowMs;
     if (callbacks_.chatNote) callbacks_.chatNote(*tab, *text, call);
+}
+
+void Link::chatCard(const Message& m, uint64_t nowMs)
+{
+    const json::Value& p = m.params;
+    Card card;
+    std::string error;
+    const std::string* tab = p.stringAt("tab");
+    const std::string* text = p.stringAt("text");
+    if (tab == nullptr || (*tab != "broadcast" && *tab != "session"))
+        error = "chat.card needs tab, broadcast or session";
+    else if (text == nullptr || characters(*text) > MAX_NOTE || !plainText(*text))
+        error = "a card's text is plain, at most 200 characters";
+    if (error.empty())
+    {
+        card.tab = *tab;
+        card.text = *text;
+        if (const std::string* c = p.stringAt("call")) card.call = *c;
+        if (const json::Value* id = p.member("id"); id != nullptr && !id->isNull())
+        {
+            if (!id->isString() || !validTabId(id->string)) error = "a card's id is letters, digits and -_.: (32 at most)";
+            else card.id = id->string;
+        }
+    }
+    if (const json::Value* pic = p.member("picture"); error.empty() && pic != nullptr && !pic->isNull())
+    {
+        const json::Value* w = pic->isObject() ? pic->member("width") : nullptr;
+        const json::Value* h = pic->isObject() ? pic->member("height") : nullptr;
+        const json::Value* ops = pic->isObject() ? pic->member("ops") : nullptr;
+        if (w == nullptr || h == nullptr || !w->isNumber() || !h->isNumber() || w->number < 1 || h->number < 1 ||
+            w->number > MAX_CARD_WIDTH || h->number > MAX_CARD_HEIGHT)
+            error = "a card's picture is 1 to 480 units wide and 1 to 360 high";
+        else if (ops == nullptr)
+            error = "a card's picture needs ops";
+        else if (parsePaint(*ops, card.ops, error, MAX_CARD_OPS))
+        {
+            card.width = (int)w->number;
+            card.height = (int)h->number;
+            card.background.theme = ThemeColour::Window;
+            if (const json::Value* bg = pic->member("background"); bg != nullptr && !parseColour(*bg, card.background))
+                error = "a card's background is a colour";
+        }
+        else
+            error = "a card's picture: " + error;
+    }
+    if (const json::Value* buttons = p.member("buttons"); error.empty() && buttons != nullptr && !buttons->isNull())
+    {
+        if (!buttons->isArray() || buttons->items.size() > MAX_CARD_BUTTONS) error = "a card has at most 4 buttons";
+        for (size_t i = 0; error.empty() && i < buttons->items.size(); i++)
+        {
+            const json::Value& b = buttons->items[i];
+            const std::string* id = b.isObject() ? b.stringAt("id") : nullptr;
+            const std::string* label = b.isObject() ? b.stringAt("label") : nullptr;
+            if (id == nullptr || !validTabId(*id) || label == nullptr || label->empty() ||
+                characters(*label) > MAX_CARD_LABEL || !plainText(*label))
+                error = "a card's button has an id and a label of at most 24 characters";
+            else
+                card.buttons.push_back({*id, *label});
+        }
+    }
+    if (error.empty() && card.text.empty() && card.width == 0) error = "a card needs text or a picture";
+    if (error.empty() && card.id.empty() && !card.buttons.empty()) error = "a card with buttons needs an id";
+    if (!error.empty())
+    {
+        refuse(m.id, INVALID_PARAMS, error);
+        return;
+    }
+    answer(m.id, obj());
+
+    if (!card.id.empty() && cardShownMs_.count(card.id))
+    {
+        // An update: replaces the card in place, at most every CARD_UPDATE_MS.
+        card.update = true;
+        if (nowMs - cardShownMs_[card.id] < CARD_UPDATE_MS)
+        {
+            cardsHeld_[card.id] = std::move(card);
+            return;
+        }
+        cardsHeld_.erase(card.id);
+        showCard(std::move(card), nowMs);
+        return;
+    }
+    // A new card is a new line: no more often than notes.
+    if (notedEver_ && nowMs - lastNoteMs_ < NOTE_GAP_MS) return;    // dropped
+    notedEver_ = true;
+    lastNoteMs_ = nowMs;
+    if (!card.id.empty())
+    {
+        cardIds_.push_back(card.id);
+        if (cardIds_.size() > CARDS_REMEMBERED)
+        {
+            cardShownMs_.erase(cardIds_.front());
+            cardsHeld_.erase(cardIds_.front());
+            cardIds_.pop_front();
+        }
+    }
+    showCard(std::move(card), nowMs);
+}
+
+void Link::showCard(Card card, uint64_t nowMs)
+{
+    if (!card.id.empty()) cardShownMs_[card.id] = nowMs;
+    if (callbacks_.chatCard) callbacks_.chatCard(card);
+}
+
+void Link::cardClicked(const std::string& tab, const std::string& id, const std::string& button, uint64_t nowMs)
+{
+    outbox_.operatorActive(nowMs);
+    if (!started_ || id.empty()) return;
+    json::Value v = obj();
+    v.set("tab", json::Value::of(tab));
+    v.set("id", json::Value::of(id));
+    v.set("button", json::Value::of(button));
+    notify("card.clicked", v);
+    setConditions(conditions_, mode_, nowMs);
 }
 
 void Link::requestCall(const Message& m)
@@ -694,6 +811,18 @@ void Link::tick(uint64_t nowMs)
     outbox_.tick(nowMs);
     flushChanges();
     if (!started_ || stopping_) return;
+    // Card updates that waited out CARD_UPDATE_MS.
+    for (auto it = cardsHeld_.begin(); it != cardsHeld_.end();)
+    {
+        if (nowMs - cardShownMs_[it->first] < CARD_UPDATE_MS)
+        {
+            ++it;
+            continue;
+        }
+        Card card = std::move(it->second);
+        it = cardsHeld_.erase(it);
+        showCard(std::move(card), nowMs);
+    }
     if (pingId_ != 0 && nowMs - pingSentMs_ >= PING_WAIT_MS && answering_)
     {
         answering_ = false;

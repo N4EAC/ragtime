@@ -356,6 +356,19 @@ uint64_t SessionChat::addNote(const std::string& from, const std::string& text, 
     return id;
 }
 
+bool SessionChat::setNote(uint64_t id, const std::string& text)
+{
+    for (Message& m : messages_)
+    {
+        if (m.id != id) continue;
+        if (m.kind != Message::Kind::Note) return false;
+        m.text = text;
+        changed();
+        return true;
+    }
+    return false;
+}
+
 void SessionChat::setPaused(bool paused, uint64_t nowMs)
 {
     paused_ = paused;

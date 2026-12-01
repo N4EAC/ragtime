@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <wx/bitmap.h>
+#include <wx/image.h>
 
 #include "ragtime/plugin/Link.h"
 #include "ragtime/plugin/Tab.h"
@@ -52,6 +53,10 @@ public:
     void bell();
     std::vector<std::pair<double, double>> measure(const ragtime::plugin::FontSpec& font,
                                                    const std::vector<std::string>& texts);
+
+    // A card's picture (docs/PLUGINS.md, "Cards in chat"), painted at
+    // `scale` pixels a unit, with the plugin's pictures for its image ops.
+    wxImage paintCard(const std::string& plugin, const ragtime::plugin::Card& card, double scale) const;
 
     // The plugin stopped: its tabs, forms and pictures go.
     void pluginGone(const std::string& plugin);

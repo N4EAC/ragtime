@@ -57,6 +57,7 @@ class GlobusPanel;
 class GlobusToggle;
 class HostConnection;
 class PictureFrame;
+class PluginCards;
 class PluginHost;
 class PluginTabs;
 class PictureDialog;
@@ -505,6 +506,7 @@ private:
     // send through go.
     // Plugins' tabs: kept past plugins_, which is stopped first.
     std::unique_ptr<PluginTabs> pluginTabs_;
+    std::unique_ptr<PluginCards> pluginCards_;      // plugins' cards in the chat tabs
     std::unique_ptr<PluginHost> plugins_;
     std::string pluginPeer_;        // the ragchew the plugins were told of
     bool pluginGreeted_ = false;    // and told its partner's Hello

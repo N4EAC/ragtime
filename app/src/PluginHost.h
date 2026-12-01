@@ -51,6 +51,9 @@ public:
         std::function<void(const std::string& tab, const std::string& text, const std::string& call,
                            const std::string& name)>
             chatNote;
+        // A card in a tab (chat.card): the card, the plugin's id and name.
+        std::function<void(const ragtime::plugin::Card& card, const std::string& plugin, const std::string& name)>
+            chatCard;
         // The Switchboard's way to the air, and the notices.
         ragtime::plugin::Switchboard::Air air;
         // The plugins running changed: the Hellos list them.
@@ -165,6 +168,9 @@ public:
     void invoke(const std::string& plugin, const std::string& item, const std::string& call,
                 const std::string& from);
     void showWindow(const std::string& plugin);
+    // A card of a plugin's clicked: its picture (button "") or a button.
+    void cardClicked(const std::string& plugin, const std::string& tab, const std::string& id,
+                     const std::string& button);
 
     // Where plugins' tabs go (MainFrame's notebook), set once.
     void setTabs(PluginTabs* tabs) { tabs_ = tabs; }

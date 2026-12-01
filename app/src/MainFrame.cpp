@@ -53,6 +53,7 @@
 #include "GearshiftDialog.h"
 #include "HostConnection.h"
 #include "PathsDialog.h"
+#include "PluginCards.h"
 #include "PluginHost.h"
 #include "PluginTabs.h"
 #include "TabBook.h"
@@ -5082,6 +5083,23 @@ void MainFrame::setupPlugins()
             refreshMessages();
         }
     };
+    h.chatCard = [this](const plugin::Card& card, const std::string& plugin, const std::string& name) {
+        if (!pluginCards_) return;
+        uint64_t now = HostConnection::nowMs();
+        const bool session = card.tab == "session";
+        // Shown again under its id: in place, while its row is still there.
+        uint64_t row = card.update ? pluginCards_->rowOf(plugin, card.tab, card.id) : 0;
+        if (row != 0 && !(session ? session_.setNote(row, card.text) : chat_.setNote(row, card.text)))
+        {
+            pluginCards_->forget(card.tab, row);
+            row = 0;
+        }
+        if (row == 0) row = session ? session_.addNote("", card.text, name, false, now)
+                                    : chat_.addNote("", "", card.text, name, false, now);
+        pluginCards_->put(card.tab, row, plugin, card);
+        if (session) refreshSession();
+        else refreshMessages();
+    };
     h.air.broadcast = [this](const std::vector<protocol::App>& apps, const std::string& label, uint64_t now,
                              std::vector<uint32_t>& seqs) {
         uint64_t burst = chat_.sendApps(apps, broadcastMode(), now, label, &seqs);
@@ -5117,6 +5135,25 @@ void MainFrame::setupPlugins()
         return plugins_ ? plugins_->link(id) : nullptr;
     });
     plugins_->setTabs(pluginTabs_.get());
+    pluginCards_ = std::make_unique<PluginCards>(pluginTabs_.get());
+    broadcast_->pluginCards(
+        [this](uint64_t row, bool picked, const wxWindow* list) {
+            return pluginCards_ ? pluginCards_->html("broadcast", row, picked, list) : wxString();
+        },
+        [this](uint64_t row, const std::string& button) {
+            std::string plugin, id;
+            if (pluginCards_ && plugins_ && pluginCards_->clicked("broadcast", row, plugin, id))
+                plugins_->cardClicked(plugin, "broadcast", id, button);
+        });
+    sessionPage_->pluginCards(
+        [this](uint64_t row, bool picked, const wxWindow* list) {
+            return pluginCards_ ? pluginCards_->html("session", row, picked, list) : wxString();
+        },
+        [this](uint64_t row, const std::string& button) {
+            std::string plugin, id;
+            if (pluginCards_ && plugins_ && pluginCards_->clicked("session", row, plugin, id))
+                plugins_->cardClicked(plugin, "session", id, button);
+        });
     // The [x] on a closable tab: Search's, and every plugin's.
     tabs_->onClose([this](wxWindow* page) {
         if (page == searchPage_)

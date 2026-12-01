@@ -265,6 +265,52 @@ class Menus(unittest.TestCase):
         self.assertEqual(fake.call_requests, [("K7ABC", "for a game")])
         self.assertEqual(answers, [(True, None), (False, "bad_call")])
 
+    def test_a_card_with_a_picture_and_buttons(self):
+        fake, plugin = started(call="AG7EW")
+        self.assertTrue(plugin.has_cards)
+        clicks = []
+        plugin.on_card_clicked(lambda tab, id, button: clicks.append((tab, id, button)))
+        pic = plugin.card_canvas(120, 40)
+        pic.brush("@highlight")
+        pic.rect(0, 0, 120, 40)
+        pic.text(60, 20, "3-2", "c")
+        plugin.card("K7ABC played", id="game-1", call="K7ABC", picture=pic,
+                    buttons=[("open", "Open"), ("resign", "Resign")])
+        fake.pump()
+        self.assertEqual(fake.errors, [])
+        card = fake.card("game-1")
+        self.assertEqual(card["text"], "K7ABC played")
+        self.assertEqual(card["picture"]["width"], 120)
+        self.assertEqual(len(card["picture"]["ops"]), 3)
+        self.assertEqual(card["buttons"], [{"id": "open", "label": "Open"}, {"id": "resign", "label": "Resign"}])
+        # Sent again under its id, it replaces the card where it stands.
+        plugin.card("K7ABC won", id="game-1", buttons=[("open", "Open")])
+        fake.pump()
+        self.assertEqual(len(fake.cards), 1)
+        self.assertEqual(fake.card("game-1")["text"], "K7ABC won")
+        fake.click_card("game-1", "open")
+        fake.click_card("game-1")
+        fake.pump()
+        self.assertEqual(clicks, [("broadcast", "game-1", "open"), ("broadcast", "game-1", "")])
+
+    def test_bad_cards_are_refused(self):
+        fake, plugin = started()
+        errors = []
+        big = plugin.card_canvas(481, 10)
+        plugin.request("chat.card", {"tab": "broadcast", "text": "x", "buttons": [{"id": "a", "label": "A"}]},
+                       on_error=errors.append)
+        plugin.request("chat.card", {"tab": "broadcast", "text": ""}, on_error=errors.append)
+        plugin.request("chat.card", {"tab": "broadcast", "text": "x",
+                                     "picture": {"width": big.width, "height": 10, "ops": []}},
+                       on_error=errors.append)
+        plugin.request("chat.card", {"tab": "files", "text": "x"}, on_error=errors.append)
+        plugin.request("chat.card", {"tab": "broadcast", "text": "x", "id": "c",
+                                     "buttons": [{"id": "b%d" % i, "label": "B"} for i in range(5)]},
+                       on_error=errors.append)
+        fake.pump()
+        self.assertEqual([e.code for e in errors], [-32602] * 5)
+        self.assertEqual(fake.cards, [])
+
     def test_station_and_limits_changes(self):
         fake, plugin = started()
         seen = []

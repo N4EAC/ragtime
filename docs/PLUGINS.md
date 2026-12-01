@@ -77,6 +77,7 @@ Result:
 | `max_data` | object | `broadcast` and `session`: the most bytes of `data` one `send` may carry on each path (below) |
 | `seals` | boolean | Whether it may send sealed (Sealed sends, below): its manifest asks for seals and the operator lets it |
 | `tabs` | boolean | Whether this Ragtime shows plugins' tabs (Tabs, below). A Ragtime without them leaves it out |
+| `cards` | boolean | Whether this Ragtime shows cards in chat (`chat.card`, below). A Ragtime without them leaves it out |
 | `theme` | object | Light or dark, and the theme's colours (Light and dark, below) |
 
 An `api` Ragtime doesn't speak gets error `-32003`, and Ragtime says so
@@ -391,6 +392,66 @@ station only, never sent: `tab` (`"broadcast"` or `"session"`), `text`
 (at most 200 characters), and `call`, optional, the station it is about.
 It shows under the plugin's name: "K7ABC played the centre · Tic-tac-toe".
 Answers `{}`. At most one note every 2 seconds; more are dropped.
+
+## Cards in chat: `chat.card`, `card.clicked`
+
+A card is a note with more to it: a line in the Broadcast or Session
+tab, a picture under it that the plugin draws, and up to four buttons,
+the way a picture that came over the air shows under its line. A
+scoreboard after a game, a little map of the board just drawn on, an
+invitation with Open and No thanks. Like a note, it is on this station
+only: nothing goes on the air, and it costs no airtime. A plugin that
+wants every station to see something sends a message, and each
+station's plugin shows its own card when it hears it.
+
+`chat.card` (request) takes:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `tab` | string | `"broadcast"` or `"session"` |
+| `text` | string | The line, plain, at most 200 characters, shown under the plugin's name as a note's is; may be empty when there is a picture |
+| `id` | string, optional | Names the card (a tab id's letters, at most 32). Needed for clicks and updates |
+| `call` | string, optional | The station it is about |
+| `picture` | object, optional | `width` (1 to 480) and `height` (1 to 360), in units as a canvas layer's; `ops`, the drawing, as `tab.paint`'s answer (at most 20,000 ops); `background`, a colour, the chat list's own (`"@window"`) when left out |
+| `buttons` | list, optional | Up to 4 of `{"id", "label"}`: the id as a tab id, the label plain, at most 24 characters. A card with buttons needs an `id` |
+
+A card needs text or a picture. It answers `{}`. Ragtime draws the
+picture itself, at the screen's scale, in the theme of the moment
+(colours like `"@text"` follow light and dark: Ragtime draws it again
+when the theme changes). `["image", ...]` ops draw pictures handed over
+with `tab.image`, so a plugin with a PNG of its own shows it that way.
+
+A new card is a new line, and shares the notes' limit: at most one note
+or new card every 2 seconds, more dropped. A card sent again under an
+`id` already shown replaces that card where it stands, line and all,
+rather than adding a line, at most every 250 ms (between those the last
+one sent waits and goes). Ragtime remembers the last 64 ids; an older
+one, or one whose line has scrolled out of the list, comes as a new
+line. Cards, like notes, aren't kept in the chat logs, so they are gone
+when Ragtime restarts.
+
+A click on the picture of a card with an id, or on one of its buttons,
+sends `card.clicked` (notification): `tab`, `id`, and `button`, the
+button's id, or `""` for the picture. It counts as the operator using
+the plugin, so a send in answer goes as a game's move does (The airtime
+budget, above). Showing the plugin's tab is the plugin's to do, if it
+wants to.
+
+In Python (The Python package, below):
+
+    score = plugin.card_canvas(260, 90)
+    score.brush("@highlight")
+    score.rect(0, 0, 260, 90, 10)
+    score.text_colour("@highlight_text")
+    score.font(34, bold=True)
+    score.text(130, 45, "3 to 2", "c")
+    plugin.card("K7ABC won game 4", id="game-4", call="K7ABC", picture=score,
+                buttons=[("rematch", "Rematch"), ("open", "Open the board")])
+
+    @plugin.on_card_clicked
+    def clicked(tab, id, button):
+        if button == "rematch":
+            ...
 
 ## Showing the plugin: `window.raise`
 
@@ -799,6 +860,7 @@ The handlers, each a decorator (several may share one event):
 | `on_menu` | `item`, `call`, `source` | `menu.invoked` |
 | `on_window_raise` | | `window.raise`: show the plugin's tab, opening it if need be |
 | `on_notice_opened` | a `Message` as `on_message` gives, with `ours` | `notice.opened`: show what the notice is about |
+| `on_card_clicked` | `tab`, `id`, `button` (`""` for the picture) | `card.clicked` |
 | `on_station` | `call`, `locator` | `station` |
 | `on_limits` | the new `max_data` (and `seals` has been set) | `limits` |
 | `on_theme` | a `Theme`: `dark`, `window`, `text`, `face`, `face_text`, `grey`, `highlight`, `highlight_text`; also `plugin.theme` | `theme.changed` |
@@ -819,7 +881,11 @@ happen to it (for a sealed one, once it is `sealed`). `on_state(outgoing)`
 is called at each change. `room(path,
 notice)` says how many bytes of data fit with a notice. The other
 requests are `set_menu(items)`, `set_menu_for(call, items)`,
-`note(text, tab, call)`, `request_call(call, why, on_result)`,
+`note(text, tab, call)`, `card(text, tab, id, call, picture,
+background, buttons)` (`picture` a `Canvas` from `card_canvas(width,
+height)`, drawn on as `on_paint`'s is; `buttons` a list of `(id,
+label)`; `has_cards` says whether this Ragtime shows them),
+`request_call(call, why, on_result)`,
 `operator_active()`, `get_transport(on_result)`, and `request(method,
 params, on_result, on_error)` and `notify(method, params)` for anything
 else.
@@ -899,7 +965,9 @@ Settings > Plugins.
 errors included. It takes the plugin's sends, moves them through
 `queued` and `transmitted` (and `delivered` in a ragchew, `sealed` a
 minute after a sealed one, or at `seal()`), and keeps
-what the plugin did in `sent`, `notes`, `menu`, `menu_for`,
+what the plugin did in `sent`, `notes`, `cards` (the `chat.card` params
+as shown, one sent again under its id in place of the last; `card(id)`
+finds one), `menu`, `menu_for`,
 `call_requests` and `errors`, and its tabs in `tabs` (each one's layout
 as last sent), `refreshed`, `images`, `bells` and `asks` (the forms and
 popups up). It checks the plugin's controls and drawing as Ragtime
@@ -908,7 +976,8 @@ layer, width, height)`, which returns the ops, `pointer(tab, what, x,
 y, button)`, `drag(tab, points)`, `key`, `control(tab, id, value,
 what)`, `find_control`, `close_tab`, `answer_ask(values)`, `cancel_ask`
 and `pick(item)`, and the air
-with `invoke_menu`, `raise_window`, `open_notice(data, sender, notice,
+with `invoke_menu`, `raise_window`, `click_card(id, button)` (`""`,
+the default, for the picture), `open_notice(data, sender, notice,
 to, path, time, ours)`, `hear`, `start_session`,
 `end_session`, `hold` and `release`, `set_host`, `reject_next`,
 `set_station`, `set_room`, `set_seals`, `set_gear(bytes_per_s)` (the
