@@ -15,6 +15,7 @@
 
 #include "DrawnIcon.h"
 #include "Html.h"
+#include "KeptRowsList.h"
 #include "Theme.h"
 #include "ragtime/radio/Bands.h"
 
@@ -47,11 +48,11 @@ constexpr int BELL_DIP = 12;
 // The narrow list beside Globus: two lines a station.
 //-------------------------------------------------------------------------
 
-class NarrowStations : public wxHtmlListBox
+class NarrowStations : public KeptRowsList
 {
 public:
     explicit NarrowStations(StationList* owner)
-        : wxHtmlListBox(owner->book_, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+        : KeptRowsList(owner->book_, wxBORDER_NONE)
         , owner_(owner)
     {
         // Focus may arrive before the first size event on Cocoa.
@@ -60,12 +61,7 @@ public:
     }
 
 protected:
-    wxString OnGetItemMarkup(size_t n) const override
-    {
-        return listText(OnGetItem(n), IsSelected(n));
-    }
-
-    wxString OnGetItem(size_t n) const override
+    wxString rowHtml(size_t n) const override
     {
         const Station* s = owner_->stationAt(n);
         if (s == nullptr) return wxString();
@@ -441,15 +437,14 @@ void StationList::refresh(uint64_t nowMs)
     updating_ = true;
     int page = narrow_ ? (order_.empty() ? PAGE_EMPTY : PAGE_NARROW) : PAGE_TABLE;
     if (book_->GetSelection() != page) book_->ChangeSelection((size_t)page);
-    if (narrowView_->GetItemCount() != order_.size()) narrowView_->SetItemCount(order_.size());
     // A new count leaves wx's table to lay itself out again, and a paint
     // before that draws it empty: it blinked once a refresh (Jeff,
     // 2026-10-23). So the count is set only when it changes, and then the
     // table repaints itself once laid out.
     bool recount = table_->GetItemCount() != (long)order_.size();
     if (recount) table_->SetItemCount((long)order_.size());
+    narrowView_->showRows(order_.size());
     showSelection();
-    narrowView_->RefreshAll();
     if (!recount) table_->Refresh();
     updating_ = false;
 }

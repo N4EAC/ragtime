@@ -485,6 +485,7 @@ private:
     ragtime::radio::PathStrip strip_;   // the picked station's, from the path log
     uint64_t stripVersion_ = ~0ull;
     uint64_t stripMs_ = 0;
+    uint64_t stripShownMs_ = 0;         // the strip_ Globus has, by when it was drawn
     uint64_t trimmedMs_ = 0;    // the path log's memory last cut back
     uint64_t notedBursts_ = 0;  // transmit bursts written to the flight recorder
     // The Ear's filter change and what the rig had (kept here, so quitting

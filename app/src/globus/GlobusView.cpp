@@ -286,7 +286,14 @@ void GlobusView::OnTimer(wxTimerEvent& event)
     if (&event.GetTimer() == &blinkTimer_)
     {
         blinkLit_ = !blinkLit_;
-        if (haveStation_) Refresh();
+        // Only the square that blinks, not the whole globe twice a second.
+        if (!haveStation_ || !IsShownOnScreen()) return;
+        const View view = roller_.view();
+        const Vec3 station = toVector(stationAt_);
+        if (toView(view.attitude, station).z <= 0.0) return;
+        const Point p = onScreen(view, window_, station);
+        const int reach = (int)std::ceil(BLINK_RADIUS + 2.0);
+        RefreshRect(wxRect((int)std::floor(p.x) - reach, (int)std::floor(p.y) - reach, 2 * reach + 1, 2 * reach + 1));
         return;
     }
     long long now = wxGetLocalTimeMillis().GetValue();

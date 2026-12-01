@@ -85,18 +85,29 @@ void GlobusPanel::setHome(const std::string& locator)
 void GlobusPanel::setStation(const std::string& callsign, const std::string& locator, bool current,
                              const std::string& details, bool blink)
 {
+    // Called once a second while a station is picked: only what changed
+    // is set, as a label set anew has GTK lay the window out again.
+    if (details != detailsText_)
+    {
+        detailsText_ = details;
+        details_->SetLabel(utf8(details));
+        // Fixed size (it doesn't resize itself on every new label), but as
+        // tall as its lines.
+        int lines = 1;
+        for (char c : details) lines += c == '\n' ? 1 : 0;
+        int height = details.empty() ? 0 : lines * details_->GetCharHeight();
+        if (details_->GetMinSize().y != height)
+        {
+            details_->SetMinSize(wxSize(-1, height));
+            Layout();
+        }
+    }
+    if (callsign == callsign_ && locator == locator_ && current == current_ && blink == blink_) return;
     callsign_ = callsign;
     locator_ = locator;
     current_ = current;
     blink_ = blink;
     view_->setLocators(home_, locator_, current_, blink_);
-    details_->SetLabel(utf8(details));
-    // Fixed size (it doesn't resize itself on every new label), but as
-    // tall as its lines.
-    int lines = 1;
-    for (char c : details) lines += c == '\n' ? 1 : 0;
-    int height = details.empty() ? 0 : lines * details_->GetCharHeight();
-    if (details_->GetMinSize().y != height) details_->SetMinSize(wxSize(-1, height));
     updateCaption();
 }
 

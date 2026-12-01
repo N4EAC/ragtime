@@ -13,6 +13,7 @@
 
 #include "DrawnIcon.h"
 #include "Html.h"
+#include "KeptRowsList.h"
 #include "Theme.h"
 #include "ragtime/broadcast/Stations.h"
 #include "ragtime/gearbox/Gearbox.h"
@@ -45,11 +46,11 @@ wxString utf8(const std::string& text)
 // with its SNR and band, and under it why it is here and when it was heard.
 //-------------------------------------------------------------------------
 
-class RecentWorkList : public wxHtmlListBox
+class RecentWorkList : public KeptRowsList
 {
 public:
     RecentWorkList(wxWindow* parent, RecentWorkPane* owner)
-        : wxHtmlListBox(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+        : KeptRowsList(parent, wxBORDER_NONE)
         , owner_(owner)
     {
         // Cocoa can focus this page as soon as it is added to the book,
@@ -60,12 +61,7 @@ public:
     }
 
 protected:
-    wxString OnGetItemMarkup(size_t n) const override
-    {
-        return listText(OnGetItem(n), IsSelected(n));
-    }
-
-    wxString OnGetItem(size_t n) const override
+    wxString rowHtml(size_t n) const override
     {
         const WorkRow* r = owner_->rowAt(n);
         if (r == nullptr) return wxString();
@@ -256,15 +252,14 @@ void RecentWorkPane::setWork(RecentWork work, uint64_t nowMs)
     }
     updating_ = true;
     book_->ChangeSelection(work_.rows.empty() ? PAGE_EMPTY : PAGE_LIST);
-    if (list_->GetItemCount() != work_.rows.size()) list_->SetItemCount(work_.rows.size());
+    list_->showRows(work_.rows.size());
     showSelection();
-    list_->RefreshAll();
     updating_ = false;
 }
 
 void RecentWorkPane::redraw()
 {
-    list_->RefreshAll();
+    list_->showRows(work_.rows.size());
 }
 
 void RecentWorkPane::unpick()

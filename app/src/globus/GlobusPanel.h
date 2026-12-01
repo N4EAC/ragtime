@@ -70,6 +70,7 @@ private:
     std::string locator_;
     bool current_ = true;
     bool blink_ = false;
+    std::string detailsText_;
     std::string captionText_;
     int captionWidth_ = 0;
 };

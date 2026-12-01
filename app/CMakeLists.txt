@@ -70,6 +70,7 @@ add_executable(ragtime WIN32
     src/SettingsDialog.cpp
     src/SpellBackend.cpp
     src/Spelling.cpp
+    src/KeptRowsList.cpp
     src/RecentWorkPane.cpp
     src/StationList.cpp
     src/Thresholds.cpp
@@ -172,8 +173,10 @@ if(RAGTIME_TESTS AND NOT WIN32)
     endfunction()
 
     ragtime_widget_test(ragtime_chat_list_test ${PROJECT_SOURCE_DIR}/tests/ChatListTest.cpp src/ChatList.cpp)
+    ragtime_widget_test(ragtime_kept_rows_list_test ${PROJECT_SOURCE_DIR}/tests/KeptRowsListTest.cpp
+        src/KeptRowsList.cpp src/Html.cpp src/Theme.cpp)
     ragtime_widget_test(ragtime_recent_work_pane_test ${PROJECT_SOURCE_DIR}/tests/RecentWorkPaneTest.cpp
-        src/RecentWorkPane.cpp src/DrawnIcon.cpp src/Html.cpp src/Theme.cpp src/UnpickClick.cpp)
+        src/RecentWorkPane.cpp src/KeptRowsList.cpp src/DrawnIcon.cpp src/Html.cpp src/Theme.cpp src/UnpickClick.cpp)
     ragtime_widget_test(ragtime_picture_reader_test ${PROJECT_SOURCE_DIR}/tests/PictureReaderTest.cpp src/Pictures.cpp)
     target_link_libraries(ragtime_picture_reader_test PRIVATE ragtime_image)
     target_compile_definitions(ragtime_picture_reader_test PRIVATE RAGTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
