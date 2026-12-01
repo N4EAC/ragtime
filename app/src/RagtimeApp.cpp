@@ -24,8 +24,11 @@ public:
         // wxSocket wants initialising on the main thread before any socket.
         wxSocketBase::Initialize();
         // Light or dark, as the operator last picked (the desktop's until then).
+        // Before the first window: on Windows, wx's dark mode is off unless
+        // asked for, so System is asked for too.
         int theme = loadInt(keys::THEME, (int)ThemeChoice::System);
-        if (theme == (int)ThemeChoice::Light || theme == (int)ThemeChoice::Dark) applyTheme((ThemeChoice)theme);
+        if (theme < (int)ThemeChoice::System || theme > (int)ThemeChoice::Dark) theme = (int)ThemeChoice::System;
+        applyTheme((ThemeChoice)theme);
         auto* frame = new MainFrame();
         frame->Show();
         // kill, Ctrl+C and a closed terminal close it as the close box does.

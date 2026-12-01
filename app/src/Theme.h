@@ -13,8 +13,11 @@ class wxWindow;
 // keeps the system theme and its standard widgets, so on GTK the switch is
 // the theme's own dark variant (GtkSettings'
 // gtk-application-prefer-dark-theme), and every window hears
-// wxEVT_SYS_COLOUR_CHANGED, as it does when the desktop switches. wxWidgets
-// 3.2 has no dark mode for Windows, so there the button isn't shown.
+// wxEVT_SYS_COLOUR_CHANGED, as it does when the desktop switches. On
+// Windows, built with wxWidgets 3.3.4 or newer, it is wx's own dark mode
+// (wxApp::SetAppearance), and until the operator picks Ragtime follows
+// Windows' app mode. wxWidgets 3.2 has no dark mode for Windows, so a 3.2
+// Windows build shows no button.
 
 enum class ThemeChoice
 {
@@ -26,12 +29,14 @@ enum class ThemeChoice
 // Whether this build can switch.
 bool canSwitchTheme();
 
-// Whether the theme now showing is dark: on Windows, whether its colours
-// are, as wx 3.2 draws light windows there even in Windows' dark mode.
+// Whether the theme now showing is dark: on Windows with wx 3.2, whether
+// its colours are, as 3.2 draws light windows there even in Windows' dark
+// mode.
 bool themeIsDark();
 
 // Switches to the choice, and tells every window when the colours change.
-// System leaves the theme as it is.
+// System leaves the theme as it is (on Windows with wx 3.3.4, follows
+// Windows' app mode, which wx leaves light unless asked).
 void applyTheme(ThemeChoice choice);
 
 // Colours a window was given when it was made (a system colour for its
