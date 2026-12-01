@@ -211,6 +211,11 @@ into the APK, so rebuild it after changing them.
   `THRESHOLD name dB...` lines). `HostLink` collects them into `ModeInfo::thresholds`, they win over the
   files' in the gearshift (`HostMode::hasThresholds`), and the popup then
   names data2g-host as the source and hides Load thresholds.
+- Data2G PR #378 (the universal front, merged 2026-11-30, read at
+  c25658d): every HF burst opens with a short FSK front (OFDM +0.32 s,
+  the floor modes a 1.6 s head). `MODES` airtimes include it, so Ragtime
+  needs no change for it (docs/DATA2G.md, "Fronts"). Read with it:
+  `REF ... LOST` (`HandRef::lost`) and `TXPOWER` topping out at 0 dB.
 - The dial, the path log and the watch list (2026-10-25): `core/src/radio/` (`DialReader`, which only ever
   asks rigctld `\chk_vfo`, `f`, while transmitting the meters
   `+l ALC`, `+l SWR` and `+l RFPOWER_METER_WATTS`, and between bursts

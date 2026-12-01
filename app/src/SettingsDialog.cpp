@@ -324,12 +324,8 @@ wxWindow* SettingsDialog::stationPage(wxNotebook* book, const StationPrefs& pref
 
     auto* broadcast = new wxStaticBoxSizer(wxVERTICAL, page, "Broadcast");
     box = broadcast->GetStaticBox();
-    sealChat_ = new wxCheckBox(box, wxID_ANY, "Seal my broadcast messages");
-    sealChat_->SetValue(prefs.sealChat);
-    sealChat_->SetToolTip("A minute after you stop sending, a seal goes out listing your messages, so a station "
-                          "that missed one can ask for it again. It is a transmission of its own: 10 to 60 s "
-                          "of airtime on a poor link. Files you broadcast are always sealed.");
-    broadcast->Add(sealChat_, 0, wxALL, 6);
+    // "Seal my broadcast messages" is on the Settings menu (Jeff, 2026-12-01).
+    sealChat_ = prefs.sealChat;
     answerRollCalls_ = new wxCheckBox(box, wxID_ANY, "Check in by Hand when a station calls the roll");
     answerRollCalls_->SetValue(prefs.answerRollCalls);
     answerRollCalls_->SetToolTip("A station's check-in calls the roll: every Ragtime that hears it answers with a Hand, "
@@ -1287,7 +1283,7 @@ StationPrefs SettingsDialog::prefs() const
         std::string call = protocol::normalCallsign(std::string(words.GetNextToken().utf8_str()));
         if (!call.empty()) p.autoAccept.push_back(call);
     }
-    p.sealChat = sealChat_->GetValue();
+    p.sealChat = sealChat_;
     p.answerRollCalls = answerRollCalls_->GetValue();
     p.notifyBroadcast = notifyBroadcast_->GetValue();
     p.picturesAsTheyCome = pictures_->GetValue();

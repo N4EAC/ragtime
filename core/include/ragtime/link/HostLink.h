@@ -112,9 +112,10 @@ public:
     // s), and a far end on another client still hangs up after its own.
     static constexpr double RAGCHEW_IDLE_TIMEOUT_S = 24 * 3600.0;
 
-    // TXPOWER's range, dB: 0 puts a burst's peak at full scale.
+    // TXPOWER's range, dB: 0 puts a burst's peak at full scale, and data2g-host
+    // refuses more (Data2G c1a9f15: above 0 only clips).
     static constexpr double TX_POWER_MIN_DB = -60.0;
-    static constexpr double TX_POWER_MAX_DB = 20.0;
+    static constexpr double TX_POWER_MAX_DB = 0.0;
 
     struct Event
     {

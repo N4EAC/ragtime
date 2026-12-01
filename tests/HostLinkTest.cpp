@@ -717,12 +717,12 @@ void testTimeoutAndTxPower()
     say(link, "OK\rTXPOWER -12.5\r", 40);
     events = link.takeEvents();
     CHECK(events.size() == 1 && events[0].type == Type::TxPower && events[0].value == -12.5);
-    CHECK(!link.setTxPower(-60.5, 50) && !link.setTxPower(20.5, 50));
-    CHECK(link.setTxPower(20.0, 50));
+    CHECK(!link.setTxPower(-60.5, 50) && !link.setTxPower(0.5, 50));
+    CHECK(link.setTxPower(0.0, 50));
     link.takeCommandOutput();
     say(link, "WRONG\rTXPOWER -12.5\r", 60);
     events = link.takeEvents();
-    CHECK(events.size() == 1 && events[0].type == Type::Refused && events[0].text == "TXPOWER 20.0");
+    CHECK(events.size() == 1 && events[0].type == Type::Refused && events[0].text == "TXPOWER 0.0");
 
     // Back to the host's own idle timeout, as first read.
     link.setIdleTimeout(0.0, 70);

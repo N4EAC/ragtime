@@ -44,7 +44,7 @@ public:
     static constexpr double MAX_TRIM_DB = 20.0;
     // TXPOWER's own range (link::HostLink::TX_POWER_MIN_DB, _MAX_DB).
     static constexpr double LEVEL_MIN_DB = -60.0;
-    static constexpr double LEVEL_MAX_DB = 20.0;
+    static constexpr double LEVEL_MAX_DB = 0.0;
 
     // Auto ALC ticked or not. Turned off, the level to send to put back
     // the base, if it moved off it.

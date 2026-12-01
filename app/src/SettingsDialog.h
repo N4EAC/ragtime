@@ -129,7 +129,7 @@ private:
     wxDirPickerCtrl* received_ = nullptr;
     wxTextCtrl* autoAccept_ = nullptr;
     wxCheckBox* pictures_ = nullptr;
-    wxCheckBox* sealChat_ = nullptr;
+    bool sealChat_ = false;  // on the Settings menu now, kept as it came
     wxCheckBox* answerRollCalls_ = nullptr;
     wxCheckBox* notifyBroadcast_ = nullptr;
     wxSpinCtrl* slowRepair_ = nullptr;
