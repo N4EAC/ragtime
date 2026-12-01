@@ -628,6 +628,53 @@ void testWhoStaysQuiet()
     CHECK(row != nullptr && row->roll == Message::Roll::Done && row->hands.empty());
 }
 
+// The band and the dial follow the roll on both ends' rows, and the
+// stations heard there carry them (issue #234).
+void testDialOnTheLine()
+{
+    End a("W1AW", "FN31", 9.0);
+    End b("KC2G", "FN20", -6.0);
+    std::vector<End*> all{&a, &b};
+    for (End* e : all)
+    {
+        e->chat.setDial(14105000);
+        e->stations.setDial(14105000);
+    }
+    up(all);
+    b.chat.checkIn("", now);
+    settle(all);
+    a.chat.send("Evening all", "", now);
+    settle(all);
+    CHECK(a.chat.checkIn("", now));
+    const Message* row = rollRow(a);
+    CHECK(row != nullptr && row->dialHz == 14105000);
+    if (row != nullptr) CHECK(rollCallLine(*row).find("calling the roll on 20 m at 14.105 MHz (") != std::string::npos);
+    settle(all);
+    raiseHands(all);
+    settle(all, 2);
+    row = rollRow(a);
+    CHECK(row != nullptr && rollCallLine(*row).find("Roll call on 20 m at 14.105 MHz: 1 checked in by Hand: KC2G") == 0);
+    const Message* theirs = theirRow(b);
+    CHECK(theirs != nullptr
+          && rollCallLine(*theirs).find("W1AW called the roll on 20 m at 14.105 MHz: checked in by Hand") == 0);
+    const broadcast::Station* kc2g = a.stations.find("KC2G");
+    CHECK(kc2g != nullptr && kc2g->dialHz == 14105000);
+    if (kc2g != nullptr)
+    {
+        CHECK_EQ(a.stations.cell(*kc2g, broadcast::Column::Band, now), std::string("20 m"));
+        CHECK_EQ(a.stations.cell(*kc2g, broadcast::Column::Frequency, now), std::string("14.105 MHz"));
+    }
+
+    // With no rig the lines are as before.
+    a.chat.setDial(std::nullopt);
+    CHECK(a.chat.checkIn("", now));
+    settle(all);
+    raiseHands(all);
+    settle(all, 2);
+    row = rollRow(a);
+    CHECK(row != nullptr && row->dialHz == 0 && rollCallLine(*row).find("Roll call: ") == 0);
+}
+
 void testHashedCall()
 {
     End a("W1AW", "FN31", 9.0);
@@ -1127,6 +1174,7 @@ int main()
     testRecord();
     testCheckInCallsTheRoll();
     testWhoStaysQuiet();
+    testDialOnTheLine();
     testHashedCall();
     testOneHandAtATime();
     testNotInARagchew();

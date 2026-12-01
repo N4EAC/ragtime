@@ -200,7 +200,7 @@ into the APK, so rebuild it after changing them.
   record (`0x03`) and a window, and every Ragtime that hears it answers
   by Hand (`protocol/Hands.h`: callsign, square, S/N, flags in 63 bits;
   `BroadcastChat::answerRollCall`), unless in a ragchew or turned off in
-  Settings; the row lists who answered. Everyone answers every round: no
+  Settings; the row lists who answered, and since 2026-12-01 (issue #234, from W7GTM) says the band and dial it was on, as the station list's Band and Frequency columns do for where each station was last heard (the dial from rigctld or Hamlib, `setDial` on `BroadcastChat` and `Stations`). Everyone answers every round: no
   clock check and no `in` list since 2026-11-15, only one roll call of
   ours at a time. A window the host gives up on (30 s
   armed with the burst not gone) is armed again while the burst waits,

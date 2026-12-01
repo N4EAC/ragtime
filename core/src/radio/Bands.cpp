@@ -89,6 +89,13 @@ std::string formatMHz(uint64_t hz)
     return out + " MHz";
 }
 
+std::string dialPhrase(uint64_t hz)
+{
+    if (hz == 0) return std::string();
+    std::string band = bandOf(hz);
+    return (band.empty() ? std::string() : "on " + band + " ") + "at " + formatMHz(hz);
+}
+
 const std::vector<uint64_t>& us60mChannelCentres()
 {
     static const std::vector<uint64_t> centres = {5332000, 5348000, 5373000, 5405000};

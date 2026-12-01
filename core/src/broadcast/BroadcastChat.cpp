@@ -9,6 +9,7 @@
 #include "ragtime/broadcast/Airtime.h"
 #include "ragtime/broadcast/BroadcastLog.h"
 #include "ragtime/gearbox/Gearbox.h"
+#include "ragtime/radio/Bands.h"
 
 namespace ragtime
 {
@@ -168,9 +169,11 @@ std::string handText(const Message::Hand& h)
 
 std::string rollCallLine(const Message& m)
 {
+    // " on 20 m at 14.105 MHz", or nothing with the dial not known.
+    const std::string place = m.dialHz != 0 ? " " + radio::dialPhrase(m.dialHz) : std::string();
     if (!m.ours)
     {
-        const std::string head = m.from + " called the roll: ";
+        const std::string head = m.from + " called the roll" + place + ": ";
         const std::string channel = " (Hand channel " + std::to_string(m.answerChannel) + ")";
         switch (m.answer)
         {
@@ -191,11 +194,11 @@ std::string rollCallLine(const Message& m)
     switch (m.state)
     {
         case State::Queued:
-            return "Your check-in, calling the roll (" + channels + "), queued";
+            return "Your check-in, calling the roll" + place + " (" + channels + "), queued";
         case State::Sending:
-            return "Your check-in, calling the roll (" + channels + "), sending";
+            return "Your check-in, calling the roll" + place + " (" + channels + "), sending";
         case State::Held:
-            return "Your check-in, calling the roll, held until the session goes idle";
+            return "Your check-in, calling the roll" + place + ", held until the session goes idle";
         case State::NotSent:
             return "Your check-in and roll call didn't go";
         case State::Cancelled:
@@ -211,13 +214,13 @@ std::string rollCallLine(const Message& m)
     std::string line;
     if (m.roll == Message::Roll::Done)
     {
-        if (m.hands.empty()) line = "Roll call: no Hands heard";
+        if (m.hands.empty()) line = "Roll call" + place + ": no Hands heard";
         else
-            line = "Roll call: " + std::to_string(m.hands.size()) + " checked in by Hand";
+            line = "Roll call" + place + ": " + std::to_string(m.hands.size()) + " checked in by Hand";
     }
     else
     {
-        line = "Roll call: listening for Hands (" + channels + ")";
+        line = "Roll call" + place + ": listening for Hands (" + channels + ")";
         if (!m.hands.empty()) line += ", " + std::to_string(m.hands.size()) + " so far";
     }
     for (size_t i = 0; i < m.hands.size(); i++) line += (i == 0 ? ": " : ", ") + handText(m.hands[i]);
@@ -497,6 +500,7 @@ bool BroadcastChat::checkIn(const std::string& mode, uint64_t nowMs)
     m.round = roll.round;
     m.rollTag = window.tag;
     m.rollChannels = channels;
+    m.dialHz = dialHz_;
     messages_.push_back(m);
     trim();
     version_++;
@@ -584,6 +588,7 @@ void BroadcastChat::answerRollCall(const protocol::Record& record, const protoco
     row.roll = Message::Roll::Done;
     row.round = roll.round;
     row.rollChannels = roll.channels;
+    row.dialHz = dialHz_;
     row.answer = Message::Answer::NotAnswered;
     auto add = [&](const std::string& why) {
         row.answerWhy = why;

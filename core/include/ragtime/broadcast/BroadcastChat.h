@@ -191,6 +191,10 @@ struct Message
     Answer answer = Answer::Waiting;
     int answerChannel = 0;
     std::string answerWhy;
+    // The radio's dial when the row was made (ours: the roll called;
+    // theirs: the roll call heard), shown in its line with its band
+    // (issue #234). 0 when not known: no rig, or none on the Android app.
+    uint64_t dialHz = 0;
 
     // A text line's reactions (docs/PROTOCOL.md, "Reactions"): the
     // stations', one each, and ours, on the air or waiting to go.
@@ -216,11 +220,14 @@ const char* stateLabel(Message::State state);
 // us; we hear it at −3.5 dB. Pong sent".
 std::string pingLine(const Message& m);
 
-// The roll call row's words: "Calling the roll after your check-in: 40
-// Hand channels", "Roll call: listening for Hands", "Roll call: 2 checked
-// in by Hand: W1AW (FN31, −8 dB), KC2G (FN20, −12 dB)". A station's:
-// "AG7EW called the roll: checked in by Hand (Hand channel 12)", or "...:
-// not answered, we're in a ragchew".
+// The roll call row's words: "Your check-in, calling the roll (40 Hand
+// channels), queued", "Roll call: listening for Hands", "Roll call: 2
+// checked in by Hand: W1AW (FN31, −8 dB), KC2G (FN20, −12 dB)". A
+// station's: "AG7EW called the roll: checked in by Hand (Hand channel
+// 12)", or "...: not answered, we're in a ragchew". With the dial known,
+// the band and frequency follow the roll: "Roll call on 20 m at 14.105
+// MHz: 2 checked in by Hand: ...", "AG7EW called the roll on 20 m at
+// 14.105 MHz: checked in by Hand (Hand channel 12)".
 std::string rollCallLine(const Message& m);
 
 // Hands go this long after the roll call's burst ends: time for every
@@ -381,6 +388,9 @@ public:
     // log. Calls heard here are tried first.
     using CallFinder = std::function<std::string(uint32_t hash)>;
     void setCallFinder(CallFinder fn) { callFinder_ = std::move(fn); }
+    // The radio's dial as the app reads it (none: no rig, or not read
+    // yet), given to each roll call row as it is made (Message::dialHz).
+    void setDial(std::optional<uint64_t> hz) { dialHz_ = hz.value_or(0); }
 
     // Pings call in mode (empty: the group's mode as it stands). Returns
     // the ping's row; 0 with no callsign set, or call not a callsign or
@@ -599,6 +609,7 @@ private:
     std::set<std::string> calls_;                   // every call heard on the group
     std::set<uint64_t> armed_;                      // bursts whose window the host took
     CallFinder callFinder_;
+    uint64_t dialHz_ = 0;                           // setDial's, 0 when not known
 
     DraftFn draftCheck_;
     uint64_t helloBurst_ = 0;       // the burst of messages our latest Hello rode in

@@ -7,6 +7,8 @@
 #include <locale>
 #include <optional>
 #include <sstream>
+#include <string>
+#include <vector>
 
 #include <wx/config.h>
 #include <wx/filename.h>
@@ -354,6 +356,37 @@ std::vector<broadcast::Column> loadColumns()
         broadcast::Column c;
         if (broadcast::columnFromKey(std::string(words.GetNextToken().utf8_str()), c)) out.push_back(c);
     }
+    // A column this Ragtime has that the saved list's never knew of shows,
+    // in its place: the operator never turned it off. A list saved before
+    // "/Stations/ColumnsKnown" knew the first nine (Band and Frequency
+    // came in with issue #234).
+    std::vector<std::string> known;
+    wxString knownSaved;
+    if (config().Read("/Stations/ColumnsKnown", &knownSaved))
+    {
+        wxStringTokenizer keys(knownSaved, ",");
+        while (keys.HasMoreTokens()) known.push_back(std::string(keys.GetNextToken().utf8_str()));
+    }
+    else
+        known = {"call", "status", "heard", "locator", "distance", "bearing", "key", "services", "snr"};
+    for (size_t i = 0; i < broadcast::ALL_COLUMNS.size(); i++)
+    {
+        broadcast::Column c = broadcast::ALL_COLUMNS[i];
+        if (std::find(known.begin(), known.end(), broadcast::columnKey(c)) != known.end()) continue;
+        if (std::find(out.begin(), out.end(), c) != out.end()) continue;
+        // After the nearest shown column before it in the table's order.
+        auto at = out.begin();
+        for (size_t j = i; j-- > 0;)
+        {
+            auto shown = std::find(out.begin(), out.end(), broadcast::ALL_COLUMNS[j]);
+            if (shown != out.end())
+            {
+                at = shown + 1;
+                break;
+            }
+        }
+        out.insert(at, c);
+    }
     // The call is always there: it names the row.
     bool hasCall = false;
     for (broadcast::Column c : out) hasCall = hasCall || c == broadcast::Column::Call;
@@ -370,6 +403,13 @@ void saveColumns(const std::vector<broadcast::Column>& columns)
         saved += broadcast::columnKey(c);
     }
     config().Write("/Stations/Columns", saved);
+    wxString known;
+    for (broadcast::Column c : broadcast::ALL_COLUMNS)
+    {
+        if (!known.empty()) known += ",";
+        known += broadcast::columnKey(c);
+    }
+    config().Write("/Stations/ColumnsKnown", known);
 }
 
 void loadGearshift(gearbox::Gearshift& shift)
