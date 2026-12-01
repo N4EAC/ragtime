@@ -412,6 +412,7 @@ SessionPage::SessionPage(wxWindow* parent, const SessionChat& session, const rag
     followThemeText(paused_, secondaryText);
     paused_->Hide();
     compose_ = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER | PHRASE_ENTRY_STYLE);
+    followThemeEntry(compose_);
     compose_->SetMaxLength((unsigned long)SessionChat::MAX_TYPED);
     composeFont_ = compose_->GetFont();
     send_ = new wxButton(this, wxID_ANY, "Send");
