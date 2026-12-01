@@ -9,6 +9,10 @@ if(APPLE)
     # 3.2.9 asserts in native Save dialogs with a single file filter
     # (wxWidgets #26148, fixed in 3.2.10).
     set(RAGTIME_WX_VERSION 3.2.11)
+elseif(WIN32)
+    # 3.3.4 has dark mode for Windows, switchable while running
+    # (wxWidgets #26516, #26734); 3.2 draws light windows whatever Windows says.
+    set(RAGTIME_WX_VERSION 3.3.4)
 else()
     set(RAGTIME_WX_VERSION 3.2.9)
 endif()
