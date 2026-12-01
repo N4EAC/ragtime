@@ -514,7 +514,7 @@ into the APK, so rebuild it after changing them.
   Ragtime fills in as it draws. The Session tab's plug button, left of
   Call or Leave (Jeff, 2026-11-30), opens the plugins' submenus for the
   station there (`from` `session`). A `table` control (columns under
-  headings, a wxListCtrl) is for lists like Telautograph's Boards tab.
+  headings, a wxDataViewListCtrl, native on GTK and the Mac so its headings follow the theme) is for lists like Telautograph's Boards tab.
   Games' moves go at once (Jeff, 2026-11-30): `plugin::Outbox` lets a
   send within 10 s of the operator, or (operator present) within 10 s
   of a message sent to us by name, skip the 30 s gap between unasked
