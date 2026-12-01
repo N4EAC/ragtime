@@ -34,6 +34,16 @@ wxColour stripColour(const wxColour& page)
     return page.ChangeLightness(darkTheme() ? 80 : 92);
 }
 
+// wxWidgets 3.3 measures tabs on a wxReadOnlyDC, and its generic art draws
+// them through DrawPageTab() and GetPageTabSize(): TabArt hands those back
+// to wxAuiTabArt's own, which call DrawTab() and GetTabSize() below, as 3.2
+// does. Without them the generic art would draw its own tabs instead.
+#if wxCHECK_VERSION(3, 3, 0)
+using MeasureDC = wxReadOnlyDC;
+#else
+using MeasureDC = wxDC;
+#endif
+
 // Flat tabs in the theme's colours, read as they are drawn so a switch
 // between light and dark needs only a repaint. The scroll buttons, sizes
 // and drop-down are the generic art's.
@@ -41,6 +51,19 @@ class TabArt : public wxAuiGenericTabArt
 {
 public:
     explicit TabArt(std::shared_ptr<TabBook::Looks> looks) : looks_(std::move(looks)) {}
+
+#if wxCHECK_VERSION(3, 3, 0)
+    int DrawPageTab(wxDC& dc, wxWindow* wnd, wxAuiNotebookPage& page, const wxRect& rect) override
+    {
+        return wxAuiTabArt::DrawPageTab(dc, wnd, page, rect);
+    }
+
+    wxSize GetPageTabSize(wxReadOnlyDC& dc, wxWindow* wnd, const wxAuiNotebookPage& page,
+                          int* xExtent = nullptr) override
+    {
+        return wxAuiTabArt::GetPageTabSize(dc, wnd, page, xExtent);
+    }
+#endif
 
     wxAuiTabArt* Clone() override { return new TabArt(*this); }
 
@@ -54,7 +77,7 @@ public:
         dc.DrawLine(rect.x, rect.GetBottom(), rect.GetRight() + 1, rect.GetBottom());
     }
 
-    wxSize GetTabSize(wxDC& dc, wxWindow* wnd, const wxString& caption, const wxBitmapBundle& bitmap,
+    wxSize GetTabSize(MeasureDC& dc, wxWindow* wnd, const wxString& caption, const wxBitmapBundle& bitmap,
                       bool active, int closeButtonState, int* xExtent) override
     {
         (void)bitmap;
