@@ -41,6 +41,9 @@ void bands()
     CHECK_EQ(formatMHz(14105000), std::string("14.105 MHz"));
     CHECK_EQ(formatMHz(7074500), std::string("7.0745 MHz"));
     CHECK_EQ(formatMHz(10136123), std::string("10.136123 MHz"));
+    CHECK_EQ(dialPhrase(14105000), std::string("on 20 m at 14.105 MHz"));
+    CHECK_EQ(dialPhrase(12000000), std::string("at 12.000 MHz"));
+    CHECK_EQ(dialPhrase(0), std::string());
     CHECK_EQ(formatMHz(144000000), std::string("144.000 MHz"));
 
     // Inside, with 3 kHz to spare.

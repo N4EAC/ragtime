@@ -725,6 +725,27 @@ void testStations()
     CHECK_EQ(s[0]->call, std::string("W1AW"));
     CHECK_EQ(s[2]->call, std::string("JA1XYZ"));
 
+    // Band and Frequency: the dial where each was last heard, none
+    // before the app reads one (issue #234).
+    CHECK(broadcast::columnFromKey("frequency", c) && c == Column::Frequency);
+    CHECK_EQ(list.cell(*w1aw, Column::Frequency, t), std::string());
+    list.setDial(7074500);
+    list.heard("KC2G", t, -4.04);              // the same burst: still heard here
+    list.setDial(14105000);
+    list.heard("W1AW", t, 7.0);                 // the same burst too
+    list.setDial(std::nullopt);
+    CHECK_EQ(list.cell(*list.find("W1AW"), Column::Band, t), std::string("20 m"));
+    CHECK_EQ(list.cell(*list.find("W1AW"), Column::Frequency, t), std::string("14.105 MHz"));
+    CHECK_EQ(list.cell(*list.find("KC2G"), Column::Band, t), std::string("40 m"));
+    CHECK_EQ(list.cell(*list.find("JA1XYZ"), Column::Band, t), std::string());
+    s = list.sorted(Column::Band, true, t);
+    CHECK_EQ(s[0]->call, std::string("KC2G"));     // 40 m before 20 m
+    CHECK_EQ(s[1]->call, std::string("W1AW"));
+    CHECK_EQ(s[2]->call, std::string("JA1XYZ"));   // not known: last
+    s = list.sorted(Column::Frequency, false, t);
+    CHECK_EQ(s[0]->call, std::string("W1AW"));
+    CHECK_EQ(s[2]->call, std::string("JA1XYZ"));
+
     // Auto's path: the weakest station heard lately, by its mean.
     std::optional<broadcast::PathReport> path = list.weakestPath(t);
     CHECK(path && path->call == "KC2G" && path->bursts == 1);

@@ -80,6 +80,11 @@ std::string usDataPlace(uint64_t dialHz);
 // most six, trailing zeros cut.
 std::string formatMHz(uint64_t hz);
 
+// Where the dial was, for a line about something heard or sent there:
+// "on 20 m at 14.105 MHz", "at 12.000 MHz" outside the bands, "" for 0
+// (not known).
+std::string dialPhrase(uint64_t hz);
+
 } // namespace radio
 } // namespace ragtime
 

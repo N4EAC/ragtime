@@ -4520,6 +4520,11 @@ void MainFrame::onDial()
         notedFilter_ = said;
         if (!said.empty()) host_->recorder().note(said, HostConnection::nowMs());
     }
+    // Stations heard and roll calls made from now on were on this dial
+    // (issue #234).
+    const std::optional<uint64_t> dial = rig_->dialHz();
+    stations_.setDial(dial);
+    chat_.setDial(dial);
     applySendGuard();
     showDial();
     showMeters();

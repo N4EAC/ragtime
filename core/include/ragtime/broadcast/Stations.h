@@ -39,12 +39,14 @@ enum class Column
     Key,        // the seal badge; signing comes in Stage 2
     Services,
     Snr,        // the last burst's, from data2g-host since Data2G PR #98
+    Band,       // the band and the radio's dial where it was last heard (issue #234)
+    Frequency,
 };
 
-constexpr int COLUMN_COUNT = 9;
+constexpr int COLUMN_COUNT = 11;
 constexpr std::array<Column, COLUMN_COUNT> ALL_COLUMNS = {
-    Column::Call, Column::Status, Column::Heard, Column::Snr, Column::Locator,
-    Column::Distance, Column::Bearing, Column::Key, Column::Services,
+    Column::Call, Column::Status, Column::Heard, Column::Snr, Column::Band, Column::Frequency,
+    Column::Locator, Column::Distance, Column::Bearing, Column::Key, Column::Services,
 };
 
 // "Call", "Status", "Heard", ..., "SNR".
@@ -100,6 +102,10 @@ struct Station
     gearbox::PathSnr path;
     // Every SNR in the last PATH_WINDOW_MS, oldest first, with its time.
     std::deque<std::pair<uint64_t, double>> snrs;
+
+    // The radio's dial when it was last heard (setDial), 0 when not known
+    // then: no rig, or the dial not read yet.
+    uint64_t dialHz = 0;
 };
 
 // The path the gearshift's Auto shifts for: the weakest station heard
@@ -125,6 +131,10 @@ class Stations
 public:
     // Our own callsign: our own records are never listed.
     void setMyCallsign(const std::string& callsign);
+    // The radio's dial as the app reads it (none: no rig, or not read
+    // yet). A station heard from now on was heard there: Band and
+    // Frequency.
+    void setDial(std::optional<uint64_t> hz) { dialHz_ = hz.value_or(0); }
     // Our own locator, for Distance and Bearing.
     void setHome(const std::string& locator);
     const std::string& home() const { return home_; }
@@ -176,7 +186,7 @@ public:
 
     // A cell's text: "W1AW", "● QRV", "3 min ago", "FN31", "3,951 km",
     // "81°", "" for Key until Stage 2, "automatic" for Services, "+3.5 dB"
-    // for SNR.
+    // for SNR, "20 m" for Band, "14.105 MHz" for Frequency.
     std::string cell(const Station& station, Column column, uint64_t nowMs) const;
 
     // Under the last-heard time in the narrow list: "FN31 · 3,951 km", or
@@ -185,11 +195,14 @@ public:
 
 private:
     Station& touch(const std::string& call, uint64_t nowMs);
+    // touch() for a station heard just now, at the dial.
+    Station& heardNow(const std::string& call, uint64_t nowMs);
 
     std::string me_;
     std::string home_;
     std::string partner_;
     bool partnerConnected_ = false;
+    uint64_t dialHz_ = 0;
     std::vector<Station> stations_;
     uint64_t version_ = 0;
 };

@@ -16,6 +16,7 @@
 #include "DrawnIcon.h"
 #include "Html.h"
 #include "Theme.h"
+#include "ragtime/radio/Bands.h"
 
 using namespace ragtime::broadcast;
 
@@ -83,9 +84,12 @@ protected:
                                                                     accentText(), 0.25)) + "\""
                            : wxString();
         // The last burst's SNR, under the time, from a host that reports
-        // one. It is never the part a narrow pane cuts off: the distance
-        // goes first, then the locator.
+        // one, after the band it was heard on when the dial is known
+        // ("20 m · +3.5 dB"). It is never the part a narrow pane cuts off:
+        // the distance goes first, then the locator.
         std::string snr = owner_->stations_.cell(*s, Column::Snr, owner_->nowMs_);
+        std::string band = owner_->stations_.cell(*s, Column::Band, owner_->nowMs_);
+        if (!band.empty()) snr = snr.empty() ? band : band + " \xc2\xb7 " + snr;
         std::string where = owner_->stations_.whereLine(*s);
         if (!snr.empty())
         {
@@ -308,6 +312,7 @@ wxString StationList::tooltip(long row) const
     const Station* s = stationAt((size_t)row);
     if (s == nullptr) return wxString();
     std::string tip = stations_.status(*s, nowMs_).how;
+    if (s->dialHz != 0) tip += "\nLast heard " + ragtime::radio::dialPhrase(s->dialHz);
     if (!s->software.empty()) tip += "\n" + s->software;
     if (belled(s->call) && bellTip_) tip += "\n" + bellTip_(s->call);
     return utf8(tip);
@@ -397,9 +402,11 @@ void StationList::rebuildColumns()
     {
         Column c = columns_[i];
         int width = c == Column::Status ? 125 : c == Column::Heard ? 90 : c == Column::Distance ? 85 : c == Column::Call ? 80
-                    : c == Column::Bearing ? 65 : c == Column::Key ? 40 : 75;
-        int align = c == Column::Distance || c == Column::Bearing || c == Column::Snr ? wxLIST_FORMAT_RIGHT
-                                                                                      : wxLIST_FORMAT_LEFT;
+                    : c == Column::Frequency ? 95 : c == Column::Bearing ? 65 : c == Column::Band ? 55
+                    : c == Column::Key ? 40 : 75;
+        int align = c == Column::Distance || c == Column::Bearing || c == Column::Snr || c == Column::Frequency
+                        ? wxLIST_FORMAT_RIGHT
+                        : wxLIST_FORMAT_LEFT;
         table_->AppendColumn(columnLabel(c), (wxListColumnFormat)align, FromDIP(width));
     }
     for (size_t i = 0; i < columns_.size(); i++)
