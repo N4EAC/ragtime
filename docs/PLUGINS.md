@@ -507,8 +507,10 @@ rest of Ragtime. A tab has, each part optional:
   drawing that comes back. The mouse and keys on it go to the plugin,
   which works out what they meant.
 
-A tab with no canvas gives its side column all the room, for a plugin
-whose tab is a list. A plugin's tab has an [x] on the tab itself, as
+A sash between the canvas and the side column lets the operator drag
+it wider or narrower (the canvas is painted again at its new size); the
+side column keeps its width as the window grows. A tab with no canvas
+gives its side column all the room, for a plugin whose tab is a list. A plugin's tab has an [x] on the tab itself, as
 Search's has (Ragtime's own three have none), and a middle click on the
 tab closes it too: the operator closes it there, and the plugin hears
 `tab.closed`. Ragtime draws its tab strip itself, the same on Linux,

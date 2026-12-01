@@ -27,6 +27,7 @@
 #include <wx/settings.h>
 #include <wx/sizer.h>
 #include <wx/slider.h>
+#include <wx/splitter.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 #include <wx/tglbtn.h>
@@ -36,6 +37,7 @@
 #include <wx/wrapsizer.h>
 
 #include "HostConnection.h"
+#include "Theme.h"
 
 using namespace ragtime;
 using plugin::Control;
@@ -237,6 +239,10 @@ private:
                 auto* lc = new wxListCtrl(parent_, wxID_ANY, wxDefaultPosition,
                                           wxSize(-1, parent_->FromDIP(vertical_ ? 160 : 90)),
                                           wxLC_REPORT | wxLC_SINGLE_SEL);
+                // GTK's table is wx's own, which keeps the colours it was
+                // made with: these follow the light and dark switch.
+                followThemeBackground(lc, wxSYS_COLOUR_LISTBOX);
+                followThemeText(lc, [] { return wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT); });
                 for (const plugin::Column& k : c.columns)
                     lc->AppendColumn(utf8(k.label), k.right ? wxLIST_FORMAT_RIGHT : wxLIST_FORMAT_LEFT);
                 lc->Bind(wxEVT_LIST_ITEM_SELECTED, [this, i](wxListEvent& e) { tableUsed(i, e.GetIndex(), "pick"); });
@@ -967,22 +973,31 @@ public:
         // Closed by the [x] on its tab (TabBook).
         sizer->Add(top, 0, wxEXPAND | wxALL, FromDIP(4));
 
-        auto* middle = new wxBoxSizer(wxHORIZONTAL);
-        middle_ = middle;
-        canvas_ = new PluginCanvas(this, tabs_, plugin_, tab_);
-        middle->Add(canvas_, 1, wxEXPAND);
-        side_ = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL);
+        // The canvas and the side column, with a sash between them to
+        // drag; the side keeps its width as the tab grows.
+        split_ = new wxSplitterWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                      wxSP_LIVE_UPDATE | wxSP_3DSASH | wxSP_NO_XP_THEME);
+        split_->SetSashGravity(1.0);
+        split_->SetMinimumPaneSize(FromDIP(MIN_PANE_DIP));
+        canvas_ = new PluginCanvas(split_, tabs_, plugin_, tab_);
+        side_ = new wxScrolledWindow(split_, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL);
         side_->SetScrollRate(0, FromDIP(10));
         sideSizer_ = new wxBoxSizer(wxVERTICAL);
         side_->SetSizer(sideSizer_);
-        side_->SetMinSize(FromDIP(wxSize(150, -1)));
-        middle->Add(side_, 0, wxEXPAND | wxLEFT, FromDIP(6));
-        sizer->Add(middle, 1, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(4));
+        split_->Initialize(canvas_);
+        side_->Hide();
+        split_->Bind(wxEVT_SPLITTER_SASH_POS_CHANGED, [this](wxSplitterEvent& e) {
+            e.Skip();
+            sideWidth_ = split_->GetClientSize().x - e.GetSashPosition();
+        });
+        // A double click on the sash would hide the side column for good.
+        split_->Bind(wxEVT_SPLITTER_DOUBLECLICKED, [](wxSplitterEvent& e) { e.Veto(); });
+        sizer->Add(split_, 1, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(4));
 
         bottomSizer_ = new wxWrapSizer(wxHORIZONTAL, wxREMOVE_LEADING_SPACES);
         sizer->Add(bottomSizer_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(4));
         status_ = new wxStaticText(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-        status_->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+        followThemeText(status_, [] { return wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT); });
         sizer->Add(status_, 0, wxEXPAND | wxALL, FromDIP(4));
         SetSizer(sizer);
 
@@ -1006,21 +1021,43 @@ public:
         toolbar_->set(layout.toolbar);
         sideRow_->set(layout.side);
         bottom_->set(layout.bottom);
-        side_->Show(!sideRow_->empty());
-        side_->FitInside();
         if (status_->GetLabel() != utf8(layout.status)) status_->SetLabel(utf8(layout.status));
-        canvas_->Show(layout.canvas.present);
         canvas_->setSpec(layout.canvas);
-        // With no canvas, the side column has the room.
-        if (wxSizerItem* item = middle_->GetItem(side_))
-        {
-            item->SetProportion(layout.canvas.present ? 0 : 1);
-            item->SetFlag(layout.canvas.present ? (wxEXPAND | wxLEFT) : wxEXPAND);
-        }
+        arrange(layout.canvas.present, !sideRow_->empty());
+        side_->FitInside();
         relayout();
     }
 
 private:
+    static constexpr int MIN_PANE_DIP = 100;
+    static constexpr int SIDE_DIP = 150;    // the side column's least width at first
+
+    // What the splitter shows: the canvas and the side column side by side,
+    // or whichever of them there is alone (with no canvas, the side column
+    // has the room).
+    void arrange(bool canvas, bool side)
+    {
+        int want = canvas && side ? 3 : side ? 2 : canvas ? 1 : 0;
+        if (want == arranged_) return;
+        arranged_ = want;
+        if (split_->IsSplit()) split_->Unsplit(side_);
+        wxWindow* alone = want == 2 ? static_cast<wxWindow*>(side_) : static_cast<wxWindow*>(canvas_);
+        wxWindow* other = alone == canvas_ ? static_cast<wxWindow*>(side_) : static_cast<wxWindow*>(canvas_);
+        wxWindow* shown = split_->GetWindow1();
+        if (shown == nullptr) split_->Initialize(alone);
+        else if (shown != alone) split_->ReplaceWindow(shown, alone);
+        other->Hide();
+        alone->Show(want != 0);
+        if (want != 3) return;
+        if (sideWidth_ <= 0)
+        {
+            int scrollbar = wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, side_);
+            sideWidth_ = std::max(FromDIP(SIDE_DIP), side_->GetBestVirtualSize().x + scrollbar + FromDIP(6));
+        }
+        side_->Show();
+        split_->SplitVertically(canvas_, side_, -sideWidth_);
+    }
+
     void relayout()
     {
         Layout();
@@ -1033,7 +1070,9 @@ private:
     wxBoxSizer* toolbarSizer_ = nullptr;
     wxBoxSizer* sideSizer_ = nullptr;
     wxBoxSizer* bottomSizer_ = nullptr;
-    wxBoxSizer* middle_ = nullptr;
+    wxSplitterWindow* split_ = nullptr;
+    int arranged_ = -1;     // arrange()'s last
+    int sideWidth_ = 0;     // the side column's, as last dragged: 0 for none yet
     wxScrolledWindow* side_ = nullptr;
     PluginCanvas* canvas_ = nullptr;
     wxStaticText* status_ = nullptr;
