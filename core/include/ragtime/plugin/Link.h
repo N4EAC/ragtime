@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -39,6 +40,17 @@ constexpr uint64_t BAD_LINES_MS = 60 * 1000;
 // chat.note: at most one in this long, and so many characters.
 constexpr uint64_t NOTE_GAP_MS = 2000;
 constexpr size_t MAX_NOTE = 200;
+// chat.card (docs/PLUGINS.md, "Cards in chat"): a picture of at most
+// this many units a side, this many ops, and buttons; a card shown again
+// under its id within CARD_UPDATE_MS waits for the rest of it (only the
+// latest kept); the ids of this many cards are remembered for updates.
+constexpr int MAX_CARD_WIDTH = 480;
+constexpr int MAX_CARD_HEIGHT = 360;
+constexpr size_t MAX_CARD_OPS = 20000;
+constexpr size_t MAX_CARD_BUTTONS = 4;
+constexpr size_t MAX_CARD_LABEL = 24;
+constexpr uint64_t CARD_UPDATE_MS = 250;
+constexpr size_t CARDS_REMEMBERED = 64;
 // Records remembered so one heard twice goes to the plugin once.
 constexpr size_t HEARD_REMEMBERED = 512;
 // A paint callback not answered in this long is asked again when the tab
@@ -70,6 +82,27 @@ struct KeyEvent
     bool repeat = false;    // held down
 };
 
+// A card in the Broadcast or Session tab, this station's only: a line,
+// and under it a picture the plugin paints and up to four buttons.
+struct CardButton
+{
+    std::string id;
+    std::string label;
+};
+
+struct Card
+{
+    std::string tab;                // "broadcast" or "session"
+    std::string id;                 // the plugin's name for it, "" for none: shown again, it is replaced
+    std::string text;               // the line, as a chat.note's
+    std::string call;               // the station it is about, if any
+    int width = 0, height = 0;      // the picture's, in units; 0 for none
+    Colour background;              // the picture's, under the ops
+    std::vector<PaintOp> ops;
+    std::vector<CardButton> buttons;
+    bool update = false;            // it replaces a card shown before under its id
+};
+
 // An App record for this plugin, heard.
 struct Heard
 {
@@ -94,6 +127,8 @@ public:
         std::function<std::string(const std::string& call, const std::string& why)> requestCall;
         // A local line in the Broadcast or Session tab.
         std::function<void(const std::string& tab, const std::string& text, const std::string& call)> chatNote;
+        // A card for the Broadcast or Session tab (chat.card).
+        std::function<void(const Card& card)> chatCard;
         // The plugin's menu changed.
         std::function<void()> menuChanged;
 
@@ -177,6 +212,10 @@ public:
     void noticeOpened(Path path, const std::string& from, const std::string& to, const std::string& text,
                       uint32_t time, const std::vector<uint8_t>& data, bool ours, uint64_t nowMs);
 
+    // The operator clicked a card's picture (button "") or one of its
+    // buttons (card.clicked).
+    void cardClicked(const std::string& tab, const std::string& id, const std::string& button, uint64_t nowMs);
+
     // Tabs. What each open tab holds, as the plugin last said, with the
     // operator's choices since.
     const std::map<std::string, TabLayout>& tabs() const { return tabs_; }
@@ -226,6 +265,8 @@ private:
     void send(const Message& m, uint64_t nowMs);
     void menuSet(const Message& m, bool forStation);
     void chatNote(const Message& m, uint64_t nowMs);
+    void chatCard(const Message& m, uint64_t nowMs);
+    void showCard(Card card, uint64_t nowMs);
     void requestCall(const Message& m);
     // tab.*: answered when a request; a notification that can't be done
     // is noted as the problem.
@@ -281,6 +322,9 @@ private:
     std::deque<uint64_t> badLines_;
     bool notedEver_ = false;
     uint64_t lastNoteMs_ = 0;
+    std::deque<std::string> cardIds_;               // named cards shown, oldest first
+    std::map<std::string, uint64_t> cardShownMs_;   // id: when last shown
+    std::map<std::string, Card> cardsHeld_;         // id: an update waiting out CARD_UPDATE_MS
 
     // Tabs.
     struct LayerPaint

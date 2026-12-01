@@ -409,6 +409,9 @@ public:
     // A plugin's line in the tab (Kind::Note). Returns its row.
     uint64_t addNote(const std::string& from, const std::string& text, const std::string& appName, bool ours,
                      uint64_t nowMs, uint16_t app = 0, uint32_t appTime = 0, std::vector<uint8_t> appData = {});
+    // A plugin's line given new words (a card shown again under its id):
+    // false when the row is gone or isn't a plugin's.
+    bool setNote(uint64_t id, const std::string& text);
 
     // Pause sending: new messages wait as Queued.
     void setPaused(bool paused, uint64_t nowMs);

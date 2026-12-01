@@ -565,7 +565,13 @@ into the APK, so rebuild it after changing them.
   anyway: a plugin send's `ride_s` (D2G, unsealed, up to 600 s) waits
   for the next chat line (`BroadcastChat::onRiders`) or another
   plugin's message (`Switchboard::takeRiders`), PLUGINS.md "Riding
-  along". Tic-tac-toe is only the bench's game.
+  along". Since 2026-12-01 (Tyler's ask, through Jeff) a plugin can put
+  a card in the Broadcast or Session tab (`chat.card`, PLUGINS.md "Cards
+  in chat"): a note's line with a picture Ragtime paints from the
+  plugin's ops (`PluginTabs::paintCard`, served to the chat's HTML from
+  memory by `app/src/PluginCards`) and up to four buttons, on this
+  station only; sent again under its id it changes in place, and clicks
+  come back as `card.clicked`. Tic-tac-toe is only the bench's game.
 - KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
   name in docs and the window, `PlainKiss` in code): a KISS modem that
   isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with

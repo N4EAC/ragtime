@@ -316,6 +316,9 @@ plugin::Link::Callbacks PluginHost::callbacksFor(Plugin& p)
     cb.chatNote = [this, pp](const std::string& tab, const std::string& text, const std::string& call) {
         if (hooks_.chatNote) hooks_.chatNote(tab, text, call, pp->manifest.name);
     };
+    cb.chatCard = [this, pp](const plugin::Card& card) {
+        if (hooks_.chatCard) hooks_.chatCard(card, pp->manifest.id, pp->manifest.name);
+    };
     cb.menuChanged = [this]() {
         if (hooks_.changed) hooks_.changed();
     };
@@ -569,6 +572,12 @@ void PluginHost::appsMayHaveChanged()
     if (apps == lastApps_) return;
     lastApps_ = apps;
     if (hooks_.appsChanged) hooks_.appsChanged();
+}
+
+void PluginHost::cardClicked(const std::string& plugin, const std::string& tab, const std::string& id,
+                             const std::string& button)
+{
+    if (plugin::Link* l = link(plugin)) l->cardClicked(tab, id, button, HostConnection::nowMs());
 }
 
 bool PluginHost::opensNotices(uint16_t app) const

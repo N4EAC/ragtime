@@ -1139,6 +1139,19 @@ uint64_t BroadcastChat::addNote(const std::string& from, const std::string& to, 
     return m.id;
 }
 
+bool BroadcastChat::setNote(uint64_t id, const std::string& text)
+{
+    for (Message& m : messages_)
+    {
+        if (m.id != id) continue;
+        if (m.kind != Message::Kind::Note) return false;
+        m.text = text;
+        version_++;
+        return true;
+    }
+    return false;
+}
+
 protocol::Record BroadcastChat::record(protocol::Body body, uint32_t time, uint32_t item)
 {
     return numbering_.record(std::move(body), time, item);

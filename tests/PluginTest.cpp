@@ -623,6 +623,7 @@ struct Plugin
     std::string requestedCall;
     int menuChanges = 0;
     std::vector<std::string> notes;
+    std::vector<Card> cards;
 
     Link::Callbacks callbacks()
     {
@@ -642,6 +643,7 @@ struct Plugin
         cb.chatNote = [this](const std::string&, const std::string& text, const std::string&) {
             notes.push_back(text);
         };
+        cb.chatCard = [this](const Card& card) { cards.push_back(card); };
         cb.menuChanged = [this]() { menuChanges++; };
         return cb;
     }
@@ -944,6 +946,83 @@ void testRpc()
 
 } // namespace
 
+void testLinkCards()
+{
+    Plugin p;
+    Link link(tictactoe(), p.callbacks());
+    link.setStation({"AG7EW", ""});
+    link.setConditions(up(), "", 0);
+    link.onLine(R"({"jsonrpc":"2.0","id":1,"method":"hello","params":{"api":1,"app":4}})", 0);
+    CHECK(*p.answer(1)->objectAt("result")->boolAt("cards"));
+
+    // A card with a picture and buttons.
+    link.onLine(R"({"jsonrpc":"2.0","id":2,"method":"chat.card","params":{"tab":"broadcast","text":"K7ABC played","id":"game-1","call":"K7ABC",)"
+                R"("picture":{"width":120,"height":40,"ops":[["brush","@highlight"],["rect",0,0,120,40]]},)"
+                R"("buttons":[{"id":"open","label":"Open"},{"id":"resign","label":"Resign"}]}})",
+                1000);
+    CHECK(p.answer(2)->objectAt("result") != nullptr);
+    CHECK_EQ(p.cards.size(), (size_t)1);
+    if (!p.cards.empty())
+    {
+        const Card& c = p.cards[0];
+        CHECK_EQ(c.tab, std::string("broadcast"));
+        CHECK_EQ(c.id, std::string("game-1"));
+        CHECK_EQ(c.call, std::string("K7ABC"));
+        CHECK(c.width == 120 && c.height == 40 && c.ops.size() == 2 && !c.update);
+        CHECK(c.background.theme == ThemeColour::Window);
+        CHECK(c.buttons.size() == 2 && c.buttons[1].id == "resign" && c.buttons[1].label == "Resign");
+    }
+
+    // Refused: buttons with no id, nothing to show, too wide, five buttons, a bad tab.
+    link.onLine(R"({"jsonrpc":"2.0","id":3,"method":"chat.card","params":{"tab":"broadcast","text":"x","buttons":[{"id":"a","label":"A"}]}})",
+                5000);
+    link.onLine(R"({"jsonrpc":"2.0","id":4,"method":"chat.card","params":{"tab":"broadcast","text":""}})", 5000);
+    link.onLine(R"({"jsonrpc":"2.0","id":5,"method":"chat.card","params":{"tab":"broadcast","text":"x","picture":{"width":481,"height":9,"ops":[]}}})",
+                5000);
+    link.onLine(R"({"jsonrpc":"2.0","id":6,"method":"chat.card","params":{"tab":"broadcast","text":"x","id":"c","buttons":[)"
+                R"({"id":"a","label":"A"},{"id":"b","label":"B"},{"id":"c","label":"C"},{"id":"d","label":"D"},{"id":"e","label":"E"}]}})",
+                5000);
+    link.onLine(R"({"jsonrpc":"2.0","id":7,"method":"chat.card","params":{"tab":"files","text":"x"}})", 5000);
+    for (int id = 3; id <= 7; id++)
+        CHECK(p.answer(id) && p.answer(id)->objectAt("error") &&
+              *p.answer(id)->objectAt("error")->numberAt("code") == (double)INVALID_PARAMS);
+    CHECK_EQ(p.cards.size(), (size_t)1);
+
+    // Sent again under its id: an update, shown at once, then held to one per CARD_UPDATE_MS, the latest kept.
+    link.onLine(R"({"jsonrpc":"2.0","id":8,"method":"chat.card","params":{"tab":"broadcast","text":"K7ABC won","id":"game-1"}})",
+                6000);
+    CHECK(p.cards.size() == 2 && p.cards.back().update && p.cards.back().text == "K7ABC won");
+    link.onLine(R"({"jsonrpc":"2.0","id":9,"method":"chat.card","params":{"tab":"broadcast","text":"one","id":"game-1"}})", 6050);
+    link.onLine(R"({"jsonrpc":"2.0","id":10,"method":"chat.card","params":{"tab":"broadcast","text":"two","id":"game-1"}})", 6100);
+    CHECK_EQ(p.cards.size(), (size_t)2);
+    link.tick(6100);
+    CHECK_EQ(p.cards.size(), (size_t)2);
+    link.tick(6000 + CARD_UPDATE_MS);
+    CHECK(p.cards.size() == 3 && p.cards.back().text == "two" && p.cards.back().update);
+    link.tick(7000);
+    CHECK_EQ(p.cards.size(), (size_t)3);
+
+    // A new card shares the notes' gap: too soon after the last, it's dropped, not refused.
+    link.onLine(R"({"jsonrpc":"2.0","id":11,"method":"chat.card","params":{"tab":"session","text":"new"}})", 7000);
+    link.onLine(R"({"jsonrpc":"2.0","id":12,"method":"chat.card","params":{"tab":"session","text":"too soon"}})", 7500);
+    CHECK(p.cards.size() == 4 && p.cards.back().text == "new" && !p.cards.back().update);
+    CHECK(p.answer(12)->objectAt("result") != nullptr);
+
+    // Clicks go back to the plugin.
+    link.cardClicked("broadcast", "game-1", "open", 8000);
+    const json::Value* click = p.method("card.clicked");
+    CHECK(click != nullptr);
+    if (click != nullptr)
+    {
+        const json::Value* params = click->objectAt("params");
+        CHECK_EQ(*params->stringAt("tab"), std::string("broadcast"));
+        CHECK_EQ(*params->stringAt("id"), std::string("game-1"));
+        CHECK_EQ(*params->stringAt("button"), std::string("open"));
+    }
+    link.cardClicked("broadcast", "", "", 8100);    // no id: nothing to tell
+    CHECK_EQ(p.count("card.clicked"), (size_t)1);
+}
+
 int main()
 {
     testJson();
@@ -961,5 +1040,6 @@ int main()
     testLinkHello();
     testLinkSendAndHear();
     testLinkOtherCalls();
+    testLinkCards();
     return ragtime_test::finish();
 }

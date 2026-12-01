@@ -167,6 +167,14 @@ public:
         noticeOpens_ = std::move(opens);
         onNoticeOpened_ = std::move(open);
     }
+    // Plugins' cards (docs/PLUGINS.md, "Cards in chat"): what goes under a
+    // note row's line, and a click on its picture (button "") or a button.
+    void pluginCards(std::function<wxString(uint64_t row, bool picked, const wxWindow* list)> html,
+                     std::function<void(uint64_t row, const std::string& button)> clicked)
+    {
+        cardHtml_ = std::move(html);
+        onCard_ = std::move(clicked);
+    }
     void pastPictures(std::function<wxString(const std::string& path, const wxWindow* list, const wxString& href)> html,
                       std::function<void(const std::string& path)> view)
     {
@@ -279,6 +287,8 @@ private:
     std::function<void(const std::string&)> onViewPast_;
     std::function<bool(uint16_t)> noticeOpens_;
     std::function<void(const ragtime::plugin::Notice&)> onNoticeOpened_;
+    std::function<wxString(uint64_t, bool, const wxWindow*)> cardHtml_;
+    std::function<void(uint64_t, const std::string&)> onCard_;
     std::function<wxString(const std::string&, const wxWindow*, bool)> voiceHtml_;
     std::function<void(const std::string&, const std::string&)> onVoice_;
     std::function<bool(uint64_t, FileCard&)> fileCard_;

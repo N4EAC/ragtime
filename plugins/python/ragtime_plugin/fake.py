@@ -136,6 +136,7 @@ class FakeRagtime:
         # What the plugin did.
         self.sent = []          # every Sent, in order
         self.notes = []         # (tab, text, call)
+        self.cards = []         # chat.card params as shown; one sent again under its id replaces it
         self.menu = []
         self.menu_for = {}
         self.call_requests = []  # (call, why)
@@ -257,6 +258,7 @@ class FakeRagtime:
             "menu.set": self._menu_set,
             "menu.set_for": self._menu_set_for,
             "chat.note": self._note,
+            "chat.card": self._card,
             "session.request_call": self._request_call,
             "operator.active": self._operator_active,
         }.get(method)
@@ -286,6 +288,7 @@ class FakeRagtime:
             "max_data": self.limits(),
             "seals": bool(self.seals),
             "tabs": True,
+            "cards": True,
             "theme": self._theme_value(),
         })
         self.notify("transport", self.transport())
@@ -394,6 +397,33 @@ class FakeRagtime:
             return self._refuse(rid, "chat.note", INVALID_PARAMS, "tab and text")
         self.notes.append((tab, text, p.get("call")))
         self._answer(rid, {})
+
+    def _card(self, rid, p):
+        why = check_card(p)
+        if why:
+            return self._refuse(rid, "chat.card", INVALID_PARAMS, why)
+        card = dict(p)
+        for i, shown in enumerate(self.cards):
+            if card.get("id") and shown.get("id") == card["id"]:
+                self.cards[i] = card
+                break
+        else:
+            self.cards.append(card)
+        self._answer(rid, {})
+
+    def card(self, id):
+        """The card shown under `id`, as last sent, or None."""
+        for c in self.cards:
+            if c.get("id") == id:
+                return c
+        return None
+
+    def click_card(self, id, button="", tab=None):
+        """The operator clicks card `id`'s picture, or its button `button`."""
+        card = self.card(id)
+        if tab is None:
+            tab = card.get("tab", "broadcast") if card else "broadcast"
+        self.notify("card.clicked", {"tab": tab, "id": id, "button": button})
 
     def _request_call(self, rid, p):
         call = p.get("call")
@@ -1088,6 +1118,54 @@ def check_ops(ops):
             depth -= 1
             if depth < 0:
                 return "op %d pops more than was pushed" % i
+    return None
+
+
+MAX_CARD_WIDTH = 480
+MAX_CARD_HEIGHT = 360
+MAX_CARD_OPS = 20000
+MAX_CARD_BUTTONS = 4
+MAX_CARD_LABEL = 24
+
+
+def check_card(p):
+    """None when Ragtime would take these chat.card params, else why not."""
+    tab, text = p.get("tab"), p.get("text")
+    if tab not in ("broadcast", "session"):
+        return "chat.card needs tab, broadcast or session"
+    if not isinstance(text, str) or len(text) > MAX_NOTE or not _plain(text):
+        return "a card's text is plain, at most 200 characters"
+    if p.get("id") is not None and not _valid_id(p["id"]):
+        return "a card's id is letters, digits and -_.: (32 at most)"
+    pic = p.get("picture")
+    if pic is not None:
+        w = pic.get("width") if isinstance(pic, dict) else None
+        h = pic.get("height") if isinstance(pic, dict) else None
+        if not (_number(w) and _number(h) and 1 <= w <= MAX_CARD_WIDTH and 1 <= h <= MAX_CARD_HEIGHT):
+            return "a card's picture is 1 to 480 units wide and 1 to 360 high"
+        if "ops" not in pic:
+            return "a card's picture needs ops"
+        ops = pic["ops"]
+        if isinstance(ops, list) and len(ops) > MAX_CARD_OPS:
+            return "a card's picture: more than %d ops" % MAX_CARD_OPS
+        why = check_ops(ops)
+        if why:
+            return "a card's picture: " + why
+        if "background" in pic and not _colour(pic["background"]):
+            return "a card's background is a colour"
+    buttons = p.get("buttons")
+    if buttons is not None:
+        if not isinstance(buttons, list) or len(buttons) > MAX_CARD_BUTTONS:
+            return "a card has at most 4 buttons"
+        for b in buttons:
+            label = b.get("label") if isinstance(b, dict) else None
+            if not (isinstance(b, dict) and _valid_id(b.get("id")) and isinstance(label, str) and label
+                    and len(label) <= MAX_CARD_LABEL and _plain(label)):
+                return "a card's button has an id and a label of at most 24 characters"
+    if not text and pic is None:
+        return "a card needs text or a picture"
+    if not p.get("id") and buttons:
+        return "a card with buttons needs an id"
     return None
 
 

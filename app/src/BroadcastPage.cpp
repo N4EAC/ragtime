@@ -290,6 +290,16 @@ protected:
             owner_->CallAfter([owner, key, what]() { owner->onVoice_(key, what); });
             return;
         }
+        if (href == "card" || href.StartsWith("card:"))
+        {
+            // A plugin's card: its picture or a button, back to the plugin.
+            if (m->kind != Message::Kind::Note || !owner_->onCard_) return;
+            uint64_t id = m->id;
+            std::string button = href == "card" ? std::string() : std::string(href.Mid(5).utf8_str());
+            BroadcastPage* owner = owner_;
+            owner_->CallAfter([owner, id, button]() { owner->onCard_(id, button); });
+            return;
+        }
         if (href == "plugin")
         {
             // A notice's plugin name: the plugin opens it, in its tab.
@@ -411,7 +421,7 @@ private:
              << "<td width=\"" << BADGE_ROOM << "\" valign=\"top\"></td>"
              << "<td valign=\"top\" nowrap><font" << font << ">" << clock(m.atMs) << "</font></td>"
              << "<td valign=\"top\" width=\"100%\"><font" << font << "><i>" << htmlEscape(line) << name
-             << "</i></font></td>"
+             << "</i></font>" << (owner_->cardHtml_ ? owner_->cardHtml_(m.id, picked, this) : wxString()) << "</td>"
              << "</tr></table>";
         return html;
     }

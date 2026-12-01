@@ -1339,6 +1339,30 @@ std::string PluginTabs::image(const std::string& plugin, const std::string& id, 
     return std::string();
 }
 
+wxImage PluginTabs::paintCard(const std::string& plugin, const plugin::Card& card, double scale) const
+{
+    int w = std::max(1, (int)(card.width * scale + 0.5));
+    int h = std::max(1, (int)(card.height * scale + 0.5));
+    wxBitmap bmp(w, h, 24);
+    {
+        wxMemoryDC dc(bmp);
+        dc.SetBackground(wxBrush(card.background.none ? themeColour(plugin::ThemeColour::Window)
+                                                      : colourOf(card.background)));
+        dc.Clear();
+        std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+        if (gc)
+        {
+            gc->SetAntialiasMode(wxANTIALIAS_DEFAULT);
+            gc->Clip(0, 0, w, h);
+            gc->Scale(scale, scale);
+            auto image = [this, &plugin](const std::string& id) { return bitmap(plugin, id); };
+            replay(*gc, card.ops, image);
+        }
+        dc.SelectObject(wxNullBitmap);
+    }
+    return bmp.ConvertToImage();
+}
+
 const wxBitmap* PluginTabs::bitmap(const std::string& plugin, const std::string& id) const
 {
     auto p = images_.find(plugin);
