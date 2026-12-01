@@ -1520,6 +1520,7 @@ void MainFrame::stationPicked(const std::string& call)
     {
         globus_->setStation("", "");
         globus_->setPathStrip(nullptr, 0);
+        stripShownMs_ = 0;
         return;
     }
     uint64_t now = HostConnection::nowMs();
@@ -1557,7 +1558,13 @@ void MainFrame::stationPicked(const std::string& call)
     bool current = !locator.empty();
     if (locator.empty()) locator = pathLog_.lastLocator(call);
     globus_->setStation(call, locator, current || locator.empty(), details, fromRecent);
-    globus_->setPathStrip(&strip, now);
+    // Drawn again only when stripFor made it anew (a new line, another
+    // station, the minute), not on every tick of the clock.
+    if (stripMs_ != stripShownMs_)
+    {
+        globus_->setPathStrip(&strip, now);
+        stripShownMs_ = stripMs_;
+    }
 }
 
 std::string MainFrame::pickedCall() const
