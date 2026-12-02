@@ -79,6 +79,7 @@ Result:
 | `hands` | boolean | Whether it may use Hands (Hands, below): its manifest asks for them and the operator lets it |
 | `tabs` | boolean | Whether this Ragtime shows plugins' tabs (Tabs, below). A Ragtime without them leaves it out |
 | `cards` | boolean | Whether this Ragtime shows cards in chat (`chat.card`, below). A Ragtime without them leaves it out |
+| `globus` | boolean | Whether this Ragtime takes layers, clicks and menu items on Globus (Globus, below). A Ragtime without them leaves it out |
 | `theme` | object | Light or dark, and the theme's colours (Light and dark, below) |
 
 An `api` Ragtime doesn't speak gets error `-32003`, and Ragtime says so
@@ -482,8 +483,8 @@ submenu, and items for at most 32 stations.
 
 A click sends `menu.invoked` (notification): `item` (its `id`), `call`
 (the station whose menu it was) and `from` (`stations`, `recent`,
-`chat`, `hands`, `session` for the Session tab's plug button, or
-`other`). It counts as the operator using the
+`chat`, `hands`, `session` for the Session tab's plug button,
+`globus` for the globe's menu (Globus, below), or `other`). It counts as the operator using the
 plugin (Budget).
 
 A plugin that stops answering keeps its last menu, greyed, until it
@@ -799,6 +800,142 @@ popups are up for a plugin at once; a fourth is refused. They close
 when the plugin stops.
 
 `tab.bell` (notification) is the system's beep: no, that can't be done.
+
+## Globus: layers, clicks and the globe's menu
+
+A plugin may draw on Globus, the globe in the pane at the right of
+Ragtime's window, hear where the operator clicks on it, and put items on
+the menu the globe gives on a right-click. Ragtime keeps the globe: it
+turns, zooms and lights it as ever, and draws what the plugin gives it
+in its place on the earth. The plugin never sees the screen, the spin
+or the zoom; everything it gives or hears is a place on the earth, in
+degrees of latitude and longitude or as a Maidenhead locator.
+
+Nothing here goes on the air. A plugin that wants other stations to see
+its marks sends what they mean in its own App records, and the plugin at
+each station draws them there.
+
+`hello`'s result has `globus: true` from a Ragtime that does this. One
+without it leaves it out and refuses the methods below as unknown.
+
+### Layers: `globus.layer`
+
+`globus.layer` (request) draws one of the plugin's layers, or draws it
+again: everything the layer held before is replaced. It answers `{}`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `layer` | string | The plugin's own id for it, letters, digits and `-_.:`, at most 32. A plugin may have 4 layers |
+| `title` | string | The layer's name in the Globus pane's layer list, at most 32 characters |
+| `marks` | array | What it draws (below). An empty list leaves the layer in the list with nothing on the globe |
+| `visible` | boolean, optional | The plugin's own wish, default true. The operator's tick in the layer list wins over it |
+| `clicks` | boolean, optional | Send this plugin `globus.clicked` (below), default false |
+
+`globus.remove` (request): `layer`, and the layer goes from the globe and
+the list. A plugin that stops loses its layers; one that starts again
+draws them again.
+
+A place is `{"locator": "CN85pm"}` (2, 4 or 6 characters; the middle of
+the square) or `{"lat": 45.5, "lon": -122.6}` (degrees, north and east
+positive). Each mark is an object with a `kind`:
+
+| `kind` | Fields | What Ragtime draws |
+| --- | --- | --- |
+| `point` | `at` (a place), `label` (optional, at most 32 characters), `size` (optional, 3 to 12 pixels, default 5) | A dot, with its label beside it when there is room |
+| `path` | `from`, `to` (places) | The great circle between them, the short way round |
+| `line` | `points` (2 to 64 places) | Great circles from each to the next |
+| `area` | `points` (3 to 64 places) | The polygon they bound, its edges great circles, filled |
+| `ring` | `at` (a place), `km` (1 to 20,000) | Every point that far from `at`: a circle on the earth |
+| `square` | `locator` (2, 4 or 6 characters) | The grid square's outline, filled |
+
+Any mark may also have:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The plugin's name for it, at most 32 characters: a click on it comes back with it |
+| `colour` | `"#rrggbb"` or a theme colour (`"@highlight"`, Light and dark, above). Default `"@highlight"` |
+| `fill` | For `area`, `square` and `ring`: a fill colour, drawn a quarter opaque. Default none |
+| `width` | A line's width, 1 to 4 pixels, default 1.5 |
+| `dash` | `true` for a dashed line |
+| `tip` | Words shown while the pointer rests on it, at most 80 characters |
+
+At most 500 marks for all of a plugin's layers, and at most 2,000
+places in them. A mark with a place that isn't one, or with fields out
+of range, refuses the whole request (`-32602`, saying which), and the
+layer stays as it was.
+
+Ragtime draws the plugin layers over the land and the sunlight and
+under its own marks: the station dots, the picked path and the Recent
+work blink stay on top, so a plugin can't hide what Ragtime shows. What
+lies behind the globe is hidden, and a line or area that goes over the
+edge is cut there.
+
+**The layer list.** The Globus pane lists every plugin layer, with the
+plugin's name and a tick box, so the operator decides what shows. A
+layer the operator unticks stays unticked across restarts, whatever the
+plugin's `visible` says.
+
+### Clicks: `globus.listen`, `globus.clicked`
+
+A left click anywhere on the globe goes to each plugin listening, on a
+mark or not. A plugin listens while it has a layer with `clicks: true`,
+or after `globus.listen` (request) with `on: true` (and stops with
+`on: false`). A plugin that only draws hears nothing.
+
+`globus.clicked` (notification):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lat`, `lon` | number | Where on the earth, in degrees, to 0.01 |
+| `locator` | string | The 6-character square there |
+| `shift`, `ctrl`, `alt` | boolean | The keys held |
+| `mark` | object, optional | `layer` and `id` of the plugin's own mark under the pointer (the topmost, when several), when it has an `id` |
+| `station` | string, optional | A station Ragtime shows there (its dot under the pointer) |
+
+Only a click counts: a press and release with the globe not turned
+between them. A drag turns the globe and sends nothing, a double-click
+zooms as before and sends nothing more, and a click off the disc, in
+space, sends nothing. Every plugin listening hears the same click. It
+counts as the operator using the plugin (Budget).
+
+### The globe's menu
+
+A right-click on the globe opens its menu, Ragtime's own, as the
+callsign menus are:
+
+- At the top, greyed, the square under the pointer and its distance
+  from this station: "CN85pm · 1,240 km".
+- Ragtime's items: Copy locator, and Centre here. With a station's dot
+  under the pointer, that station's callsign menu follows (Call, `@`
+  message, its paths), as in the station list.
+- Then each plugin's submenu, under its name, for each plugin that gave
+  the globe items.
+
+A plugin gives the globe's menu its items with `menu.set_globus`
+(request): `items`, as `menu.set`'s (The callsign menu, above), with one
+more `needs` value, `"station"`, greyed unless a station's dot is under
+the pointer. An empty list removes the submenu. At most 12 items, and
+12 in each submenu.
+
+A pick sends `menu.invoked` with `from: "globus"`, the `item`, and the
+place: `lat`, `lon` and `locator` as `globus.clicked` gives them, `call`
+when a station is under the pointer (else empty), and `mark` when the
+right-click was on one of the plugin's own marks with an `id`. A
+right-click sends no `globus.clicked`.
+
+### In the Python package
+
+`globus_layer(layer, title, marks, visible=True, clicks=False)`,
+`globus_remove(layer)`, `globus_listen(on=True)` and
+`set_globus_menu(items)`; `on_globus_click(click)` gets a `GlobusClick`
+(`lat`, `lon`, `locator`, `shift`, `ctrl`, `alt`, `mark`, `station`),
+and `on_menu`'s `source` is `"globus"` for the globe's menu, with the
+place in its params. `ragtime_plugin.globus` makes the marks
+(`point(at, label)`, `path(a, b)`, `line(points)`, `area(points)`,
+`ring(at, km)`, `square(locator)`) and the places (`place("CN85pm")`,
+`place(45.5, -122.6)`). `FakeRagtime` keeps the layers as Ragtime would
+(`globus_layers`), checks them as Ragtime does, and plays the operator
+with `globus_click(lat, lon)` and `globus_menu(item, lat, lon)`.
 
 ## Keeping in touch and stopping
 
@@ -1173,9 +1310,3 @@ would on the air, with `--loss PCT` to lose some. With
 `--app-bot tictactoe` the bench adds a bot station that plays
 tic-tac-toe (above) against anyone who invites it, and with
 `--app-bot telautograph` one that draws on Telautograph's boards.
-
-## Coming later
-
-These are planned as additions to version 1, so a plugin written now
-keeps working: layers on Globus, and the piece the whiteboard plugin
-still needs, a pick on the globe.
