@@ -339,6 +339,20 @@ public:
         ridersWent_ = std::move(went);
     }
 
+    // A seal of ours riding at the end of each burst the chat hands
+    // HostLink (broadcast::Seals sets these): ride may add its records to
+    // frames and, when windowTaken is false, a Hand window for its
+    // SealRound; rode then gives the burst's id (0 if it didn't go).
+    using SealRideFn = std::function<bool(std::vector<std::vector<uint8_t>>& frames, const std::string& mode,
+                                          std::optional<link::HostLink::HandWindow>& window, bool windowTaken,
+                                          uint64_t nowMs)>;
+    using SealRodeFn = std::function<void(uint64_t burst)>;
+    void onSealRide(SealRideFn ride, SealRodeFn rode)
+    {
+        sealRide_ = std::move(ride);
+        sealRode_ = std::move(rode);
+    }
+
     // A broadcast file's card among the messages, ours or heard; file is
     // BroadcastFiles' id for it. Returns the card's message id.
     uint64_t addFile(uint64_t file, bool ours, const std::string& from, const std::string& name, uint64_t nowMs);
@@ -581,6 +595,8 @@ private:
 
     link::HostLink& link_;
     ItemsFn onItems_;
+    SealRideFn sealRide_;
+    SealRodeFn sealRode_;
     RidersFn takeRiders_;
     RidersWentFn ridersWent_;
     BroadcastLog* log_ = nullptr;

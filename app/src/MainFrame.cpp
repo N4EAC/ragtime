@@ -1429,7 +1429,12 @@ void MainFrame::showStatus()
         uint64_t left = *seal > now ? (*seal - now + 999) / 1000 : 0;
         char clock[32];
         std::snprintf(clock, sizeof clock, "%u:%02u", (unsigned)(left / 60), (unsigned)(left % 60));
-        transfers += DOT + (left == 0 ? std::string("Seal due") : "Next seal in " + std::string(clock));
+        if (left == 0)
+            transfers += DOT + std::string("Seal due");
+        else if (seals_.sealRiding(now))
+            transfers += DOT + std::string("Seal rides with our next burst, or goes alone in ") + clock;
+        else
+            transfers += DOT + std::string("Next seal in ") + clock;
     }
     wxString transfersText = utf8(transfers);
     if (GetStatusBar()->GetStatusText(FIELD_TRANSFERS) != transfersText) SetStatusText(transfersText, FIELD_TRANSFERS);

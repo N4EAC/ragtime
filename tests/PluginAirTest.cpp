@@ -590,13 +590,13 @@ void testSealedSends()
     CHECK(!states.empty() && states.back() == "transmitted");
 
     // A minute's quiet: the seal goes, listing it.
-    for (uint64_t t = now + 3000; t < now + 3000 + broadcast::Seals::QUIET_MS + 5000; t += 1000)
+    for (uint64_t t = now + 3000; t < now + 3000 + broadcast::Seals::RIDE_QUIET_MS + 5000; t += 1000)
     {
         host.tick(t);
         seals.tick(t);
         settle(t);
     }
-    uint64_t later = now + 3000 + broadcast::Seals::QUIET_MS + 5000;
+    uint64_t later = now + 3000 + broadcast::Seals::RIDE_QUIET_MS + 5000;
     k = kissOut(host);
     const protocol::Seal* seal = nullptr;
     protocol::Record sealRecord;

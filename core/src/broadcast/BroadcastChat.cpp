@@ -453,10 +453,9 @@ bool BroadcastChat::checkIn(const std::string& mode, uint64_t nowMs)
 {
     if (settings_.callsign.empty()) return false;
     uint32_t time = seconds(nowMs);
-    std::vector<protocol::Record> records{helloRecord(time)};
     if (!canCallRoll())
     {
-        std::vector<uint8_t> frame = protocol::encodeFrame(records);
+        std::vector<uint8_t> frame = protocol::encodeFrame({helloRecord(time)});
         if (frame.empty()) return false;
         helloSent_ = true;
         helloMs_ = nowMs;
@@ -472,19 +471,18 @@ bool BroadcastChat::checkIn(const std::string& mode, uint64_t nowMs)
     int channels = link_.handChannels();
     roll.channels = (uint8_t)channels;
     // Everyone answers every round (Jeff, 2026-11-15): the in list goes
-    // empty.
-    records.push_back(numbering_.record(roll, time));
-    std::vector<uint8_t> frame = protocol::encodeFrame(records);
+    // empty. The RollCall goes alone, its header naming us (Jeff,
+    // 2026-12-01): 19 bytes, one codeword, where with the Hello it took
+    // three in the FSK modes. The Hello rides in our next burst when due.
+    std::vector<uint8_t> frame = protocol::encodeFrame({numbering_.record(roll, time)});
     if (frame.empty()) return false;
 
     link::HostLink::HandWindow window;
     window.delayS = ROLL_CALL_DELAY_S;
     window.tag = protocol::rollCallTag(settings_.callsign, roll.round);
     for (int c = 0; c < channels; c++) window.channels.push_back(c);
-    uint64_t burst = broadcast({frame}, mode, nowMs, "check-in, roll call", &window);
+    uint64_t burst = broadcast({frame}, mode, nowMs, "roll call", &window);
     if (burst == 0) return false;
-    helloSent_ = true;
-    helloMs_ = nowMs;
 
     Message m;
     m.id = nextId_++;
@@ -1639,8 +1637,22 @@ uint64_t BroadcastChat::broadcast(std::vector<std::vector<uint8_t>> frames, cons
 
     std::string reactions = taken.size() == 1 ? std::string("reaction") : std::to_string(taken.size()) + " reactions";
     std::string what = taken.empty() ? label : label.empty() ? reactions : label + " + " + reactions;
-    uint64_t burst = window != nullptr ? link_.broadcast(frames, mode, nowMs, what, *window)
-                                       : link_.broadcast(frames, mode, nowMs, what);
+    // A seal of ours rides last, when it fits (broadcast::Seals). If a
+    // window it asked for can't be had, the burst goes as it was.
+    std::vector<std::vector<uint8_t>> own;
+    std::optional<link::HostLink::HandWindow> sealWindow;
+    bool sealRode = false;
+    if (sealRide_)
+    {
+        own = frames;
+        sealRode = sealRide_(frames, mode, sealWindow, window != nullptr, nowMs);
+    }
+    const link::HostLink::HandWindow* w = window != nullptr ? window : sealWindow ? &*sealWindow : nullptr;
+    std::string shown = sealRode ? what + ", sealed" : what;
+    uint64_t burst = w != nullptr ? link_.broadcast(frames, mode, nowMs, shown, *w)
+                                  : link_.broadcast(frames, mode, nowMs, shown);
+    if (sealRode) sealRode_(burst);
+    if (sealRode && burst == 0 && sealWindow) burst = link_.broadcast(own, mode, nowMs, what);
     if (burst == 0 || taken.empty()) return burst;
     reactionBursts_[burst] = taken;
     for (const auto& t : taken) reactionsOut_[t.first] = t.second;
