@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,6 +79,16 @@ bool fitsOneBurst(const std::vector<int>& frameBytes, const link::ModeInfo& mode
 // Frames into bursts, in order, each as full as fitsOneBurst allows.
 std::vector<std::vector<std::vector<uint8_t>>> packBursts(const std::vector<std::vector<uint8_t>>& frames,
                                                          const link::ModeInfo& mode);
+
+// The burst of frames with records added after everything in it: in
+// frames of their own after the others, or in its last frame, whichever
+// takes less airtime (their own frames on a tie, so a lost codeword takes
+// less with it). In the FSK modes, where a burst is one frame, only the
+// last frame can take them, as in a mode not known. Nothing when neither
+// makes one burst (fitsOneBurst).
+std::optional<std::vector<std::vector<uint8_t>>> addToBurst(const std::vector<std::vector<uint8_t>>& frames,
+                                                            const std::vector<protocol::Record>& records,
+                                                            const link::ModeInfo& mode);
 
 // The airtime of a burst of these frames; UNKNOWN_BURST_SECONDS for each
 // codeword's worth when the mode isn't known.

@@ -166,8 +166,9 @@ frame as a check-in.
 A station never offers a file to one whose Hello lacks bit 2 of takes;
 the file ends Not taken.
 
-**RollCall** (`0x03`) rides beside its sender's Hello and asks every
-Ragtime that hears it to check in by Hand (Roll calls, below).
+**RollCall** (`0x03`) asks every Ragtime that hears it to check in by
+Hand (Roll calls, below). It goes alone in its frame; Ragtime 0.4 and
+earlier sent it beside the sender's Hello.
 
 | Field | Bytes | Meaning |
 | --- | --- | --- |
@@ -348,7 +349,10 @@ lists (Parity, below).
 | bytes | the rest | The symbol, an even number of bytes |
 
 **SealRound** (`0x45`): rides with a Seal in one burst, which opens a
-Hand window for repair requests (Repairs by Hand, below).
+Hand window for repair requests (Repairs by Hand, below). It follows
+the Seal in the same frame when both fit, so a burst in an FSK mode,
+which carries one frame, has both; Ragtime 0.4 sent it in a frame of
+its own after the Seal.
 
 | Field | Bytes | Meaning |
 | --- | --- | --- |
@@ -613,7 +617,8 @@ into the window that burst's sender opened, so a station can't check in
 by Hand on its own: it answers someone's roll call.
 
 - **Calling.** Request roll call (Station > Request roll call, Ctrl+I)
-  sends the Hello and a RollCall in one frame, with a window over all our Hand channels (40,
+  sends a RollCall alone (19 bytes with a five-letter call, one codeword
+  in most modes), with a window over all our Hand channels (40,
   or 8 with the 500 Hz setting) `delay` after its burst, armed with
   `HAND LISTEN` before the burst can go. The tag that seeds the Hands'
   CRC is byte 4 of SHA-256 over net control's callsign, a zero byte and
@@ -818,6 +823,26 @@ the host's `MODES` lists them.
   of its own is on the way and either the last item went 60 s ago or a
   file's first pass has just ended, and in any case once the oldest
   unsealed item is 10 minutes old.
+- **A chat seal rides with the next burst.** When the 60 s quiet makes a
+  seal due over items with no file among them (chat lines and sealed
+  App records), it doesn't key alone at once: it waits for the next
+  burst of ours (a line, a reaction, a Hello, a plugin's message) and
+  goes at its end, with its SealRound and Hand window where it would
+  have one alone, listing only the items before that burst. It goes
+  alone once nothing of ours has gone for 3 minutes, or 10 minutes
+  after its oldest item. Where the host does Hands and the burst can't
+  have the window (a roll call's or a plugin's), or the seal and round
+  don't fit, it doesn't ride. Nor does it ride in a burst that sends one
+  of its items again or fixes one (Edits), which it would list as it
+  was. Each ride saves a keying: on an FSK floor mode the head, a
+  control codeword and the key-up, about 5 s, plus a turn of the
+  channel.
+- **A seal not yet due rides free.** A burst's last codeword is padded
+  to its end. A burst of ours whose padding has room for the seal over
+  what is settled (not counting lines that can still be fixed, whose
+  seal would end the fix) carries it there, so it costs no airtime at
+  all. In the FSK modes, where a burst is one frame, the seal goes into
+  that frame; elsewhere in a frame of its own when that costs no more.
 - A seal lists a run of consecutive numbers. An item that never went (its
   burst was Not sent) is listed with a zero digest, so nobody asks for
   it; a run that starts with such items starts after them. A gap in the
@@ -827,7 +852,9 @@ the host's `MODES` lists them.
 - **A file's seal rides with its last pieces.** The seal over a file
   (and over what else of ours is settled before it) goes in the burst
   that ends the file's first pass, after its pieces, with its SealRound
-  where it would have one, when it fits in that burst (12 s at most).
+  where it would have one, when it fits in that burst (12 s at most):
+  in a frame of its own, or in the last piece's frame when that is
+  cheaper, which in an FSK mode is the only way (a short last piece).
   The pieces come first, so a listener knows what it lacks when the seal
   arrives, and nothing keys again for the seal straight after the file
   (#185: on an empty channel a voice clip ended in a keying for its
@@ -1040,10 +1067,11 @@ An early version (Jeff, 2026-11-16; the plan is the doc "Repairs by
 Hand"): a station missing something under a seal asks for it with a
 Hand, 10.56 s at -19 dB, in place of a RepairRequest burst.
 
-- **The sender** sends a seal alone in its burst with a SealRound and a
-  Hand window over all its channels, 3 s after the burst. A seal that
-  won't fit one burst with the round, or a host with no Hands (no REF
-  yet), goes as before. The tag is byte 4 of SHA-256 over the sender's
+- **The sender** sends a seal with a SealRound, in one frame when they
+  fit, and a Hand window over all its channels, 3 s after the burst: a
+  burst of its own, or a burst of ours it rides in (Seals and repair,
+  above). A seal that won't fit one burst with the round, or a host with
+  no Hands (no REF yet), goes as before. The tag is byte 4 of SHA-256 over the sender's
   call, a `0x01` byte and the seal number, big-endian, so a roll call's
   Hand (seed `0x00`) never decodes as a repair Hand, nor the reverse.
 - **The listener** that heard the seal, lacks items or pieces of one

@@ -5,7 +5,7 @@
 // sent at once by every station that heard one burst. Data2G sends it
 // only as an answer, timed from a burst heard, into the window its sender
 // opened. So a check-in by Hand is a roll call: the station checking in
-// sends its Hello with a RollCall record and a window behind it, and every
+// sends a RollCall record with a window behind it, and every
 // Ragtime that hears it checks in back by Hand.
 //
 // The Hand's 63 bits, most significant first:

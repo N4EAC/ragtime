@@ -12,7 +12,12 @@
 // by its digest, so a listener that missed one sees the gap. A seal goes once
 // an over has ended (QUIET_MS with nothing new of ours), as soon as a file's
 // pieces have all gone, and at the latest SEAL_EVERY_MS after the oldest item
-// it lists.
+// it lists. A seal over chat alone, once due by the quiet, rides in our
+// next burst instead of keying alone (BroadcastChat::onSealRide): alone
+// only after RIDE_QUIET_MS with nothing new of ours. Any seal settled and
+// not due rides free in a burst of ours whose last codeword has room for
+// it (lines still to be fixed in place excepted), and a seal with a
+// SealRound goes in one frame with it, so one FSK burst carries both.
 //
 // After a seal goes, a listening window (3 one-codeword bursts in its
 // mode, plus 4 s; a seal with a Hand window, until that window is over
@@ -136,6 +141,9 @@ public:
     // When a seal goes.
     static constexpr uint64_t QUIET_MS = 60 * 1000;
     static constexpr uint64_t SEAL_EVERY_MS = 10 * 60 * 1000;
+    // A seal over chat alone, due by the quiet, waits this long after our
+    // newest item for a burst of ours to ride in, then goes alone.
+    static constexpr uint64_t RIDE_QUIET_MS = 3 * 60 * 1000;
     // The longest an over runs before its seal, with room for the seal
     // itself: an item heard this long before a seal was heard in its over.
     static constexpr uint64_t OVER_MS = SEAL_EVERY_MS + 5 * 60 * 1000;
@@ -180,7 +188,12 @@ public:
     // a short seal are cheap, and each copy of the seal may be lost too.
     static constexpr int MAX_SEAL_OVER_ASKS = 10;
 
+    // It rides along in chat's bursts (BroadcastChat::onSealRide) from
+    // now until it goes.
     Seals(link::HostLink& link, BroadcastChat& chat);
+    ~Seals();
+    Seals(const Seals&) = delete;
+    Seals& operator=(const Seals&) = delete;
 
     void setFiles(SealedFiles* files) { files_ = files; }
     void setRandomSeed(uint32_t seed) { random_.seed(seed); }
@@ -281,6 +294,9 @@ public:
     // still going. It may be now or past while a resend round, a seal
     // burst or Pause sending holds it. Nothing while no seal waits.
     std::optional<uint64_t> nextSealMs() const;
+    // The seal waiting is due, but waits to ride in our next burst until
+    // nextSealMs() (RIDE_QUIET_MS).
+    bool sealRiding(uint64_t nowMs) const;
 
     // A seal of ours as the screen shows it.
     struct SealView
@@ -506,6 +522,18 @@ private:
     const OurSeal* sealFor(uint32_t seq) const;
     const OurItem* findItem(uint32_t seq) const;
     void sealIfDue(uint64_t nowMs);
+    // Whether the settled seal goes now, is due but waits to ride in a
+    // burst of ours, or isn't due.
+    enum class Due
+    {
+        No,
+        Ride,
+        Now,
+    };
+    Due sealDue(uint64_t oldestSent, uint64_t nowMs) const;
+    // A seal over chat alone (no file among our unsealed items) may wait
+    // to ride.
+    bool ridesAlong() const;
     // The burst an item goes in before it has an id: the file's last burst
     // that a seal rides in (sendFileEnd).
     static constexpr uint64_t RIDING_BURST = std::numeric_limits<uint64_t>::max();
@@ -525,8 +553,18 @@ private:
     size_t settledFront(const std::optional<uint32_t>& riding, bool& anySent, uint64_t& oldestSent);
     Making makeSeals(size_t n, uint64_t nowMs) const;
     void commitSeals(Making& m);
-    std::optional<std::vector<uint8_t>> sealRoundFrame(const Making& m, uint64_t nowMs,
-                                                       link::HostLink::HandWindow& window) const;
+    std::optional<protocol::Record> sealRoundRecord(const Making& m, uint64_t nowMs,
+                                                    link::HostLink::HandWindow& window) const;
+    // A seal and its SealRound in one frame when they fit, so an FSK burst
+    // (one frame) carries both; else a frame each.
+    static std::vector<std::vector<uint8_t>> withRound(const OurSeal& seal, const protocol::Record& round);
+    // A seal riding in a burst of chat's (BroadcastChat::onSealRide): what
+    // goes in it, made but not ours until the burst has its id (rode).
+    bool ride(std::vector<std::vector<uint8_t>>& frames, const std::string& mode,
+              std::optional<link::HostLink::HandWindow>& window, bool windowTaken, uint64_t nowMs);
+    void rode(uint64_t burst);
+    std::optional<Making> riding_;
+    std::optional<link::HostLink::HandWindow> ridingWindow_;
     void sealsGoing(std::vector<OurSeal>& made, uint64_t id, const std::optional<link::HostLink::HandWindow>& window);
     // byHand: from a repair Hand, which gives counts, not which items.
     void onRequest(const std::string& from, const protocol::RepairRequest& request, uint64_t nowMs,
