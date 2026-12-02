@@ -1021,6 +1021,278 @@ void notch()
 }
 
 // The clock stands still while held.
+// A Yaesu's notch (2026-11-26, an FT-891): no PBT and no NOTCHF_RAW, the
+// notch's centre in Hz, NOTCHF. The Ear sets it in Hz, to the nearest
+// 10, and needs no model for where it is.
+void notchInHz()
+{
+    const NotchModel m;
+    RigFilter yaesu;
+    yaesu.mode = "USB";
+    yaesu.widthHz = 3000;
+    yaesu.notchOn = false;
+    yaesu.notchHz = 1500;
+    CHECK(notchCentre(yaesu, m) == std::optional<double>(1500));
+    const RigFilter on = withNotch(yaesu, 1234.0, m);
+    CHECK(on.notchOn == std::optional<bool>(true));
+    CHECK(on.notchHz == std::optional<int>(1230));
+    CHECK(!on.notchRaw);
+    CHECK(notchCentre(on, m) == std::optional<double>(1230));
+    CHECK_EQ(notchChangeText(yaesu, on, m), std::string("Notch on at 1230 Hz"));
+    const RigFilter moved = withNotch(on, 2004.0, m);
+    CHECK_EQ(notchChangeText(on, moved, m), std::string("Notch 1230 \xe2\x86\x92 2000 Hz"));
+    // Never under the rig's lowest, 10 Hz.
+    CHECK(withNotch(yaesu, 2.0, m).notchHz == std::optional<int>(10));
+    const RigFilter off = withNotch(moved, std::nullopt, m);
+    CHECK(off.notchOn == std::optional<bool>(false) && off.notchHz == moved.notchHz);
+    CHECK_EQ(notchChangeText(moved, off, m), std::string("Notch off"));
+
+    // A preset in Hz holds within a step or so.
+    RigFilter readBack = moved;
+    readBack.notchHz = 2010;
+    CHECK(holds(readBack, moved));
+    readBack.notchHz = 2100;
+    CHECK(!holds(readBack, moved));
+
+    // An Icom's position still wins where the rig gives one.
+    RigFilter icom = usb(2400);
+    icom.notchOn = false;
+    icom.notchRaw = 0.5;
+    const RigFilter icomOn = withNotch(icom, 1500.0, m);
+    CHECK(icomOn.notchRaw && !icomOn.notchHz);
+    // A rig that says nothing of where gives no centre.
+    RigFilter nowhere = usb(2400);
+    nowhere.notchOn = true;
+    CHECK(!notchCentre(nowhere, m));
+    CHECK_EQ(notchChangeText(usb(2400), nowhere, m), std::string("Notch on"));
+
+    // What the flight recorder says of it.
+    CHECK_EQ(ragtime::radio::notchText(on), std::string("NF 1230 Hz"));
+    CHECK_EQ(ragtime::radio::notchText(off), std::string("NF off"));
+    CHECK_EQ(ragtime::radio::notchText(nowhere), std::string("NF on"));
+    CHECK_EQ(ragtime::radio::notchText(icomOn), "NF " + ragtime::radio::pbtText(*icomOn.notchRaw));
+    CHECK_EQ(ragtime::radio::notchText(usb(2400)), std::string());
+    CHECK_EQ(ragtime::radio::describe(on), std::string("USB \xc2\xb7 3000 Hz filter \xc2\xb7 notch 1230 Hz"));
+}
+
+// The notch's width (Jeff, 2026-11-28): measured from the dip, kept for
+// each of the rig's width steps, a side's drag landing on the step
+// nearest, and through rigctld or Hamlib only where the rig has a
+// control for it.
+void notchWidth()
+{
+    // A dip about 340 Hz across at -6 dB, as the IC-7100's.
+    {
+        std::mt19937 rng(5);
+        const std::vector<Lift> hole = {{1330, 1670, -10.0}, {1400, 1600, -10.0}, {1450, 1550, -10.0}, {1480, 1520, -15.0}};
+        EdgeFinder f(10.0);
+        for (int i = 0; i < 60; i++) f.addRow(noiseRow(rng, 300, 2700, hole), false);
+        f.setBridge(1050, 1950);
+        std::optional<Dip> d = f.dip(1050, 1950);
+        CHECK(d && d->widthHz && *d->widthHz > 280 && *d->widthHz < 420);
+        // A narrower one measures narrower.
+        const std::vector<Lift> slot = {{1420, 1580, -10.0}, {1450, 1550, -10.0}, {1470, 1530, -10.0}, {1490, 1510, -15.0}};
+        EdgeFinder g(10.0);
+        for (int i = 0; i < 60; i++) g.addRow(noiseRow(rng, 300, 2700, slot), false);
+        g.setBridge(1050, 1950);
+        std::optional<Dip> e = g.dip(1050, 1950);
+        CHECK(e && e->widthHz && d && d->widthHz && *e->widthHz < *d->widthHz - 80);
+    }
+
+    // The model: guesses until measured, then what was measured.
+    NotchModel m;
+    CHECK_EQ(m.widthAt(std::nullopt, 0), NotchModel::WIDTH_HZ);
+    CHECK_EQ(m.widthAt(0, 2), 200.0);
+    CHECK_EQ(m.widthAt(1, 2), 400.0);
+    CHECK_EQ(m.stepName(0, 2), std::string("Narrow"));
+    CHECK_EQ(m.stepName(1, 2), std::string("Wide"));
+    CHECK_EQ(m.stepName(1, 3), std::string("Mid"));
+    CHECK_EQ(m.stepName(std::nullopt, 2), std::string());
+    CHECK_EQ(m.stepFor(380, 2), 1);
+    CHECK_EQ(m.stepFor(150, 2), 0);
+    CHECK(m.learnWidth(1, 300));
+    CHECK_EQ(m.widthAt(1, 2), 300.0);
+    // The step not measured follows the one that was.
+    CHECK(std::fabs(m.widthAt(0, 2) - 200) < 1e-6);
+    // Once known, a little at a time.
+    m.learnWidth(1, 400);
+    CHECK(std::fabs(m.widthAt(1, 2) - 330) < 1e-6);
+    CHECK(!m.learnWidth(1, 331));
+    CHECK(!m.learnWidth(0, 5000));
+    // An Icom's steps run the other way: named by how wide they measure.
+    NotchModel icom;
+    icom.learnWidth(0, 420);
+    icom.learnWidth(1, 300);
+    icom.learnWidth(2, 180);
+    CHECK_EQ(icom.stepName(0, 3), std::string("Wide"));
+    CHECK_EQ(icom.stepName(2, 3), std::string("Narrow"));
+    CHECK_EQ(icom.stepFor(200, 3), 2);
+    // Kept as text and back; an older model has none.
+    std::optional<NotchModel> back = NotchModel::fromText(icom.text());
+    CHECK(back && back->widthsHz.size() == 3 && std::fabs(back->widthsHz[2] - 180) < 0.1);
+    NotchModel gap;
+    gap.learnWidth(1, 250);
+    back = NotchModel::fromText(gap.text());
+    CHECK(back && back->widthsHz.size() == 2 && back->widthsHz[0] == 0.0 && std::fabs(back->widthsHz[1] - 250) < 0.1);
+    back = NotchModel::fromText("5010.0 -990.0 - -");
+    CHECK(back && back->widthsHz.empty());
+
+    // The setting: a step within the rig's, kept by presets, told in words.
+    RigFilter yaesu;
+    yaesu.mode = "USB";
+    yaesu.widthHz = 3000;
+    yaesu.notchOn = true;
+    yaesu.notchHz = 1500;
+    yaesu.notchWidth = 1;
+    yaesu.notchWidths = 2;
+    const RigFilter narrow = withNotchWidth(yaesu, 0);
+    CHECK(narrow.notchWidth == std::optional<int>(0));
+    CHECK(withNotchWidth(yaesu, 5).notchWidth == std::optional<int>(1));
+    CHECK(withNotchWidth(usb(2400), 1).notchWidth == std::nullopt);
+    const NotchModel plain;
+    CHECK_EQ(notchChangeText(yaesu, narrow, plain), std::string("Notch Wide \xe2\x86\x92 Narrow"));
+    CHECK_EQ(notchWidthOf(narrow, plain), 200.0);
+    CHECK(holds(yaesu, yaesu) && !holds(narrow, yaesu));
+    RigFilter moved = withNotch(narrow, 1200.0, plain);
+    moved.notchWidth = 1;
+    CHECK_EQ(notchChangeText(narrow, moved, plain), std::string("Notch 1500 \xe2\x86\x92 1200 Hz, Wide"));
+    // A wide notch reaches Data2G's narrow passband sooner.
+    CHECK(!notchCutsData2G(1000, true, 340));
+    CHECK(notchCutsData2G(1000, true, 600));
+    // The flight recorder's words.
+    CHECK_EQ(ragtime::radio::notchText(narrow), std::string("NF 1500 Hz W0/2"));
+    CHECK_EQ(ragtime::radio::notchText(usb(2400)), std::string());
+
+    // Which of Hamlib's extra names are a notch's width.
+    CHECK(ragtime::radio::notchWidthName("DSP_IF_NOTCH_W"));
+    CHECK(ragtime::radio::notchWidthName("MANUAL_NOTCH_WIDTH"));
+    CHECK(!ragtime::radio::notchWidthName("DSP_APF_WIDTH"));
+    CHECK(!ragtime::radio::notchWidthName("CONTOUR_WIDTH"));
+    CHECK(!ragtime::radio::notchWidthName("NOTCHF"));
+    CHECK(!ragtime::radio::notchWidthName("DSP_NB_WIDTH"));
+}
+
+// A Yaesu with IF SHIFT and no PBT (2026-11-26, an FT-891): Calibrate
+// measures what a shift does, then the middle shifts and each edge moves
+// alone, on the rig's own widths and 20 Hz of shift.
+RigFilter yaesu(int width, int shift)
+{
+    RigFilter f;
+    f.mode = "USB";
+    f.widthHz = width;
+    f.ifShiftHz = shift;
+    return f;
+}
+
+void ifShift()
+{
+    std::mt19937 rng(17);
+    const std::vector<int> steps = widthSteps("hamlib-1036", "USB");
+    CHECK(!steps.empty() && steps.front() == 200 && steps.back() == 3200);
+    CHECK(widthSteps("hamlib-1036", "PKTUSB").back() == 3000);
+    CHECK(widthSteps("hamlib-3073", "USB").empty());
+    CHECK_EQ(roundWidth(1000, false, steps), 1100);
+    CHECK_EQ(roundWidth(1000, true, steps), 1100);
+    CHECK_EQ(roundWidth(1575, false, steps), 1500);
+    CHECK_EQ(roundWidth(5000, true, steps), 3200);
+    CHECK_EQ(roundWidth(1000, false), 1000);
+
+    RigFilter y = yaesu(3000, 0);
+    CHECK(ifShifts(y) && !twinPbt(y) && shifts(y));
+    CHECK(!ifShifts(usb(2400)) && twinPbt(usb(2400)));
+    RigFilter both = usb(2400);
+    both.ifShiftHz = 100;
+    CHECK(!ifShifts(both));     // PBT wins
+    CHECK_EQ(calibrationWidth(y), 0);
+    CHECK_EQ(calibrationWidth(usb(2400)), 2400);
+    CHECK_EQ(ragtime::radio::describe(yaesu(2400, 200)),
+             std::string("USB \xc2\xb7 2400 Hz filter \xc2\xb7 IF shift +200 Hz"));
+    CHECK_EQ(ragtime::radio::ifShiftText(yaesu(2400, -40)), std::string("IF -40 Hz"));
+
+    // Uncalibrated, a shift is taken as set, in 20 Hz steps, within reach.
+    CHECK(shiftedBy(y, 305, guessHzPerKnob(y)).ifShiftHz == std::optional<int>(300));
+    CHECK(shiftedBy(y, 5000, guessHzPerKnob(y)).ifShiftHz == std::optional<int>(IF_SHIFT_MAX_HZ));
+    CHECK(shiftedBy(y, -300, -1.0).ifShiftHz == std::optional<int>(300));
+    // Disable centres it; presets hold it.
+    CHECK(!filtersOff(yaesu(3000, 200)));
+    CHECK(disabled(yaesu(3000, 200)).ifShiftHz == std::optional<int>(0));
+    CHECK(filtersOff(disabled(yaesu(3000, 200))));
+    CHECK(holds(yaesu(3000, 220), yaesu(3000, 200)));
+    CHECK(!holds(yaesu(3000, 300), yaesu(3000, 200)));
+
+    // Calibrate a pretend FT-891: as set, its 3000 Hz filter passing 3080
+    // about 1560 Hz, the audio cut at 100 Hz hiding the low edge.
+    PretendRig rig{knobs(1.0, 1560, 3080, 3000, 100), yaesu(3000, 0)};
+    Calibration c;
+    CHECK(c.start(rig.filter));
+    int n = 0;
+    while (c.running() && n++ < 10)
+    {
+        CHECK(!c.stepText().empty());
+        std::optional<RigFilter> f = c.setting();
+        if (!f) break;
+        rig.filter = *f;
+        std::optional<Edges> e = rig.listen(rng);
+        c.measured(e ? spanFrom(*e) : Span{});
+    }
+    CHECK(rig.filter == yaesu(3000, 0));
+    CHECK(c.result().has_value());
+    const KnobModel m = c.result().value_or(KnobModel{});
+    CHECK(std::fabs(m.hzPerKnob - 1.0) < 0.1);
+    CHECK(std::fabs(m.centreHz - 1560) < 40);
+    CHECK(std::fabs(m.widthHz - 3080) < 80);
+    CHECK(m.floorHz > 60 && m.floorHz < 150);
+
+    // The high edge alone: down to 2450, the low edge staying, on the
+    // rig's widths (so within half a step or so).
+    std::optional<Edges> now = rig.listen(rng);
+    CHECK(now.has_value());
+    if (now)
+    {
+        const Span from = spanFrom(*now);
+        const RigFilter to = settingFor(dragTarget(from, Span{from.lowHz, 2450}, rig.filter, m), rig.filter, m, steps);
+        CHECK(std::find(steps.begin(), steps.end(), to.widthHz) != steps.end());
+        CHECK(to.ifShiftHz && *to.ifShiftHz % IF_SHIFT_STEP_HZ == 0 && *to.ifShiftHz < 0);
+        rig.filter = to;
+        std::optional<Edges> after = rig.listen(rng);
+        CHECK(after && near(after->lowHz, from.lowHz, 90) && near(after->highHz, 2450, 90));
+        // The middle 300 Hz up.
+        if (after)
+        {
+            const Span a = spanFrom(*after);
+            rig.filter =
+                settingFor(dragTarget(a, Span{a.lowHz + 300, a.highHz + 300}, rig.filter, m), rig.filter, m, steps);
+            std::optional<Edges> shifted = rig.listen(rng);
+            CHECK(shifted && near(shifted->highHz, a.highHz + 300, 40));
+            CHECK(rig.filter.widthHz == to.widthHz);
+        }
+    }
+
+    // One that shifts the other way in this mode.
+    PretendRig reversed{knobs(-1.0, 1500, 2400, 2400), yaesu(2400, 0)};
+    Calibration r;
+    CHECK(r.start(reversed.filter));
+    for (int i = 0; r.running() && i < 10; i++)
+    {
+        reversed.filter = *r.setting();
+        std::optional<Edges> e = reversed.listen(rng);
+        r.measured(e ? spanFrom(*e) : Span{});
+    }
+    CHECK(r.result() && std::fabs(r.result()->hzPerKnob + 1.0) < 0.1);
+
+    // A shift that does nothing: no model, and says why.
+    PretendRig stuck{knobs(0, 1500, 2400, 2400), yaesu(2400, 0)};
+    Calibration d;
+    CHECK(d.start(stuck.filter));
+    for (int i = 0; d.running() && i < 10; i++)
+    {
+        stuck.filter = *d.setting();
+        std::optional<Edges> e = stuck.listen(rng);
+        d.measured(e ? spanFrom(*e) : Span{});
+    }
+    CHECK(!d.result() && !d.problem().empty());
+}
+
 void clockHeld()
 {
     const uint64_t t = 1000000;
@@ -1160,6 +1432,9 @@ int main()
     calibrate();
     spans();
     notch();
+    notchInHz();
+    ifShift();
+    notchWidth();
     clockHeld();
     keepAhead();
     shiftPastTheEnd();

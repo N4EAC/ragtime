@@ -33,7 +33,12 @@
 //   the station's settings change, and at most every 10 minutes after
 //   that, so the station list learns locators without a burst of its own.
 // - History: with a BroadcastLog, the tab opens with what was said before,
-//   a rule where Ragtime last closed, and the log carries on below.
+//   a rule where Ragtime last closed, and the log carries on below. It
+//   opens with the newest HISTORY_PAGE rows, and loadOlder() puts the page
+//   before them in front, back to the start of the history (the list asks
+//   as the operator scrolls near its top). Past MAX_MESSAGES the oldest
+//   rows go back to the log's pages, but not while the history is held
+//   (the operator reading up there).
 //
 // No sockets and no clock: the time is passed in, and HostLink is the
 // socket-free one the app feeds.
@@ -52,6 +57,7 @@
 #include <utility>
 #include <vector>
 
+#include "ragtime/history/History.h"
 #include "ragtime/link/HostLink.h"
 #include "ragtime/protocol/Hands.h"
 #include "ragtime/protocol/Reactions.h"
@@ -89,6 +95,9 @@ struct Message
         RollCall,       // our check-in that called the roll, and the Hands that answered
                         // it; or a station's roll call we heard, and our Hand
                         // for it
+        Note,           // a plugin's line (docs/PLUGINS.md): an App record's notice,
+                        // ours or heard, or a chat.note; appName names the plugin.
+                        // Not kept in the log
     };
 
     // A roll call row's course.
@@ -183,12 +192,24 @@ struct Message
     Answer answer = Answer::Waiting;
     int answerChannel = 0;
     std::string answerWhy;
+    // The radio's dial when the row was made (ours: the roll called;
+    // theirs: the roll call heard), shown in its line with its band
+    // (issue #234). 0 when not known: no rig, or none on the Android app.
+    uint64_t dialHz = 0;
 
     // A text line's reactions (docs/PROTOCOL.md, "Reactions"): the
     // stations', one each, and ours, on the air or waiting to go.
     std::vector<protocol::Reacted> reactions;
     uint8_t myReaction = 0;         // ours, sent
     uint8_t myWaiting = 0;          // ours, chosen and not yet sent
+
+    // A note row (Kind::Note): the plugin's name, shown after the text,
+    // and for a notice the record it came with (app 0 for a chat.note),
+    // handed to the plugin when its name is clicked.
+    std::string appName;
+    uint16_t app = 0;
+    uint32_t appTime = 0;
+    std::vector<uint8_t> appData;
 };
 
 // "Queued", "Sending", "Waiting for the session to go idle", "Sent",
@@ -200,11 +221,14 @@ const char* stateLabel(Message::State state);
 // us; we hear it at −3.5 dB. Pong sent".
 std::string pingLine(const Message& m);
 
-// The roll call row's words: "Calling the roll after your check-in: 40
-// Hand channels", "Roll call: listening for Hands", "Roll call: 2 checked
-// in by Hand: W1AW (FN31, −8 dB), KC2G (FN20, −12 dB)". A station's:
-// "AG7EW called the roll: checked in by Hand (Hand channel 12)", or "...:
-// not answered, we're in a ragchew".
+// The roll call row's words: "Your check-in, calling the roll (40 Hand
+// channels), queued", "Roll call: listening for Hands", "Roll call: 2
+// checked in by Hand: W1AW (FN31, −8 dB), KC2G (FN20, −12 dB)". A
+// station's: "AG7EW called the roll: checked in by Hand (Hand channel
+// 12)", or "...: not answered, we're in a ragchew". With the dial known,
+// the band and frequency follow the roll: "Roll call on 20 m at 14.105
+// MHz: 2 checked in by Hand: ...", "AG7EW called the roll on 20 m at
+// 14.105 MHz: checked in by Hand (Hand channel 12)".
 std::string rollCallLine(const Message& m);
 
 // Hands go this long after the roll call's burst ends: time for every
@@ -235,8 +259,12 @@ constexpr uint64_t HELLO_EVERY_MS = 10 * 60 * 1000;
 // The longest message taken at once, in bytes: about a screenful, a few
 // frames.
 constexpr size_t MAX_TYPED = 2000;
-// Messages kept in the list; the oldest go first.
+// Messages kept in the list; the oldest go first, back to the log's
+// pages, unless the history is held.
 constexpr size_t MAX_MESSAGES = 2000;
+// The rows of history read in at once: the newest at the start, then a
+// page more each time the list asks.
+constexpr size_t HISTORY_PAGE = 500;
 
 class BroadcastLog;
 
@@ -251,6 +279,7 @@ public:
         std::string software;       // "Ragtime 0.1.0"
         bool answerRollCalls = true;    // check in by Hand to the roll calls heard
         uint8_t takes = protocol::TAKES_ALL_V0; // adapters can advertise a smaller feature set
+        std::vector<uint16_t> apps;     // the plugins running here, for the Hello (PROTOCOL.md, "Apps")
     };
 
     explicit BroadcastChat(link::HostLink& link);
@@ -267,6 +296,25 @@ public:
     // Ragtime is closing: the log's rule goes here.
     void closeLog(uint64_t nowMs);
 
+    // The page of the log's history before the list's first row, put in
+    // front of it, greyed and marked past: how many rows came (0 at the
+    // start of the history, or with no log).
+    size_t loadOlder();
+    // True while the log has rows from before the list's first.
+    bool olderInLog() const { return log_ != nullptr && pages_.more(); }
+    // While held, no old row is dropped: the operator is reading up there.
+    // Let go, the list goes back to MAX_MESSAGES rows.
+    void holdHistory(bool hold);
+    // Pages of the log's history put in front, as loadOlder() does, until
+    // a row match() takes is in messages(): its index there, the newest
+    // such row (rows already shown are looked at first), or NOT_FOUND
+    // when the history ends first. Loading holds the history
+    // (holdHistory(true)), so the row stays until the list lets go.
+    // Match on the row's atMs, from and seq: they are the same in every
+    // file of the history.
+    size_t loadThrough(const std::function<bool(const Message&)>& match);
+    static constexpr size_t NOT_FOUND = static_cast<size_t>(-1);
+
     // The newest broadcast item's number, for the app to keep.
     uint32_t newestItem() const { return numbering_.newestItem(); }
 
@@ -280,6 +328,31 @@ public:
     using ItemsFn = std::function<void(const std::vector<protocol::Record>& items, uint64_t burst,
                                        const std::string& mode, uint64_t nowMs)>;
     void onItems(ItemsFn fn) { onItems_ = std::move(fn); }
+    // Plugins' messages that ride along in a chat line's burst
+    // (plugin::Switchboard::takeRiders): take gives their App records as
+    // the burst is made, went its id (0 if it didn't go) and each one's
+    // number, in order.
+    using RidersFn = std::function<std::vector<protocol::App>(uint64_t nowMs)>;
+    using RidersWentFn = std::function<void(uint64_t burst, const std::vector<uint32_t>& seqs, uint64_t nowMs)>;
+    void onRiders(RidersFn take, RidersWentFn went)
+    {
+        takeRiders_ = std::move(take);
+        ridersWent_ = std::move(went);
+    }
+
+    // A seal of ours riding at the end of each burst the chat hands
+    // HostLink (broadcast::Seals sets these): ride may add its records to
+    // frames and, when windowTaken is false, a Hand window for its
+    // SealRound; rode then gives the burst's id (0 if it didn't go).
+    using SealRideFn = std::function<bool(std::vector<std::vector<uint8_t>>& frames, const std::string& mode,
+                                          std::optional<link::HostLink::HandWindow>& window, bool windowTaken,
+                                          uint64_t nowMs)>;
+    using SealRodeFn = std::function<void(uint64_t burst)>;
+    void onSealRide(SealRideFn ride, SealRodeFn rode)
+    {
+        sealRide_ = std::move(ride);
+        sealRode_ = std::move(rode);
+    }
 
     // A broadcast file's card among the messages, ours or heard; file is
     // BroadcastFiles' id for it. Returns the card's message id.
@@ -306,8 +379,21 @@ public:
     // MAX_TYPED, or no callsign set.
     std::vector<uint64_t> send(const std::string& typed, const std::string& mode, uint64_t nowMs);
 
-    // A roll call's Hand of ours waits to go (the host sends one at a time).
-    bool handWaiting() const { return !handTo_.empty(); }
+    // A Hand of ours waits to go, a roll call's or a plugin's (the host
+    // sends one at a time).
+    bool handWaiting() const { return !handTo_.empty() || (pluginHandWaiting_ && pluginHandWaiting_()); }
+    // A plugin's Hand window is asked for or open: no roll call, and no
+    // seal round, until it is over.
+    bool pluginWindowOpen() const { return pluginWindowOpen_ && pluginWindowOpen_(); }
+    // The plugins' side of that (plugin::Switchboard's handWaiting and
+    // windowOpen).
+    void setPluginHands(std::function<bool()> handWaiting, std::function<bool()> windowOpen)
+    {
+        pluginHandWaiting_ = std::move(handWaiting);
+        pluginWindowOpen_ = std::move(windowOpen);
+    }
+    // A roll call of ours is calling or listening for its Hands.
+    bool rollUnderWay() const;
     // A station's call from a Hand's 22-bit hash, if we have heard it.
     std::string findCall(uint32_t hash) const;
 
@@ -330,6 +416,9 @@ public:
     // log. Calls heard here are tried first.
     using CallFinder = std::function<std::string(uint32_t hash)>;
     void setCallFinder(CallFinder fn) { callFinder_ = std::move(fn); }
+    // The radio's dial as the app reads it (none: no rig, or not read
+    // yet), given to each roll call row as it is made (Message::dialHz).
+    void setDial(std::optional<uint64_t> hz) { dialHz_ = hz.value_or(0); }
 
     // Pings call in mode (empty: the group's mode as it stands). Returns
     // the ping's row; 0 with no callsign set, or call not a callsign or
@@ -350,6 +439,26 @@ public:
     // went.
     bool announce(protocol::Status::State state, const std::string& partner, const std::string& mode,
                   uint64_t nowMs);
+
+    // Plugins' App records (docs/PLUGINS.md) for the group, in one burst,
+    // after a Hello when one is due. Each is numbered here: a sealed one as
+    // an item, handed to onItems with the burst so it is sealed. Returns
+    // the burst, whose Sent or NotSent settles them; 0 with no callsign set
+    // or nothing that could be coded. seqs, when given, gets each one's
+    // number in order (0 for one that couldn't be coded).
+    // window, when given, is a plugin's Hand window after the burst
+    // (docs/PLUGINS.md, "Hands"): 0 if it can't be had.
+    uint64_t sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
+                      const std::string& label, std::vector<uint32_t>* seqs = nullptr,
+                      const link::HostLink::HandWindow* window = nullptr);
+    // A plugin's line in the tab (Kind::Note): a notice, ours or heard, or
+    // a chat.note. Returns its row.
+    uint64_t addNote(const std::string& from, const std::string& to, const std::string& text,
+                     const std::string& appName, bool ours, uint64_t nowMs, uint16_t app = 0,
+                     uint32_t appTime = 0, std::vector<uint8_t> appData = {});
+    // A plugin's line given new words (a card shown again under its id):
+    // false when the row is gone or isn't a plugin's.
+    bool setNote(uint64_t id, const std::string& text);
 
     // Takes back a message HostLink hasn't handed to the host yet (with the
     // rest of its burst). False once the host has it.
@@ -440,6 +549,8 @@ private:
     // bytes, between words where it can.
     std::vector<std::string> split(const std::string& text, const std::string& to, size_t firstRoom);
     void trim();
+    // Rules heading a page of history go back to the pages.
+    void keepUnder(std::vector<Message>& page);
     // Where a line heard goes: in its place among its sender's lines (one
     // repaired, or heard late, slots in above the sender's later ones), by
     // the record's time among the others' there; the end when it is the
@@ -485,7 +596,13 @@ private:
 
     link::HostLink& link_;
     ItemsFn onItems_;
+    SealRideFn sealRide_;
+    SealRodeFn sealRode_;
+    RidersFn takeRiders_;
+    RidersWentFn ridersWent_;
     BroadcastLog* log_ = nullptr;
+    history::Pages<Message> pages_;     // the log's rows older than the list's
+    bool holdingHistory_ = false;
     Settings settings_;
     protocol::Numbering numbering_;
     std::deque<Message> messages_;
@@ -525,6 +642,9 @@ private:
     std::set<std::string> calls_;                   // every call heard on the group
     std::set<uint64_t> armed_;                      // bursts whose window the host took
     CallFinder callFinder_;
+    uint64_t dialHz_ = 0;                           // setDial's, 0 when not known
+    std::function<bool()> pluginHandWaiting_;
+    std::function<bool()> pluginWindowOpen_;
 
     DraftFn draftCheck_;
     uint64_t helloBurst_ = 0;       // the burst of messages our latest Hello rode in

@@ -58,6 +58,7 @@ enum class RecordType : uint8_t
     RepairRequest = 0x43,
     ItemParity = 0x44,
     SealRound = 0x45,
+    App = 0x50,
 };
 
 // Which header sequence number a record carries (docs/PROTOCOL.md,
@@ -94,7 +95,12 @@ struct Hello
     uint8_t takes = TAKES_ALL_V0;
     std::string locator;            // 4 or 6 characters, or empty
     std::string software;           // "Ragtime 0.1.0", or empty
+    // The plugins running here, by app number (docs/PROTOCOL.md, "Apps"),
+    // at most MAX_HELLO_APPS; sent only when there is one.
+    std::vector<uint16_t> apps;
 };
+
+constexpr size_t MAX_HELLO_APPS = 16;
 
 // A check-in that calls the roll (docs/PROTOCOL.md, "Roll calls"): it
 // rides beside its sender's Hello, and every Ragtime that hears it
@@ -280,13 +286,31 @@ struct FilePiece
     std::vector<uint8_t> bytes;
 };
 
+// A sealed App record a seal lists (docs/PROTOCOL.md, "Seal"): its
+// place among the seal's items, its app number and its record digest.
+// The seal's own list gives it zeros, as for an item that never went, so
+// a Ragtime that doesn't know sealed App records never asks for one.
+struct SealedApp
+{
+    uint8_t index = 0;
+    uint16_t app = 0;
+    Digest digest{};
+};
+
 struct Seal
 {
     uint16_t number = 0;
     Digest previous{};          // the last seal's digest; zeros before the first
     uint32_t firstItem = 0;
     std::vector<Digest> items;  // firstItem, firstItem + 1, ...
+    std::vector<SealedApp> apps;    // sealed App records among them, by index
 };
+
+// The digest a seal gives its item at index: the item's own, or a sealed
+// App record's from apps.
+Digest listedDigest(const Seal& seal, size_t index);
+// The app number of the sealed App record at index, if it is one.
+std::optional<uint16_t> sealedAppAt(const Seal& seal, size_t index);
 
 struct RepairRequest
 {
@@ -351,6 +375,35 @@ struct ItemParity
     std::vector<uint8_t> bytes;
 };
 
+// A plugin's traffic (docs/PROTOCOL.md, "Apps", and docs/PLUGINS.md):
+// bytes Ragtime never reads, routed by app number to the plugin. Not an
+// item, unless sent sealed: then it is numbered as an item, listed in a
+// seal and repaired, as a sealed Text is (on D2G only).
+constexpr size_t MAX_APP_NOTICE = 48;
+constexpr uint16_t APP_NONE = 0;
+constexpr uint16_t APP_RESERVED = 0xFFFF;
+
+// An App record's Hand window (docs/PROTOCOL.md, "Plugins' Hands"): its
+// sender listens for Hands delay after the burst, over the first so many
+// channels, and the plugins that heard it may answer in them.
+struct AppHands
+{
+    uint16_t round = 0;             // the sender's own number for it, never 0
+    uint8_t delayTenths = 50;       // the Hands go this long after the burst ends, in 0.1 s
+    uint8_t channels = 40;          // the window's channels, the first so many (8, 20 or 40)
+};
+
+struct App
+{
+    uint16_t app = APP_NONE;    // never APP_NONE or APP_RESERVED
+    std::string to;             // the station it is for, or empty
+    std::string notice;         // words shown to people, at most MAX_APP_NOTICE bytes, or empty
+    bool start = false;         // a receiver with the plugin, not running, starts it
+    bool sealed = false;        // an item: numbered, sealed and repaired
+    std::optional<AppHands> hands;  // a Hand window after its burst (never sealed)
+    std::vector<uint8_t> data;  // the plugin's bytes, any length
+};
+
 // A type this version doesn't know: kept as it came, so it can be passed
 // on or shown.
 struct Unknown
@@ -361,7 +414,7 @@ struct Unknown
 
 using Body = std::variant<Unknown, Hello, Status, Text, Ack, FileOffer, FileAnswer, FileData, FileSaved,
                           FileCancel, FileAnnounce, FilePiece, Seal, RepairRequest, RepairRefused, ItemParity,
-                          Ping, Pong, Reaction, RollCall, SealRound>;
+                          Ping, Pong, Reaction, RollCall, SealRound, App>;
 
 struct Record
 {
@@ -374,6 +427,10 @@ struct Record
     template <typename T>
     T* as() { return std::get_if<T>(&body); }
 };
+
+// The record is an item: a Text, FileOffer or FileAnnounce, or an App
+// record sent sealed.
+bool isItem(const Record& record);
 
 //-------------------------------------------------------------------------
 // Encoding

@@ -12,10 +12,16 @@
 // by its digest, so a listener that missed one sees the gap. A seal goes once
 // an over has ended (QUIET_MS with nothing new of ours), as soon as a file's
 // pieces have all gone, and at the latest SEAL_EVERY_MS after the oldest item
-// it lists.
+// it lists. A seal over chat alone, once due by the quiet, rides in our
+// next burst instead of keying alone (BroadcastChat::onSealRide): alone
+// only after RIDE_QUIET_MS with nothing new of ours. Any seal settled and
+// not due rides free in a burst of ours whose last codeword has room for
+// it (lines still to be fixed in place excepted), and a seal with a
+// SealRound goes in one frame with it, so one FSK burst carries both.
 //
 // After a seal goes, a listening window (3 one-codeword bursts in its
-// mode, plus 4 s). The requests heard in it are joined and answered with
+// mode, plus 4 s; a seal with a Hand window, until that window is over
+// and a listening window more, for the requests that wait for it). The requests heard in it are joined and answered with
 // parity (docs/PROTOCOL.md, "Parity"): each request says what its asker
 // lacks and how many repair symbols it wants (more than it lacks, for what
 // it expects to lose), and one parity symbol fills a different gap for
@@ -42,7 +48,9 @@
 // MAX_OPEN_MS. When a station's seal comes, what we lack under it (and
 // under its other recent seals, and a missing previous seal) is asked for
 // in one RepairRequest a seal, at a random time within the window, with
-// the mean S/N of the station's last few bursts, and a want for
+// the mean S/N of the station's last few bursts (never while a Hand
+// window heard of is open: after it, at a random time within a window),
+// and a want for
 // each lack sized by the share we lost of the last round (or of the first
 // pass). A request heard from another station first speaks for ours when
 // its asker's gear is no faster than ours and it wants at least as much
@@ -66,6 +74,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
 #include <optional>
 #include <random>
@@ -132,6 +141,9 @@ public:
     // When a seal goes.
     static constexpr uint64_t QUIET_MS = 60 * 1000;
     static constexpr uint64_t SEAL_EVERY_MS = 10 * 60 * 1000;
+    // A seal over chat alone, due by the quiet, waits this long after our
+    // newest item for a burst of ours to ride in, then goes alone.
+    static constexpr uint64_t RIDE_QUIET_MS = 3 * 60 * 1000;
     // The longest an over runs before its seal, with room for the seal
     // itself: an item heard this long before a seal was heard in its over.
     static constexpr uint64_t OVER_MS = SEAL_EVERY_MS + 5 * 60 * 1000;
@@ -139,8 +151,10 @@ public:
     static constexpr int SEAL_TRIES = 3;
     // A seal over a file goes again after a window that brought no
     // requests, this many more times, in case it or a request was lost
-    // (NORM's flush, repeated).
-    static constexpr int FLUSH_REPEATS = 2;
+    // (NORM's flush). Once (issue #185: twice keyed three seals for every
+    // file on an empty channel): a listener that loses both copies still
+    // asks, SEAL_LATE_MS on.
+    static constexpr int FLUSH_REPEATS = 1;
     // The sensitivity window.
     static constexpr size_t NEWEST_OPEN = 3;
     static constexpr double OPEN_AIRTIMES = 4.0;
@@ -174,7 +188,12 @@ public:
     // a short seal are cheap, and each copy of the seal may be lost too.
     static constexpr int MAX_SEAL_OVER_ASKS = 10;
 
+    // It rides along in chat's bursts (BroadcastChat::onSealRide) from
+    // now until it goes.
     Seals(link::HostLink& link, BroadcastChat& chat);
+    ~Seals();
+    Seals(const Seals&) = delete;
+    Seals& operator=(const Seals&) = delete;
 
     void setFiles(SealedFiles* files) { files_ = files; }
     void setRandomSeed(uint32_t seed) { random_.seed(seed); }
@@ -220,6 +239,11 @@ public:
     // now on.
     void setSealText(bool on) { sealText_ = on; }
     bool sealText() const { return sealText_; }
+    // The plugins whose sealed App records we ask repairs for: those
+    // running here (docs/PLUGINS.md, "Sealed sends"). A seal's App records
+    // for any other app are passed over, as an item that never went is,
+    // so a station without the plugin never asks for its bytes.
+    void setAppsWanted(std::vector<uint16_t> apps) { appsWanted_ = std::move(apps); }
 
     // Our seal chain, kept across restarts with the broadcast numbering:
     // the newest seal's number and digest. A new callsign starts afresh.
@@ -244,6 +268,17 @@ public:
     void addAirtime(uint32_t seq, double seconds);
     // A file's pieces have all gone: seal now, not after QUIET_MS.
     void sealSoon() { sealSoon_ = true; }
+    // The last burst of a file's first pass (BroadcastFiles), queued as
+    // HostLink::broadcast queues it (yielding), with announce, when not
+    // null, going in it (a file of one burst). The seal over the file (and
+    // what else is settled before it) rides after its pieces when it fits
+    // in the burst, with a SealRound and a Hand window when it would have
+    // one alone: so it goes in the same keying, not in one of its own
+    // straight after (#185). If the burst isn't sent, the seal goes again
+    // alone, and the pieces as BroadcastFiles retries them. Its id.
+    uint64_t sendFileEnd(uint32_t fileSeq, const std::vector<std::vector<uint8_t>>& frames,
+                         const protocol::Record* announce, const std::string& mode, const std::string& label,
+                         uint64_t nowMs);
     // Our line seq (with its record time) is still a draft, to be fixed
     // in place (BroadcastChat::edit; docs/PROTOCOL.md, "Edits"): sealed
     // chat that no seal lists yet, or unsealed chat (the default) that a
@@ -259,6 +294,9 @@ public:
     // still going. It may be now or past while a resend round, a seal
     // burst or Pause sending holds it. Nothing while no seal waits.
     std::optional<uint64_t> nextSealMs() const;
+    // The seal waiting is due, but waits to ride in our next burst until
+    // nextSealMs() (RIDE_QUIET_MS).
+    bool sealRiding(uint64_t nowMs) const;
 
     // A seal of ours as the screen shows it.
     struct SealView
@@ -370,6 +408,14 @@ public:
         std::vector<std::string> sentAgainFor;  // ours: it went again for these, who haven't asked since
     };
     ItemMark ourMark(uint32_t seq) const;
+    // A seal round of ours has its Hand window asked for or open, or a
+    // repair Hand of ours waits to go: a plugin's waits its turn
+    // (docs/PLUGINS.md, "Hands").
+    bool handRoundOpen(uint64_t nowMs) const
+    {
+        return handRound_ && (handRound_->sentMs == 0 || handWindowOpen(nowMs));
+    }
+    bool handWaiting() const { return ourHand_.has_value(); }
     ItemMark theirMark(const std::string& call, uint32_t seq) const;
 
     // Counts, for tests and the status line.
@@ -407,6 +453,7 @@ private:
         double air = 0.0;
         std::string mode;
         bool file = false;
+        uint16_t app = 0;           // a sealed App record's app number, or 0
         uint32_t nextParity = 0;    // a file's next parity piece, counted from its piece count
         // A file's parity pieces numbered but never sent: taken back from
         // the host (a gear picked, repairs closed) or cut from a round.
@@ -475,6 +522,50 @@ private:
     const OurSeal* sealFor(uint32_t seq) const;
     const OurItem* findItem(uint32_t seq) const;
     void sealIfDue(uint64_t nowMs);
+    // Whether the settled seal goes now, is due but waits to ride in a
+    // burst of ours, or isn't due.
+    enum class Due
+    {
+        No,
+        Ride,
+        Now,
+    };
+    Due sealDue(uint64_t oldestSent, uint64_t nowMs) const;
+    // A seal over chat alone (no file among our unsealed items) may wait
+    // to ride.
+    bool ridesAlong() const;
+    // The burst an item goes in before it has an id: the file's last burst
+    // that a seal rides in (sendFileEnd).
+    static constexpr uint64_t RIDING_BURST = std::numeric_limits<uint64_t>::max();
+    // Seals made over the n settled items at the front, not yet ours:
+    // the items' indices sealed, and the chain after them.
+    struct Making
+    {
+        std::vector<OurSeal> seals;
+        std::vector<size_t> sealed;
+        size_t n = 0;
+        uint16_t lastNumber = 0;
+        protocol::Digest lastDigest{};
+    };
+    bool sealable(const OurItem& item, const std::optional<uint32_t>& riding) const;
+    bool sealBusy(bool riding) const;
+    std::set<uint64_t> ridesIn_;    // the file bursts seals rode in, until settled
+    size_t settledFront(const std::optional<uint32_t>& riding, bool& anySent, uint64_t& oldestSent);
+    Making makeSeals(size_t n, uint64_t nowMs) const;
+    void commitSeals(Making& m);
+    std::optional<protocol::Record> sealRoundRecord(const Making& m, uint64_t nowMs,
+                                                    link::HostLink::HandWindow& window) const;
+    // A seal and its SealRound in one frame when they fit, so an FSK burst
+    // (one frame) carries both; else a frame each.
+    static std::vector<std::vector<uint8_t>> withRound(const OurSeal& seal, const protocol::Record& round);
+    // A seal riding in a burst of chat's (BroadcastChat::onSealRide): what
+    // goes in it, made but not ours until the burst has its id (rode).
+    bool ride(std::vector<std::vector<uint8_t>>& frames, const std::string& mode,
+              std::optional<link::HostLink::HandWindow>& window, bool windowTaken, uint64_t nowMs);
+    void rode(uint64_t burst);
+    std::optional<Making> riding_;
+    std::optional<link::HostLink::HandWindow> ridingWindow_;
+    void sealsGoing(std::vector<OurSeal>& made, uint64_t id, const std::optional<link::HostLink::HandWindow>& window);
     // byHand: from a repair Hand, which gives counts, not which items.
     void onRequest(const std::string& from, const protocol::RepairRequest& request, uint64_t nowMs,
                    bool byHand = false);
@@ -625,6 +716,7 @@ private:
     double repairCapSeconds_ = 0.0;
     std::map<uint32_t, double> repairAir_;      // a file's repairs sent, by its announce
     bool sealText_ = false;
+    std::vector<uint16_t> appsWanted_;
     std::string callsign_;
 
     std::deque<OurItem> unsealed_;          // in the order they went
@@ -652,14 +744,37 @@ private:
 
     // Repairs by Hand (docs/PROTOCOL.md, "Repairs by Hand"). Ours: the
     // seal whose burst carries a SealRound, and its window's channels,
-    // until the host ends the window.
+    // until the host ends the window. Once its burst has gone, the
+    // round's listening window stays open until then (handWindowOpen):
+    // the Hands are its requests, and they come at the window's end.
     struct HandRound
     {
         uint16_t seal = 0;
         int channels = 0;
         uint64_t burst = 0;
+        double delayS = 0.0;
+        uint64_t sentMs = 0;        // its burst went then; 0: not yet
     };
     std::optional<HandRound> handRound_;
+    // The Hand window's span after its burst: the delay, the Hand and the
+    // search after it. The host's HAND END comes a little later still,
+    // once the Hands are decoded.
+    static uint64_t handWindowMs(const HandRound& round);
+    // The host hasn't ended the window of our round's burst yet, as long
+    // as an end could still come (HAND_DECODE_MAX_S past its span).
+    bool handWindowOpen(uint64_t nowMs) const;
+    // Our round's Hand window is over (HAND END, or lost): the requests by
+    // burst, which wait for it, come in one listening window after it.
+    void handRoundOver(uint64_t nowMs);
+    // Theirs: a Hand window heard of (a SealRound or a roll call from
+    // another station) runs until then. A request burst of ours would key
+    // over the Hands in it, which no host holds for (they have no
+    // header), so it waits, then picks its moment in a listening window.
+    uint64_t handsQuietUntilMs_ = 0;
+    void heardHandWindow(uint8_t delayTenths, uint64_t nowMs);
+    // The random wait before a request: within a listening window in our
+    // mode, less our request's airtime and the turn round.
+    uint64_t askSpreadMs() const;
     size_t handsHeard_ = 0;
     // Theirs: the reference of the burst whose records come next, and our
     // repair Hand waiting to go, with what it asks for (counted as asked

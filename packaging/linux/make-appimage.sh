@@ -10,9 +10,13 @@
 # The AppImage carries the libraries of the system it was built on, so build
 # it on the oldest Linux it should run on (Ubuntu 24.04: glibc 2.39).
 #
+# Hamlib is built from source and linked in (-DRAGTIME_BUILD_HAMLIB=ON,
+# needing autoconf, automake and libtool), as on Windows and the Mac, so
+# every download has the same Hamlib, whatever the build system's is.
+#
 # It carries libsotto, for voice messages, built by packaging/build-sotto.sh
-# at the pinned commit (or set RAGTIME_SOTTO_DIR to its output), with the
-# Codec 2 it links and both licences in usr/share/doc/ragtime/licences.
+# at the pinned commit (or set RAGTIME_SOTTO_DIR to its output), with its
+# licences (sotto's and kiss_fft's) in usr/share/doc/ragtime/licences.
 
 cd "$(dirname "$(realpath "$0")")/../.."
 ROOT=$PWD
@@ -22,7 +26,8 @@ OUT="$ROOT/dist/Ragtime-$RAGTIME_RELEASE-$ARCH.AppImage"
 
 if [ -z "$BUILD_DIR" ]; then
     BUILD_DIR="$ROOT/build-appimage"
-    cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DRAGTIME_TESTS=OFF -DRAGTIME_BUILD_SOTTO=OFF
+    cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DRAGTIME_TESTS=OFF -DRAGTIME_BUILD_SOTTO=OFF \
+        -DRAGTIME_BUILD_HAMLIB=ON
     cmake --build "$BUILD_DIR" -j"$(nproc)"
 fi
 
@@ -65,11 +70,15 @@ if [ -f "$PLUGIN_DIR/libheif-libde265.so" ]; then
     DE265=$(ldd "$PLUGIN_DIR/libheif-libde265.so" | awk '/libde265\.so/ {print $3}')
     if [ -n "$DE265" ]; then PLUGIN_ARGS=(--library "$DE265"); fi
 fi
-# libsotto is loaded at run time, so linuxdeploy is told of it; it brings
-# libcodec2 along. Ragtime looks for it in usr/lib (voice/Sotto.cpp).
+# libsotto is loaded at run time, so linuxdeploy is told of it (it needs
+# only libm). Ragtime looks for it in usr/lib (voice/Sotto.cpp).
 PLUGIN_ARGS+=(--library "$SOTTO_DIR/libsotto.so.0")
 mkdir -p AppDir/usr/share/doc/ragtime/licences
 cp "$SOTTO_DIR"/licences/*.txt AppDir/usr/share/doc/ragtime/licences/
+# Hamlib is built into ragtime (LGPL-2.1).
+if [ -f "$BUILD_DIR/_deps/hamlib/src/hamlib_build/COPYING.LIB" ]; then
+    cp "$BUILD_DIR/_deps/hamlib/src/hamlib_build/COPYING.LIB" AppDir/usr/share/doc/ragtime/licences/hamlib.txt
+fi
 # RNNoise is built into ragtime (BSD-3-Clause).
 if [ -f "$BUILD_DIR/_deps/rnnoise-src/COPYING" ]; then
     cp "$BUILD_DIR/_deps/rnnoise-src/COPYING" AppDir/usr/share/doc/ragtime/licences/rnnoise.txt

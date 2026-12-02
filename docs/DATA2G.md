@@ -21,7 +21,11 @@ after v0.4.3; in v0.5.0), and its windows' timing again at v0.5.1,
 (2026-11-15). The thresholds in `MODES` were read where
 Data2G PR #186 merged,
 [d23a62b](https://github.com/arodland/Data2G/commit/d23a62b) (2026-11-14,
-after v0.5.0; in v0.5.1).
+after v0.5.0; in v0.5.1). The universal front (Data2G PR #378, "Fronts"
+below), `REF ... LOST`, `HAND OVERHEAR`, one key-up for queued bursts
+and `TXPOWER`'s new top were read at
+[c25658d](https://github.com/arodland/Data2G/commit/c25658d)
+(2026-12-01).
 
 ## Where to look in Data2G
 
@@ -69,11 +73,11 @@ Python host needs only numpy and scipy; torch is for training.
 | `DATA2G ON` | `OK` | `BUFFER` counts plainly, `CLEANTXBUFFER` reports host byte offsets, bytes written before `CONNECTED` are dropped. Off again when the client goes |
 | `CONNECT from to`, `DISCONNECT`, `ABORT` | `OK` / `WRONG` | `ABORT` drops a session without the handshake, and also stops the transmitter at once and clears its queue (`Transmitter::abort`, broadcast bursts too); it answers `DISCONNECTED` (`DISCONNECTED ABORT` with `DATA2G ON`, PR #122) even with no session (read at v0.3.0, 6f0e72f). Ragtime's SWR trip uses it |
 | `TIMEOUT [s]` | `TIMEOUT 300.0` / `OK` / `WRONG` | PR #122, with `DATA2G ON` (else `WRONG`). Bare: the link idle timeout in seconds. With any `s` > 0: sets it, for the session under way and the next. Back to the default when the client goes |
-| `TXPOWER [dB]` | `TXPOWER -1.2` / `OK` / `WRONG` | PR #122, with `DATA2G ON` (else `WRONG`). Bare: the output volume. With `dB`, -60 to 20: sets it (0 puts a burst's peak at full scale). Not reset when the client goes |
+| `TXPOWER [dB]` | `TXPOWER -1.2` / `OK` / `WRONG` | PR #122, with `DATA2G ON` (else `WRONG`). Bare: the output volume. With `dB`, -60 to 0 (to 20 before Data2G c1a9f15; above 0 only clips): sets it (0 puts a burst's peak at full scale). Not reset when the client goes |
 | `CLEANTXBUFFER [n]` | `CLEANTXBUFFER OK a b c` / `LATE` / `BUFFEREMPTY` / `FAILED` | Then `CLEANTXBUFFER SETTLED a b c [UNKNOWN]` (PROTOCOL.md, "Cuts") |
 | `SN` | `SN snr` | The session partner's last burst, pilot S/N in 2500 Hz. `WRONG` before one |
 | `VERSION` | `VERSION Data2G x.y.z` | |
-| `BCAST OPEN D2G FROM call` | `BCAST PORT n` | A KISS port for the group, each burst naming the sender |
+| `BCAST OPEN D2G FROM call` | `BCAST PORT n` | A KISS port for the group, each burst naming the sender. Only data2g-host has groups: another modem on the same ports answers `WRONG` (below) |
 | `BCAST MODE n mode` | `OK` / `WRONG` | The port's transmit mode (below) |
 | `MODES` | `MODE ...` lines, then `OK` | `MODE name width-Hz bytes-per-codeword max-codewords seconds-at-1 seconds-at-max`, narrowest first. Since PR #186, `CHANNELS awgn mpg mpp mpd` and one `THRESHOLD name dB...` per mode (same order, `-` for never reached) follow before `OK` |
 
@@ -85,6 +89,15 @@ any burst the host keys, our session ACK bursts in `ack-*` modes
 included, so a client takes the session's gear from the others;
 `data2g/host.py` at 859724a),
 `IAMALIVE` (every 60 s).
+
+A modem that isn't Data2G but takes VARA-style commands and KISS on
+the same ports (Mercury, for one) answers `DATA2G ON` and `BCAST OPEN`
+with `WRONG`. Ragtime then sends no KISS commands (Mercury reads KISS
+command `0x02`, KISS P, as VARA's raw data and keys the radio with it)
+and broadcasts on port 0 with KISS without extensions instead
+(`HostLink::plainKiss`, PROTOCOL.md "KISS without extensions"). A ragchew works there as here, over the
+command and data ports. data2g-host never refuses `BCAST OPEN`, so
+nothing changes on it.
 
 Broadcast statuses reach a client only once it has sent a `BCAST`
 command:
@@ -183,6 +196,36 @@ an older host doesn't, and the gearshift falls back on the file.
   redundancy across broadcast bursts as not done: our parity (PROTOCOL.md,
   "Parity") is the repair.
 
+## Fronts
+
+Since Data2G PR #378 (merged 2026-11-30, `docs/universal-front.md`)
+every HF burst starts with a front: a short FSK pattern from a fixed
+family, inside the middle 500 Hz, that tells a listener a burst starts
+there and what kind it is. Idle listening matches those few patterns
+instead of every band's preamble and every FSK grid. FM has none.
+
+- **OFDM** (`n4`, `n10`, `w`, `w48`): 0.32 s (8 tones 50 Hz apart),
+  naming the sync band, ahead of the burst as before.
+- **`fsk32r62`**: the same kind of 0.32 s front in place of its own
+  opening block.
+- **The floor modes** (`fsk16r25`, `fsk8r50`, `fsk8w50`): a 0.64 s
+  pattern on 16 tones and a 12-bit floor header, 1.6 s in all, in place
+  of the burst's own sync, header copies and mid block. A burst sent
+  with `BCAST MODE n DUP mode` also carries the pattern reversed and the
+  header again 2.48 s in: 1.6 s more.
+- **What Ragtime sees.** `MODES`' seconds-at-1 and seconds-at-max
+  include the front (`arq/modes.py` `burst_seconds`), so Ragtime's
+  airtimes, listening windows and file estimates follow by themselves.
+  Broadcast bursts always carry one. Sessions may drop the OFDM fronts
+  between two hosts that both allow it (CAP_NOFRONT, the host's "Drop
+  fronts in sessions", on by default); no command shows or sets it.
+- **Late listeners.** A floor burst sent without DUP is lost to a
+  station that starts hearing it 0.5 s or more after it began (before
+  fronts, up to 2 s); one with DUP is read from its second pattern up
+  to 2 s in.
+- **Each burst pays its own.** Frames the host packs into one burst
+  share a front; bursts sent back to back on one key-up each have one.
+
 ## Channel access
 
 - A burst queued while the channel is free goes at once.
@@ -194,7 +237,13 @@ an older host doesn't, and the gearshift falls back on the file.
 - The hold follows a burst being received, from its preamble on. The
   `BUSY` the host reports is that, held only while the burst's pilots
   check out or energy is 3 dB over the noise floor.
+- Since `--busy-sense` (on for HF), the hold and `BUSY` also follow a
+  Data2G burst on the air whose start the host missed (its pilots or its
+  FSK tones), ending 2 to 3 s after it.
 - After 60 s of unbroken busy (`--kiss-busy-limit`) a burst goes anyway.
+- Bursts queued together go back to back on one key-up, and each frame's
+  ack comes when the last has gone; while a `HAND LISTEN` waits, each
+  burst goes alone. Ragtime hands the host one burst at a time.
 - Broadcast bursts go only while no session is under way.
 
 ## Sessions
@@ -259,15 +308,19 @@ design is in Data2G's `docs/hand-burst.md`, the commands in `docs/arq.md`
   rides under the polar code, so a Hand can't answer another net's call
   or land a channel over. Data2G measures 90% decoded at -19.2 dB in
   noise and -13.8 to -16.3 dB on fading paths.
-- **References.** Every burst the host decodes becomes one: `REF id end
+- **References.** Every burst the host hears becomes one: `REF id end
   offset snr` (id counting up from 1, the last 64 usable; end in host
   seconds on the sound card's clock; offset the measured frequency
-  offset, Hz; snr the pilot SNR) on the command port, to a client that
+  offset, Hz; snr the pilot SNR) on the command port. Since Data2G
+  554c149 (2026-11-16) a burst whose header was heard but not its data
+  gets one too, with `LOST` after it and an snr from its power alone,
+  and an snr nothing measured is `nan`; `Data2GLink` reads both
+  (`HandRef::lost`, a NaN snr). They go to a client that
   sent `DATA2G ON` or a `HAND` command. The command port can't say which
   KISS frames it belongs to, so SETHARDWARE `REFS ON` on the KISS port
   (`C0 06 "REFS ON" C0`, per connection) has the same line come there as
   a REF frame (SETHARDWARE, subcommand `0x11`, then the text) ahead of
-  that burst's frames. `HostLink` sends `REFS ON` as the ports come up,
+  that burst's frames. `HostLink` sends `REFS ON` once `BCAST PORT` comes,
   and each `Heard` frame carries its burst's reference; a host from
   before the PR logs a warning and ignores it.
 - **`HAND SEND ref tag d channel hex16`.** Answers burst `ref` with a
@@ -322,6 +375,10 @@ design is in Data2G's `docs/hand-burst.md`, the commands in `docs/arq.md`
   c`'s dt shows what is left once Hands decode.
 - **`HAND CANCEL`** stops a waiting Hand and any window, always OK. A
   command client that leaves cancels its own.
+- **`HAND OVERHEAR ref d channel...`** (Data2G 554c149): a bystander's
+  window, `d` seconds after heard burst `ref` ends, whatever its tag, so
+  a station that didn't open the window can hear the Hands in it.
+  Ragtime doesn't use it yet.
 - **Holds.** While a Hand waits or a window is open the host starts no
   CQ, broadcast, ID or KISS burst of its own; session bursts still go.
   So broadcasts queue behind a round, for at most about 42 s.

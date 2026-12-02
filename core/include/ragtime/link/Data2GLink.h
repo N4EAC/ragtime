@@ -176,7 +176,8 @@ struct HandRef
     int id = 0;
     double endS = 0.0;
     double offsetHz = 0.0;
-    double snr = 0.0;
+    double snr = 0.0;   // NaN when the host measured none
+    bool lost = false;  // its header was heard, not its data: no frames follow
 };
 // A REF line's text, from the command port or a KISS REF frame.
 std::optional<HandRef> parseHandRef(const std::string& text);

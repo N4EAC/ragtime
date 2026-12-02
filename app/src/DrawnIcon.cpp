@@ -241,6 +241,37 @@ wxBitmapBundle microphoneIcon(const wxColour& ink, int sizeDip)
     return drawnIcon([ink](wxGraphicsContext& gc, double size) { drawMicrophoneIcon(gc, size, ink); }, sizeDip);
 }
 
+void drawPlugIcon(wxGraphicsContext& gc, double size, const wxColour& ink)
+{
+    // Drawn on a 24-unit grid: a mains plug, prongs up, its cord curling
+    // away below.
+    const double u = size / 24.0;
+    gc.SetPen(gc.CreatePen(wxGraphicsPenInfo(ink, 2.0 * u).Cap(wxCAP_ROUND)));
+    gc.StrokeLine(9.0 * u, 2.5 * u, 9.0 * u, 7.0 * u);
+    gc.StrokeLine(15.0 * u, 2.5 * u, 15.0 * u, 7.0 * u);
+    gc.SetPen(*wxTRANSPARENT_PEN);
+    gc.SetBrush(wxBrush(ink));
+    wxGraphicsPath body = gc.CreatePath();
+    body.MoveToPoint(5.5 * u, 7.0 * u);
+    body.AddLineToPoint(18.5 * u, 7.0 * u);
+    body.AddLineToPoint(18.5 * u, 11.0 * u);
+    body.AddCurveToPoint(18.5 * u, 14.5 * u, 15.5 * u, 16.5 * u, 12.0 * u, 16.5 * u);
+    body.AddCurveToPoint(8.5 * u, 16.5 * u, 5.5 * u, 14.5 * u, 5.5 * u, 11.0 * u);
+    body.CloseSubpath();
+    gc.FillPath(body);
+    gc.SetBrush(*wxTRANSPARENT_BRUSH);
+    gc.SetPen(gc.CreatePen(wxGraphicsPenInfo(ink, 2.0 * u).Cap(wxCAP_ROUND).Join(wxJOIN_ROUND)));
+    wxGraphicsPath cord = gc.CreatePath();
+    cord.MoveToPoint(12.0 * u, 16.5 * u);
+    cord.AddCurveToPoint(12.0 * u, 20.0 * u, 15.0 * u, 22.0 * u, 19.0 * u, 21.5 * u);
+    gc.StrokePath(cord);
+}
+
+wxBitmapBundle plugIcon(const wxColour& ink, int sizeDip)
+{
+    return drawnIcon([ink](wxGraphicsContext& gc, double size) { drawPlugIcon(gc, size, ink); }, sizeDip);
+}
+
 wxString bellHtml(const wxWindow* window, int sizeDip, const wxColour& ink)
 {
     int px = window->FromDIP(sizeDip);

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <vector>
 
 namespace ragtime
 {
@@ -138,6 +140,51 @@ std::vector<std::vector<std::vector<uint8_t>>> packBursts(const std::vector<std:
         bursts.back().push_back(frame);
     }
     return bursts;
+}
+
+std::optional<std::vector<std::vector<uint8_t>>> addToBurst(const std::vector<std::vector<uint8_t>>& frames,
+                                                            const std::vector<protocol::Record>& records,
+                                                            const link::ModeInfo& mode)
+{
+    if (frames.empty() || records.empty()) return std::nullopt;
+    auto lengths = [](const std::vector<std::vector<uint8_t>>& burst) {
+        std::vector<int> out;
+        for (const std::vector<uint8_t>& frame : burst) out.push_back((int)frame.size());
+        return out;
+    };
+    std::optional<std::vector<std::vector<uint8_t>>> best;
+    double bestSeconds = 0.0;
+    auto consider = [&](std::vector<std::vector<uint8_t>> burst) {
+        if (!fitsOneBurst(lengths(burst), mode)) return;
+        double seconds = burstSeconds(burst, mode);
+        if (best && seconds >= bestSeconds) return;
+        best = std::move(burst);
+        bestSeconds = seconds;
+    };
+
+    // In frames of their own.
+    std::vector<std::vector<uint8_t>> own = packFrames(records);
+    size_t coded = 0;
+    for (const std::vector<uint8_t>& frame : own)
+    {
+        std::vector<protocol::Record> back;
+        if (protocol::decodeFrame(frame, back)) coded += back.size();
+    }
+    if (coded == records.size())
+    {
+        std::vector<std::vector<uint8_t>> burst = frames;
+        burst.insert(burst.end(), own.begin(), own.end());
+        consider(std::move(burst));
+    }
+    // In the last frame.
+    std::vector<uint8_t> bytes = protocol::encodeFrame(records);
+    if (!bytes.empty() && frames.back().size() + bytes.size() - 1 <= protocol::MAX_BROADCAST_FRAME)
+    {
+        std::vector<std::vector<uint8_t>> burst = frames;
+        burst.back().insert(burst.back().end(), bytes.begin() + 1, bytes.end());
+        consider(std::move(burst));
+    }
+    return best;
 }
 
 double burstSeconds(const std::vector<std::vector<uint8_t>>& frames, const link::ModeInfo& mode)

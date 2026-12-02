@@ -45,8 +45,8 @@ and nothing else on the net has that name.
 - **Files are always sealed.** A broadcast file's announce (its name,
   size and whole-file fingerprint) is listed in a seal, and repairs of
   its pieces hang off that seal.
-- **Chat is sealed only if you ask for it**, with Settings, "Seal my
-  broadcast messages". It is off by default. A seal is a transmission of
+- **Chat is sealed only if you ask for it**, with "Seal my broadcast
+  messages" on the Settings menu. It is off by default. A seal is a transmission of
   its own. On a poor path that is not cheap: Andrew measured 350 bytes
   at 30 to 60 s at Data2G's lowest working rungs, and a seal over six
   lines is about 100 bytes. Plain chat must never wait on a seal, so
@@ -59,6 +59,25 @@ and nothing else on the net has that name.
 
   So a seal covers one over. It covers six minutes only when the
   station has chatted steadily for six minutes, never pausing for 60 s.
+- **A chat seal waits for a ride.** Every keying pays a fixed price
+  before its first byte: the key-up, the front that tells listeners a
+  burst is starting, and a control codeword. On the slowest modes that
+  is about 5 s. So when a seal over chat falls due, it doesn't key
+  alone: it goes at the end of the station's next transmission (its
+  next line, a reaction, a check-in), listing the lines before it. Only
+  if the station stays quiet for 3 minutes does the seal key alone. The
+  price is a later repair for the very last over of a conversation,
+  when nothing follows it.
+- **Free rides.** A transmission is made of codewords of a fixed size,
+  and the last one is padded out with nothing. When a seal fits in that
+  padding it goes there at once, due or not, and costs no airtime at
+  all. (A line that can still be fixed isn't sealed this way: its seal
+  would end the fix.)
+- **A file's seal rides along.** The seal over a file goes in the
+  same transmission as the file's last pieces, after them, when there is
+  room: the file ends in one keying, not one for the pieces and another
+  straight after for the seal. When nobody asks for repairs, the seal
+  goes once more a little later, in case it was lost.
 - **Big overs.** One seal fits in one broadcast frame of 255 bytes,
   which holds about 18 fingerprints. A longer run goes as several seals,
   packed into the same burst.

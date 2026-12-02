@@ -35,6 +35,9 @@ public:
     // a part of an item its item's (item), anything else the newest
     // item's. Numbers run 1 to 0xFFFFFF, then start again at 1.
     Header header(RecordType type, uint32_t time, uint32_t item = 0);
+    // The same, told whether the record is an item (a sealed App record
+    // is, though its type alone doesn't say).
+    Header header(bool isAnItem, RecordType type, uint32_t time, uint32_t item = 0);
 
     // The record, with its header filled in.
     Record record(Body body, uint32_t time, uint32_t item = 0);

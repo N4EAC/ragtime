@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 
 #include <wx/button.h>
@@ -62,16 +63,23 @@ wxString spanText(const Span& s)
 
 // The rig reads back what was written: the knobs come back in the rig's
 // own steps, which can be coarser than Hamlib's 1/255 (an IC-7100
-// reads 0.43 back as 0.44), so within four of those.
+// reads 0.43 back as 0.44), so within four of those; a notch in Hz
+// within a Yaesu's 10 Hz step.
 bool readsBack(const RigFilter& got, const RigFilter& want)
 {
     auto knob = [](const std::optional<double>& a, const std::optional<double>& b) {
         if (!b) return true;
         return a && std::fabs(*a - *b) <= 4.0 / 255.0;
     };
-    const bool notch = !want.notchOn || (got.notchOn == want.notchOn && (!*want.notchOn || knob(got.notchRaw, want.notchRaw)));
+    auto hz = [](const std::optional<int>& a, const std::optional<int>& b) {
+        return !b || (a && std::abs(*a - *b) <= 10);
+    };
+    const bool shift = !want.ifShiftHz || (got.ifShiftHz && std::abs(*got.ifShiftHz - *want.ifShiftHz) <= ear::IF_SHIFT_STEP_HZ);
+    const bool width = !want.notchWidth || got.notchWidth == want.notchWidth;
+    const bool notch = !want.notchOn || (got.notchOn == want.notchOn &&
+                                         (!*want.notchOn || (knob(got.notchRaw, want.notchRaw) && hz(got.notchHz, want.notchHz) && width)));
     return got.mode == want.mode && got.widthHz == want.widthHz && knob(got.pbtIn, want.pbtIn) &&
-           knob(got.pbtOut, want.pbtOut) && notch;
+           knob(got.pbtOut, want.pbtOut) && shift && notch;
 }
 
 wxColour warningColour()
@@ -93,7 +101,7 @@ EarFilterBar::EarFilterBar(wxWindow* parent, EarScope* scope, FilterEdit& edit, 
     // while the rig has what it holds.
     disable_ = new PresetButton(this, "Disable");
     disable_->setDetail("PBT " + wxString::FromUTF8("\xc2\xb7") + " NF");
-    disable_->SetToolTip("Centres the PBT and turns the notch off, keeping the rig's width");
+    disable_->SetToolTip("Centres the PBT (or IF SHIFT) and turns the notch off, keeping the rig's width");
     disable_->onTap([this] { disableFilters(); });
     top->Add(disable_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(12));
     for (int i = 0; i < (int)presets_.size(); i++)
@@ -108,9 +116,9 @@ EarFilterBar::EarFilterBar(wxWindow* parent, EarScope* scope, FilterEdit& edit, 
     }
     top->AddStretchSpacer();
     calibrate_ = new wxButton(this, wxID_ANY, "Calibrate");
-    calibrate_->SetToolTip("Turns PBT_IN and PBT_OUT a little in turn and measures how far the edges move in the "
-                           "band's noise, so the edges can be dragged one at a time. Takes about half a minute of "
-                           "quiet band, then puts the knobs back.");
+    calibrate_->SetToolTip("Turns PBT_IN and PBT_OUT (or IF SHIFT) a little in turn and measures how far the edges "
+                           "move in the band's noise, so the edges can be dragged one at a time. Takes about half a "
+                           "minute of quiet band, then puts the knobs back.");
     putBack_ = new wxButton(this, wxID_ANY, "Revert");
     putBack_->SetToolTip("Sets the rig's filter back to what it was when the Ear first read it (quitting Ragtime "
                          "does too)");
@@ -174,17 +182,19 @@ EarFilterBar::EarFilterBar(wxWindow* parent, EarScope* scope, FilterEdit& edit, 
     });
     scope_->onDrag([this](const Span& from, const Span& to) { dragged(from, to); });
     scope_->onNotch([this](std::optional<double> hz) { notchMoved(hz); });
+    scope_->onNotchWidth([this](int step) { notchWidthMoved(step); });
 }
 
 ear::KnobModel EarFilterBar::model(const RigFilter& f) const
 {
     if (!rig_.key.empty())
     {
-        const std::string key = rig_.key + "/" + f.mode + "/" + std::to_string(f.widthHz);
+        const int width = ear::calibrationWidth(f);
+        const std::string key = rig_.key + "/" + f.mode + "/" + std::to_string(width);
         if (key != calibrationKey_)
         {
             calibrationKey_ = key;
-            calibrated_ = loadEarCalibration(rig_.key, f.mode, f.widthHz);
+            calibrated_ = loadEarCalibration(rig_.key, f.mode, width);
         }
         if (calibrated_) return *calibrated_;
     }
@@ -200,7 +210,7 @@ bool EarFilterBar::onFm() const
 bool EarFilterBar::calibrated() const
 {
     const std::optional<RigFilter> f = setting();
-    return f && f->pbtIn && f->pbtOut && model(*f).known();
+    return f && ear::shifts(*f) && model(*f).known();
 }
 
 std::optional<RigFilter> EarFilterBar::setting() const
@@ -301,7 +311,8 @@ void EarFilterBar::tick(uint64_t nowMs, bool quiet, ear::EdgeFinder& edges, cons
     const std::optional<RigFilter>& before = edit_.before();
     const std::optional<RigFilter>& pending = edit_.pending();
     const bool edgesMoved = pending && (!before || before->widthHz != pending->widthHz ||
-                                        before->pbtIn != pending->pbtIn || before->pbtOut != pending->pbtOut);
+                                        before->pbtIn != pending->pbtIn || before->pbtOut != pending->pbtOut ||
+                                        before->ifShiftHz != pending->ifShiftHz);
     if (edit_.state() == FilterEdit::State::Trial && miss_.empty() && wanted_ && edgesMoved && rig.filter &&
         readsBack(*rig.filter, *edit_.pending()) && nowMs >= writtenMs_ + SETTLE_MS &&
         edges.quietSeconds() >= ear::EdgeFinder::NEEDED_S)
@@ -331,7 +342,7 @@ void EarFilterBar::tick(uint64_t nowMs, bool quiet, ear::EdgeFinder& edges, cons
     const bool canDrag = settable() && setting() && !calibration_.running() && !restore_ &&
                          edit_.state() != FilterEdit::State::Waiting;
     const std::optional<RigFilter> f = setting();
-    scope_->setHandles(canDrag ? spanNow() : std::nullopt, !calibrated(), f && f->pbtIn && f->pbtOut, quiet_);
+    scope_->setHandles(canDrag ? spanNow() : std::nullopt, !calibrated(), f && ear::shifts(*f), quiet_);
     if (edit_.state() == FilterEdit::State::Idle) wanted_.reset();
     scope_->setWanted(wanted_);
 
@@ -365,7 +376,7 @@ void EarFilterBar::dragged(const Span& from, const Span& wanted)
     // Shown where it lands, not where it was dropped, when the knobs stop
     // it short (ear::reached).
     const double dl = wanted.lowHz - from.lowHz, dh = wanted.highHz - from.highHz;
-    if (!m.known() && std::fabs(dl - dh) < 1 && now->pbtIn && now->pbtOut)
+    if (!m.known() && std::fabs(dl - dh) < 1 && ear::shifts(*now))
     {
         m.hzPerKnob = ear::guessHzPerKnob(*now);
         const RigFilter to = ear::shiftedBy(*now, dl, m.hzPerKnob);
@@ -373,7 +384,8 @@ void EarFilterBar::dragged(const Span& from, const Span& wanted)
         return;
     }
     if (!m.known()) m.centreHz = from.centre();
-    const RigFilter to = ear::settingFor(ear::dragTarget(from, wanted, *now, m), *now, m);
+    const RigFilter to = ear::settingFor(ear::dragTarget(from, wanted, *now, m), *now, m,
+                                         ear::widthSteps(rig_.key, now->mode));
     change(to, ear::reached(from, *now, to, m));
 }
 
@@ -386,6 +398,7 @@ const ear::NotchModel& EarFilterBar::notchModel()
         notchModel_ = rig_.key.empty() || !rig_.filter ? ear::NotchModel() : loadEarNotch(rig_.key, rig_.filter->mode);
         learnedRaw_.reset();
         dipHz_.reset();
+        dipWidthHz_.reset();
     }
     return notchModel_;
 }
@@ -395,27 +408,39 @@ void EarFilterBar::showNotch(ear::EdgeFinder& edges)
     const ear::NotchModel& m = notchModel();
     const std::optional<RigFilter>& rig = rig_.filter;
     // The rig's notch as read: the noise's run is bridged over it, and its
-    // dip looked for around where the model puts it.
-    const bool on = rig && rig->notchOn && *rig->notchOn && rig->notchRaw;
+    // dip looked for around where the rig or the model puts it.
+    const std::optional<double> rigHz = rig && rig->notchOn && *rig->notchOn ? ear::notchCentre(*rig, m) : std::nullopt;
+    const bool on = rigHz.has_value();
     if (on)
     {
-        const double hz = m.hzOf(*rig->notchRaw);
+        const double hz = *rigHz;
         edges.setBridge(hz - DIP_SEARCH_HZ, hz + DIP_SEARCH_HZ);
         dipHz_.reset();
+        dipWidthHz_.reset();
         if (auto d = edges.dip(hz - DIP_SEARCH_HZ, hz + DIP_SEARCH_HZ))
         {
             dipHz_ = d->hz;
             // Learned from once for each position, well inside the passband
             // (an edge or a cut in the audio drags a dip's floor sideways),
-            // and once the rig has what was written.
+            // and once the rig has what was written. A rig that gives its
+            // notch in Hz has nothing to learn.
             const std::optional<Span> pass = measured(edges);
             const bool inside = pass && d->hz > pass->lowHz + DIP_EDGE_HZ && d->hz < pass->highHz - DIP_EDGE_HZ;
             const bool settled = !edit_.pending() || readsBack(*rig, *edit_.pending());
-            if (inside && settled && (!learnedRaw_ || std::fabs(*learnedRaw_ - *rig->notchRaw) > 0.5 / 255.0))
+            if (rig->notchRaw && inside && settled && (!learnedRaw_ || std::fabs(*learnedRaw_ - *rig->notchRaw) > 0.5 / 255.0))
             {
                 learnedRaw_ = rig->notchRaw;
                 notchModel_.learn(*rig->notchRaw, d->hz);
                 if (!rig_.key.empty()) saveEarNotch(rig_.key, rig->mode, notchModel_);
+            }
+            // How wide it is, at the step the rig has (its one width with
+            // none), from where the noise climbs back each side.
+            dipWidthHz_ = d->widthHz;
+            if (d->widthHz && inside && settled)
+            {
+                const std::optional<int> step = rig->notchWidths > 0 ? rig->notchWidth : std::nullopt;
+                if ((rig->notchWidths == 0 || step) && notchModel_.learnWidth(step, *d->widthHz) && !rig_.key.empty())
+                    saveEarNotch(rig_.key, rig->mode, notchModel_);
             }
         }
     }
@@ -423,6 +448,7 @@ void EarFilterBar::showNotch(ear::EdgeFinder& edges)
     {
         edges.setBridge(0, 0);
         dipHz_.reset();
+        dipWidthHz_.reset();
     }
 
     // The bar: where the rig has a notch. It shows the change waiting or on
@@ -434,11 +460,33 @@ void EarFilterBar::showNotch(ear::EdgeFinder& edges)
         return;
     }
     EarScope::Notch n;
-    n.on = *f->notchOn && f->notchRaw;
-    if (n.on) n.hz = notchModel_.hzOf(*f->notchRaw);
-    if (on && n.on && rig->notchRaw == f->notchRaw) n.dipHz = dipHz_;
+    const std::optional<double> at = *f->notchOn ? ear::notchCentre(*f, notchModel_) : std::nullopt;
+    n.on = at.has_value();
+    if (n.on) n.hz = *at;
+    const bool asRead = on && n.on && rig->notchRaw == f->notchRaw && rig->notchHz == f->notchHz;
+    if (asRead) n.dipHz = dipHz_;
+    // As wide as the noise shows it, else as measured at its step before.
+    n.widthHz = asRead && rig->notchWidth == f->notchWidth && dipWidthHz_ ? *dipWidthHz_ : ear::notchWidthOf(*f, notchModel_);
     n.movable = adjustable() && !calibration_.running() && !restore_ && edit_.state() != FilterEdit::State::Waiting;
+    // Its width's steps, where the rig can change it.
+    if (f->notchWidths > 1 && f->notchWidth)
+    {
+        for (int k = 0; k < f->notchWidths; k++)
+        {
+            n.stepsHz.push_back(notchModel_.widthAt(k, f->notchWidths));
+            n.stepNames.push_back(wxString::FromUTF8(notchModel_.stepName(k, f->notchWidths)));
+        }
+        n.step = *f->notchWidth;
+    }
     scope_->setNotch(n);
+}
+
+void EarFilterBar::notchWidthMoved(int step)
+{
+    const std::optional<RigFilter> now = setting();
+    if (!settable() || !now || !now->notchOn || !*now->notchOn || now->notchWidths < 2 || calibration_.running())
+        return;
+    change(ear::withNotchWidth(*now, step), spanNow());
 }
 
 void EarFilterBar::notchMoved(std::optional<double> hz)
@@ -454,8 +502,9 @@ bool EarFilterBar::cutsData2G() const
     const std::optional<Span> s = wanted_ ? wanted_ : spanNow();
     if (s && ear::cutsData2G(*s, narrow_)) return true;
     const std::optional<RigFilter>& p = edit_.pending();
-    return p && p->notchOn && *p->notchOn && p->notchRaw &&
-           ear::notchCutsData2G(notchModel_.hzOf(*p->notchRaw), narrow_);
+    if (!p || !p->notchOn || !*p->notchOn) return false;
+    const std::optional<double> at = ear::notchCentre(*p, notchModel_);
+    return at && ear::notchCutsData2G(*at, narrow_, ear::notchWidthOf(*p, notchModel_));
 }
 
 void EarFilterBar::change(const RigFilter& to, const std::optional<Span>& wanted)
@@ -495,8 +544,11 @@ void EarFilterBar::recall(int n)
     to.widthHz = p->widthHz;
     if (p->pbtIn) to.pbtIn = p->pbtIn;
     if (p->pbtOut) to.pbtOut = p->pbtOut;
+    if (p->ifShiftHz) to.ifShiftHz = p->ifShiftHz;
     if (p->notchOn) to.notchOn = p->notchOn;
     if (p->notchRaw) to.notchRaw = p->notchRaw;
+    if (p->notchHz) to.notchHz = p->notchHz;
+    if (p->notchWidth && to.notchWidths > *p->notchWidth) to.notchWidth = p->notchWidth;
     change(to, std::nullopt);
 }
 
@@ -582,13 +634,16 @@ void EarFilterBar::finishCalibration()
     if (calibration_.result() && calibrationFrom_)
     {
         const ear::KnobModel& m = *calibration_.result();
-        saveEarCalibration(rig_.key, calibrationFrom_->mode, calibrationFrom_->widthHz, m);
+        saveEarCalibration(rig_.key, calibrationFrom_->mode, ear::calibrationWidth(*calibrationFrom_), m);
         calibrationKey_.clear();
         // Short enough to fit the line (2026-10-26: the longer wording
         // was cut off); the tooltip has it too.
-        std::string news = "Calibrated: " + std::to_string(std::abs(tens(m.hzPerKnob))) + " Hz a turn, " +
-                           std::to_string(tens(m.widthHz)) + " Hz wide about " + std::to_string(tens(m.centreHz)) +
-                           " Hz";
+        const std::string moves =
+            ear::ifShifts(*calibrationFrom_)
+                ? std::string(m.hzPerKnob > 0 ? "IF SHIFT as set" : "IF SHIFT the other way") + ", "
+                : std::to_string(std::abs(tens(m.hzPerKnob))) + " Hz a turn, ";
+        std::string news = "Calibrated: " + moves + std::to_string(tens(m.widthHz)) + " Hz wide about " +
+                           std::to_string(tens(m.centreHz)) + " Hz";
         if (m.floorHz > 0) news += ", cut below " + std::to_string(tens(m.floorHz)) + " Hz";
         if (m.ceilingHz > 0) news += ", cut above " + std::to_string(tens(m.ceilingHz)) + " Hz";
         calibrationNews_ = news + ". Drag an edge or the middle.";
@@ -629,8 +684,9 @@ void EarFilterBar::showPresets()
             if (auto p = loadEarPreset(rig_.key, rig_.filter->mode, i + 1))
             {
                 presetFilters_[(std::size_t)i] = p;
-                const std::optional<ear::KnobModel> m = loadEarCalibration(rig_.key, p->mode, p->widthHz);
-                if (m && p->pbtIn && p->pbtOut)
+                const std::optional<ear::KnobModel> m =
+                    loadEarCalibration(rig_.key, p->mode, ear::calibrationWidth(*p));
+                if (m && ear::shifts(*p))
                     detail = spanText(ear::visible(ear::spanOf(*p, *m), *m));
                 else
                     detail = wxString::Format("%d Hz", p->widthHz);
@@ -650,7 +706,7 @@ void EarFilterBar::show(uint64_t nowMs, const ear::EdgeFinder&)
 
     calibrate_->SetLabel(calibrating ? "Stop" : "Calibrate");
     calibrate_->Enable(calibrating ||
-                       (adjustable() && f && f->pbtIn && f->pbtOut && idle && !restore_ && !edit_.reverting()));
+                       (adjustable() && f && ear::shifts(*f) && idle && !restore_ && !edit_.reverting()));
     putBack_->Enable(adjustable() && idle && !calibrating && !restore_ && edit_.found() && edit_.current() &&
                      *edit_.found() != *edit_.current());
 
@@ -736,9 +792,9 @@ void EarFilterBar::show(uint64_t nowMs, const ear::EdgeFinder&)
     }
     else if (!calibrated())
     {
-        text = f->pbtIn && f->pbtOut ? "Drag the middle to shift, or an edge for the width. Calibrate frees each "
-                                       "edge"
-                                     : "Drag an edge to change the width: both edges move about the centre";
+        text = ear::shifts(*f) ? "Drag the middle to shift, or an edge for the width. Calibrate frees each "
+                                 "edge"
+                               : "Drag an edge to change the width: both edges move about the centre";
     }
     else
     {

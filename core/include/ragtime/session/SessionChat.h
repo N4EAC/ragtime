@@ -33,7 +33,10 @@
 //
 // - History: with a SessionLog, a call or a session shows what was said
 //   with that station before, each earlier session closed by a rule, and
-//   the log carries on below.
+//   the log carries on below. It shows the newest HISTORY_PAGE rows, and
+//   loadOlder() puts the page before them in front, back to the station's
+//   first session; past MAX_MESSAGES the oldest go back to the log's
+//   pages, but not while the history is held.
 //
 // Files (package G) and anything else that rides in a session plug in as
 // a SessionTraffic. No sockets and no clock: the app hands in the data
@@ -42,12 +45,14 @@
 #define RAGTIME_SESSION_SESSION_CHAT_H
 
 #include <cstddef>
+#include <functional>
 #include <cstdint>
 #include <deque>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "ragtime/history/History.h"
 #include "ragtime/link/HostLink.h"
 #include "ragtime/protocol/Reactions.h"
 #include "ragtime/protocol/Records.h"
@@ -129,6 +134,8 @@ struct Message
         Text,
         File,
         Rule,
+        Note,           // a plugin's line (docs/PLUGINS.md): an App record's notice,
+                        // ours or heard, or a chat.note; not kept in the log
     };
 
     uint64_t id = 0;
@@ -158,6 +165,13 @@ struct Message
     std::vector<protocol::Reacted> reactions;
     uint8_t myReaction = 0;
     uint8_t myWaiting = 0;
+
+    // A note row: the plugin's name, shown after the text, and for a
+    // notice the record it came with (app 0 for a chat.note).
+    std::string appName;
+    uint16_t app = 0;
+    uint32_t appTime = 0;
+    std::vector<uint8_t> appData;
 };
 
 // "Queued", "Sent", "Delivered", "Not delivered"; "" for one heard.
@@ -266,6 +280,20 @@ public:
         bool acceptsSessions = true;
         std::string software;       // "Ragtime 0.1.0"
         uint8_t takes = protocol::TAKES_ALL_V0;
+        std::vector<uint16_t> apps;     // the plugins running here, for the Hello
+    };
+
+    // How a plugin's App record in the stream fares: the host has read it
+    // (it goes in the next burst), then the far end's modem acknowledged it.
+    struct AppProgress
+    {
+        enum class What
+        {
+            Transmitted,
+            Delivered,
+        };
+        uint64_t id = 0;
+        What what = What::Transmitted;
     };
 
     // The host calls five times.
@@ -294,8 +322,12 @@ public:
     static constexpr uint64_t HOST_IDLE_CLOSE_MS = 300 * 1000;
     static constexpr uint64_t HOST_IDLE_EARLY_MS = 5 * 1000;
     static constexpr uint64_t HOST_IDLE_LATE_MS = 30 * 1000;
-    // Messages kept in the tab; the oldest go first.
+    // Messages kept in the tab; the oldest go first, back to the log's
+    // pages, unless the history is held.
     static constexpr size_t MAX_MESSAGES = 2000;
+    // The rows of history read in at once: the newest first, then a page
+    // more each time the tab asks.
+    static constexpr size_t HISTORY_PAGE = 500;
     // The longest message taken at once, in bytes.
     static constexpr size_t MAX_TYPED = 2000;
     // A cut (CLEANTXBUFFER, docs/PROTOCOL.md "Cuts") is asked for once
@@ -318,6 +350,25 @@ public:
     // with the station before, and its own messages are added. None: each
     // session starts with an empty tab.
     void setLog(SessionLog* log) { log_ = log; }
+
+    // The page of the station's history before the tab's first row, put in
+    // front of it, marked past: how many rows came (0 at the start of the
+    // history, or with no log).
+    size_t loadOlder();
+    // True while the log has rows from before the tab's first.
+    bool olderInLog() const { return log_ != nullptr && pages_.more(); }
+    // While held, no old row is dropped: the operator is reading up there.
+    // Let go, the tab goes back to MAX_MESSAGES rows.
+    void holdHistory(bool hold);
+    // Pages of the log's history put in front, as loadOlder() does, until
+    // a row match() takes is in messages(): its index there, the newest
+    // such row (rows already shown are looked at first), or NOT_FOUND
+    // when the history ends first. Loading holds the history
+    // (holdHistory(true)), so the row stays until the tab lets go.
+    // Match on the row's atMs, from and seq: they are the same in every
+    // file of the history.
+    size_t loadThrough(const std::function<bool(const Message&)>& match);
+    static constexpr size_t NOT_FOUND = static_cast<size_t>(-1);
 
     //---------------------------------------------------------------------
     // The operator
@@ -347,6 +398,21 @@ public:
     // Our reaction to the message: into the stream at once, or when Pause
     // sending lifts. False for a code not in the palette, or the one given.
     bool react(uint64_t id, uint8_t code, uint64_t nowMs);
+    // A plugin's App record (docs/PLUGINS.md) into the stream, ahead of
+    // file data as a message goes: its id for takeAppProgress(), or 0 with
+    // no session connected. One the session ends under before it is
+    // delivered just stops being reported.
+    uint64_t sendApp(const protocol::App& app, uint64_t nowMs);
+    std::vector<AppProgress> takeAppProgress();
+    // App records the far end sent, for the plugins.
+    std::vector<protocol::Record> takeApps();
+    // A plugin's line in the tab (Kind::Note). Returns its row.
+    uint64_t addNote(const std::string& from, const std::string& text, const std::string& appName, bool ours,
+                     uint64_t nowMs, uint16_t app = 0, uint32_t appTime = 0, std::vector<uint8_t> appData = {});
+    // A plugin's line given new words (a card shown again under its id):
+    // false when the row is gone or isn't a plugin's.
+    bool setNote(uint64_t id, const std::string& text);
+
     // Pause sending: new messages wait as Queued.
     void setPaused(bool paused, uint64_t nowMs);
     bool paused() const { return paused_; }
@@ -452,6 +518,8 @@ private:
     void checkFarewell(uint64_t nowMs);
     void heard(uint64_t nowMs);
     void trim();
+    // Rules heading a page of history go back to the pages.
+    void keepUnder(std::vector<Message>& page);
     void endAfterglow();
     void endLog();
     void showHistory(const std::string& peer);
@@ -463,6 +531,8 @@ private:
     Settings settings_;
     SessionTraffic* traffic_ = nullptr;
     SessionLog* log_ = nullptr;
+    history::Pages<Message> pages_;     // the station's rows older than the tab's
+    bool holdingHistory_ = false;
     uint64_t logEndMs_ = 0;         // a session's end, kept back through the afterglow
 
     Phase phase_ = Phase::None;
@@ -523,6 +593,19 @@ private:
     uint64_t cutBytes_ = 0;
     std::deque<std::pair<uint64_t, std::vector<uint8_t>>> queued_;  // messages paused, by id, coded
     std::vector<uint64_t> reactionsHeld_;   // messages whose myWaiting waits for Pause sending to lift
+    // Plugins' App records of ours not yet delivered, by the id sendApp
+    // gave (from nextId_, as messages' are, so the stream log follows
+    // them through cuts).
+    struct AppOut
+    {
+        uint64_t id = 0;
+        uint64_t streamEnd = 0;
+        bool written = false;
+        bool transmitted = false;
+    };
+    std::deque<AppOut> appsOut_;
+    std::vector<AppProgress> appProgress_;
+    std::vector<protocol::Record> appsHeard_;
 
     std::deque<Message> messages_;
     std::vector<Event> events_;

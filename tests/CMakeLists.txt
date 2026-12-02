@@ -21,11 +21,44 @@ target_sources(ragtime_android_client_test PRIVATE ${PROJECT_SOURCE_DIR}/platfor
 target_link_libraries(ragtime_android_client_test PRIVATE ragtime_image)
 target_include_directories(ragtime_android_client_test PRIVATE ${PROJECT_SOURCE_DIR}/platform/android)
 ragtime_test(ragtime_sha256_test Sha256Test.cpp)
+ragtime_test(ragtime_plain_kiss_test PlainKissTest.cpp)
 ragtime_test(ragtime_parity_test ParityTest.cpp)
 ragtime_test(ragtime_ham_text_test HamTextTest.cpp)
+ragtime_test(ragtime_spelling_test SpellingTest.cpp)
 target_compile_definitions(ragtime_ham_text_test PRIVATE RAGTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 ragtime_test(ragtime_data2g_link_test Data2GLinkTest.cpp)
 ragtime_test(ragtime_protocol_test ProtocolTest.cpp)
+ragtime_test(ragtime_plugin_test PluginTest.cpp)
+ragtime_test(ragtime_plugin_air_test PluginAirTest.cpp)
+ragtime_test(ragtime_plugin_hands_test PluginHandsTest.cpp)
+ragtime_test(ragtime_plugin_install_test PluginInstallTest.cpp)
+ragtime_test(ragtime_plugin_tab_test PluginTabTest.cpp)
+ragtime_test(ragtime_tictactoe_test TicTacToeTest.cpp)
+ragtime_test(ragtime_telautograph_bot_test TelautographBotTest.cpp)
+
+# The Python plugin package (plugins/python/): its own tests, and its Hello
+# example run as a child process against plugin::Link. Where a Python 3
+# runs the tests, not under Wine.
+if(NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 3.8 COMPONENTS Interpreter)
+endif()
+if(Python3_Interpreter_FOUND)
+    add_test(NAME ragtime_python_plugin_sdk_test
+        COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -b -s tests
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/plugins/python)
+    set_tests_properties(ragtime_python_plugin_sdk_test PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    # Telautograph, the whiteboard plugin: its bytes, boards and logic,
+    # with no window.
+    add_test(NAME ragtime_telautograph_test
+        COMMAND ${Python3_EXECUTABLE} -B -m unittest discover -b -s tests
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/plugins/python/telautograph)
+    set_tests_properties(ragtime_telautograph_test PROPERTIES ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    if(UNIX)
+        ragtime_test(ragtime_plugin_python_test PluginPythonTest.cpp)
+        target_compile_definitions(ragtime_plugin_python_test PRIVATE
+            RAGTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}" RAGTIME_PYTHON="${Python3_EXECUTABLE}")
+    endif()
+endif()
 ragtime_test(ragtime_host_link_test HostLinkTest.cpp)
 ragtime_test(ragtime_session_files_test SessionFilesTest.cpp)
 ragtime_test(ragtime_arrival_player_test ArrivalPlayerTest.cpp)
@@ -89,6 +122,7 @@ ragtime_test(ragtime_watch_list_test WatchListTest.cpp)
 ragtime_test(ragtime_session_test SessionTest.cpp)
 ragtime_test(ragtime_stream_log_test StreamLogTest.cpp)
 ragtime_test(ragtime_session_log_test SessionLogTest.cpp)
+ragtime_test(ragtime_history_search_test HistorySearchTest.cpp)
 
 ragtime_test(ragtime_globus_test GlobusTest.cpp)
 # The globus test also checks the generated map tables themselves.

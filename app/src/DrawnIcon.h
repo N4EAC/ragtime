@@ -13,7 +13,7 @@ class wxWindow;
 // The small button icons Ragtime draws itself, in the theme's text colour
 // so they follow light and dark: the gearshift's speedometer and the file
 // buttons' floppy disk and the picture buttons' framed picture, the status bar's moon and sun, the green
-// check on Done, a watched station's bell, the Ear's ear, and the microphone deck's microphone.
+// check on Done, a watched station's bell, the Ear's ear, the microphone deck's microphone, and the plugins' plug.
 
 // Draws an icon in a square size wide at the context's origin.
 using IconDrawing = std::function<void(wxGraphicsContext& gc, double size)>;
@@ -59,5 +59,10 @@ wxBitmapBundle earIcon(const wxColour& ink, int sizeDip = 18);
 // messages), beside the picture buttons.
 void drawMicrophoneIcon(wxGraphicsContext& gc, double size, const wxColour& ink);
 wxBitmapBundle microphoneIcon(const wxColour& ink, int sizeDip = 18);
+
+// A plug, on the Session tab's button for the plugins' menu of the
+// station in the ragchew (Jeff, 2026-11-30: just left of Leave or Call).
+void drawPlugIcon(wxGraphicsContext& gc, double size, const wxColour& ink);
+wxBitmapBundle plugIcon(const wxColour& ink, int sizeDip = 18);
 
 #endif

@@ -10,7 +10,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 for pair in "Hamlib:hamlib/COPYING.LIB" "OpenJPEG:openjpeg/LICENSE" "libwebp:webp/COPYING" "libde265:libde265/COPYING" "libheif:libheif/COPYING"; do
     cp "/opt/homebrew/opt/${pair#*:}" "$licences/${pair%%:*}.txt"
 done
-rnnoise="$root/build-macos/rnnoise-v0.1.1/COPYING"
+rnnoise="${RAGTIME_RNNOISE_SOURCE:-$root/build-macos/rnnoise-v0.1.1}/COPYING"
 if [[ ! -f "$rnnoise" ]]; then rnnoise="$root/build-macos/_deps/rnnoise-src/COPYING"; fi
 cp "$rnnoise" "$licences/RNNoise.txt"
 cp "$root/image/src/coolchic/LICENSE.txt" "$licences/Cool-chic.txt"

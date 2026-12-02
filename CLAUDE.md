@@ -27,7 +27,9 @@ from "ragchew". Three ideas frame everything:
 Read `README.md` first: it is what Ragtime does, for its users.
 `docs/PROTOCOL.md` is what goes on the air (records, frames, sessions,
 text coding, seals, roll calls, pictures and voice).
-`docs/GEARBOX.md` covers the gearshift. `docs/DATA2G.md` is what data2g-host does at the edges Ragtime
+`docs/GEARBOX.md` covers the gearshift. `docs/PLUGINS.md` is the plugin
+API (plugins as child processes speaking JSON-RPC on stdio, their App
+records `0x50` on the air). `docs/DATA2G.md` is what data2g-host does at the edges Ragtime
 touches. `docs/FLIGHT_RECORDER.md` is the host-link recorder, the report
 and `--replay`. `docs/HOW_SEALS_WORK.md` is the plain-words primer on seals and
 repair (its figures are SVGs in `docs/images/how-seals-work/`); change it
@@ -194,21 +196,26 @@ into the APK, so rebuild it after changing them.
   events (docs/DATA2G.md, "Hands"). The fake hosts do references and
   Hands (`--no-hands` for an older one), and collide two in one channel.
   Request roll call (Ctrl+I, named Check in until 2026-11-15) calls the roll with them (Jeff, 2026-11-12; PROTOCOL.md "Roll
-  calls"): the Hello goes with a RollCall
-  record (`0x03`) and a window, and every Ragtime that hears it answers
+  calls"): a RollCall
+  record (`0x03`) goes with a window (alone in its frame since 2026-12-01, 19 bytes, the Hello riding later; Jeff's ask), and every Ragtime that hears it answers
   by Hand (`protocol/Hands.h`: callsign, square, S/N, flags in 63 bits;
   `BroadcastChat::answerRollCall`), unless in a ragchew or turned off in
-  Settings; the row lists who answered. Everyone answers every round: no
+  Settings; the row lists who answered, and since 2026-12-01 (issue #234, from W7GTM) says the band and dial it was on, as the station list's Band and Frequency columns do for where each station was last heard (the dial from rigctld or Hamlib, `setDial` on `BroadcastChat` and `Stations`). Everyone answers every round: no
   clock check and no `in` list since 2026-11-15, only one roll call of
   ours at a time. A window the host gives up on (30 s
   armed with the burst not gone) is armed again while the burst waits,
-  else the row says no window (`HostLink`'s `HandLost`, `Roll::Lost`). Since 2026-11-16 a seal goes with a SealRound (`0x45`) and a Hand window, and a station missing something under it asks by Hand (PROTOCOL.md "Repairs by Hand", an early version). Net control's traffic round is
+  else the row says no window (`HostLink`'s `HandLost`, `Roll::Lost`). Since 2026-11-16 a seal goes with a SealRound (`0x45`) and a Hand window, and a station missing something under it asks by Hand (PROTOCOL.md "Repairs by Hand", an early version); since 2026-11-26 (#185) the seal's listening window stays open until the Hand window ends and a listening window after it, a file's seal goes again once when nobody asks, not twice, and a station keeps its request bursts until a Hand window it heard of (a SealRound or a roll call) is over (`Seals::handsQuietUntilMs_`); since 2026-11-28 a file's seal (with its SealRound) rides in the burst that ends its first pass when it fits (`Seals::sendFileEnd`), not in a keying of its own straight after. Since 2026-12-01 (Jeff, with Data2G's fronts making every keying dearer) a Seal and its SealRound share one frame, so the FSK floor modes get repairs by Hand too; a seal over chat, due after 60 s quiet, rides at the end of our next burst through `BroadcastChat::onSealRide` (alone after `Seals::RIDE_QUIET_MS`, 3 minutes); and a seal not yet due rides free in a burst's spare bytes (`broadcast::addToBurst`). Net control's traffic round is
   Stage 2, still to build.
 - Data2G PR #186 (merged at d23a62b on 2026-11-14, in v0.5.1) puts
   mode_thresholds.json in the `MODES` answer (`CHANNELS`, then
   `THRESHOLD name dB...` lines). `HostLink` collects them into `ModeInfo::thresholds`, they win over the
   files' in the gearshift (`HostMode::hasThresholds`), and the popup then
   names data2g-host as the source and hides Load thresholds.
+- Data2G PR #378 (the universal front, merged 2026-11-30, read at
+  c25658d): every HF burst opens with a short FSK front (OFDM +0.32 s,
+  the floor modes a 1.6 s head). `MODES` airtimes include it, so Ragtime
+  needs no change for it (docs/DATA2G.md, "Fronts"). Read with it:
+  `REF ... LOST` (`HandRef::lost`) and `TXPOWER` topping out at 0 dB.
 - The dial, the path log and the watch list (2026-10-25): `core/src/radio/` (`DialReader`, which only ever
   asks rigctld `\chk_vfo`, `f`, while transmitting the meters
   `+l ALC`, `+l SWR` and `+l RFPOWER_METER_WATTS`, and between bursts
@@ -216,9 +223,13 @@ into the APK, so rebuild it after changing them.
   the gearshift's QRN line), and while the Ear or the gearshift is
   open the filter
   (`+m`, `+l PBT_IN`, `+l PBT_OUT`, `+u MN`, `+l NOTCHF_RAW`, Jeff's
-  OK 2026-10-26), naming
+  OK 2026-10-26; `+l NOTCHF` from a rig with no NOTCHF_RAW, a Yaesu or
+  a Kenwood, and `+l IF`, IF SHIFT, from one with no PBT, since
+  2026-11-26; `+p DSP_IF_NOTCH_W`, the notch's width, from a rig with
+  the manual notch, since 2026-11-28), naming
   `currVFO` for a `--vfo` one, and sets only the Ear's filter (`M`,
-  `L PBT_IN`, `L PBT_OUT`, `L NOTCHF_RAW`, `U MN`, each only when it
+  `L PBT_IN`, `L PBT_OUT` or `L IF`, `L NOTCHF_RAW` or `L NOTCHF`,
+  `P DSP_IF_NOTCH_W`, `U MN`, each only when it
   differs, with its box ticked) and a frequency the operator picks
   (`F`); `Bands`, the US data segments, and 60 m's channels (the dial exactly 1.5 kHz below a channel's centre, Jeff 2026-10-27) and band segment; `PathLog`, a line a
   burst heard, appended, and each station's 24-hour strip by band),
@@ -235,6 +246,20 @@ into the APK, so rebuild it after changing them.
   back); right-click gives Edit... (`$EDITOR` in a terminal, per
   platform: `radio::editorLaunches`) and Custom... (a typed frequency);
   Ctrl with the wheel steps 1 kHz, Shift 10 kHz.
+- Search (2026-11-25, Jeff's ask): Ctrl+F or View > Search... opens a
+  Search tab after Files, there only while open (`app/src/SearchPage`).
+  `search::HistorySearch` (core) reads the Broadcast log and each
+  station's session log with their history folders
+  (`search::historySources`), file by file on the page's own thread,
+  newest first: every term (a word, or "words in quotes") in the
+  text, the sender or the `@` addressee, ASCII case folded; From and
+  When narrow it. Hits list by place, Broadcast then each ragchew the
+  latest first, with lines nearby for the pane below. A jump
+  (`MainFrame::jumpToHit`) picks the line in the Broadcast tab, or in
+  the Session tab's read-only review of that station (or the live
+  session with it), with `FindStrip` over the lines: n of m, earlier
+  and later, Back to search. With another station's ragchew up, the
+  Session tab stays its own and the search says so.
 - Recent work (2026-10-25): `radio::RecentWork` ranks
   the path log's stations, by default by (1 + days worked) × (1 + days
   heard at this hour on this band); contacts (a session, an `@` message
@@ -242,7 +267,13 @@ into the APK, so rebuild it after changing them.
   `app/src/RecentWorkPane`, under the station list in the `left_`
   splitter. Since 2026-11-01 every path log line carries the station's
   locator and a new or moved one gets a `locator` line; a Recent work
-  pick blinks yellow on Globus at its last square, its tooltip gives the
+  pick blinks yellow on Globus at its last square, and with no session
+  up shows the earlier ragchews with it from `SessionLog` on the Session
+  tab, read only, a page of its history at a time as it scrolls up
+  (`SessionPage::review`, Jeff 2026-11-25: the tab
+  "Session · W1AW (read only)", greyed on GTK as "Session · none" is,
+  and the words in the typing line where a lost session puts its own);
+  its tooltip gives the
   locator and distance, and Globus shows the locator under the pointer
   (`globus::locatorOf`, `globus::fromScreen`). Since 2026-11-02 the
   globe fills the pane and comes in on a picked path with room round it,
@@ -300,15 +331,41 @@ into the APK, so rebuild it after changing them.
   `ear::data2gKept`), Disable (PBT centred, notch off) and four presets (tap
   recalls, hold stores, pushed in while the rig has them), the notch's
   bar dragged out of its NF OFF bay (`ear::NotchModel`, learned from the
-  dip, `EdgeFinder::dip`), Revert (the
+  dip, `EdgeFinder::dip`; in Hz, NOTCHF, on a Yaesu or Kenwood) and
+  drawn at the width measured from the dip (its -6 dB width,
+  `Dip::widthHz`, learned per step in `NotchModel::widthsHz`); on a rig
+  with a notch width control (Hamlib's ext level or parm named like
+  NOTCH WIDTH, today the FTX-1's `DSP_IF_NOTCH_W`; through rigctld that
+  one name only, `radio::NOTCH_WIDTH_PARM`, Jeff 2026-11-28) grips on
+  the shading's sides, or the wheel over the bar, pick the rig's width
+  steps (`ear::withNotchWidth`), which presets keep, Revert (the
   filter as the Ear found it), and Calibrate for the twin PBT (`ear::KnobModel`: Hz per knob,
   the real centre and width, and a cut in the audio that hides an edge;
   two turns each side, as an IC-7100 hides its low edge under a cut
-  at 70 Hz). Quitting puts the filter back as found
+  at 70 Hz). A rig with IF SHIFT and no PBT (a Yaesu, 2026-11-26) gets
+  the same: the shift for the middle, width and shift together for one
+  edge, Calibrate by shifts of 200 and 400 Hz each way (kept for every
+  width, `ear::calibrationWidth`), and an FT-891's widths
+  (`ear::widthSteps`); Hamlib 4.7 can't read an FT-891's shift once it
+  is on, so `HamlibRig` takes it as written then. Quitting puts the filter back as found
   (`MainFrame::filterEdit_`). Span (Jeff, 2026-10-26): the picture goes
   to 4, 8 or 12 kHz, or Auto fits it past the filter's high edge
   (`ear::AutoSpan`; FM and AM start at 8 kHz, and on FM the Ear draws
   and sets no filter).
+- Spelling (2026-11-30, Spud's ask through Jeff: the system's own
+  checker when installed): `text::SpellCheck` (core,
+  `core/src/text/Spelling`) picks the words worth looking up (nothing
+  with a digit, so no callsign, square or number; no links or file
+  names), passes Q-codes and the ham words (`isHamWord`) and the
+  operator's own (`words.txt` in `appDataDir()`, `spellingWordsPath()`),
+  and leaves the word still being typed alone. The dictionary is the
+  system's, found at run time and never linked (`app/src/SpellBackend`:
+  Enchant 2, else Hunspell, through `dlopen`; the Windows spell checker
+  through COM; on the Mac `EnableProofCheck`, the system's own, with no
+  ham words). `app/src/Spelling` draws the wavy underline with the
+  phrase highlight (`highlightPhrases`), gives a flagged word's
+  right-click menu (guesses, Add to my words, Ignore) and Settings >
+  Spelling (on by default, the language, Edit my words...).
 - Reactions (2026-10-26, Jeff's idea): the Reaction
   record (`0x14`) names one of 20 palette entries (12 emoji, 8 ham words,
   `protocol/Reactions.h`, frozen like text table 0). On D2G ours rides
@@ -317,6 +374,17 @@ into the APK, so rebuild it after changing them.
   once (`SessionChat::react`). Chips under the line and a React submenu
   (`app/src/ReactionChips`); Hello takes bit 6, so `TAKES_ALL_V0` is
   `0x7F`.
+- History kept for good (2026-11-25, Jeff): the Broadcast log and each
+  station's session log roll into a history folder beside them past
+  1 MB (`broadcast-history/`, `W1AW-history/`, one file per roll named
+  for its first run's UTC time) instead of being cut, and are never
+  deleted. `history::Pages` (`core/src/history/`) reads them back from
+  the newest end; the tabs open with `HISTORY_PAGE` (500) rows, and
+  `loadOlder()` puts the page before in front when the list scrolls
+  near its top (`ChatList::onNearTop`, `showRowsAbove`). Past
+  `MAX_MESSAGES` the oldest rows go back to the pages, except while
+  `holdHistory` holds them (the list not following the newest).
+  `ChatList` builds only the rows whose HTML changed (PR #190).
 - Edits (2026-11-17, Jeff's ask, PROTOCOL.md "Edits"): a broadcast line of ours can be fixed
   until its seal goes, or would go with chat seals off (60 s quiet, 10
   minutes at most; `Seals::draft`). The fix is the same Text record
@@ -358,14 +426,16 @@ into the APK, so rebuild it after changing them.
   `packaging/sotto.sh` pins sotto main with `SOTTO_VARIANT=v3.8`;
   Ragtime needs a library saying "sotto v3.8, shape 9-9-8-8" and plays
   codec 1 through its 8 kHz decoder, doubled (the 16 kHz one would read
-  codec 1's pitch as loud hiss). libsotto (LGPL) is loaded at run time,
-  never linked. Its test clip `tests/data/voice/` is LibriSpeech, CC BY
-  4.0.
+  codec 1's pitch as loud hiss). libsotto is loaded at run time, never
+  linked; since sotto da438c7 (2026-11-29, Jeff) it is MIT with KISS FFT
+  (BSD-3) built in and no Codec 2, needs only libm, and gives the same
+  bits as before, so no libcodec2 ships anywhere. Its test clip
+  `tests/data/voice/` is LibriSpeech, CC BY 4.0.
 - Voice rates (2026-11-07, Jeff): the
   deck's Rate picks 2400, 1200, 600 or 400 bit/s, codecs 2 to 5
   (`voice::Codec`, `voice::codecOf`; 40, 80 and 120 ms superframes).
   Since 2026-11-07 (Jeff) codecs 3 to 5 carry v3.8's 4-8 kHz hiss band,
-  16 kHz both ways: the pin (sotto aa44cdb, with the low rates pitch fixes and the 600/400 hiss cap) has `sotto_lr_enc16` /
+  16 kHz both ways: the pin (sotto da438c7: the low rates pitch fixes, the 600/400 hiss cap, since 2026-11-24 the better 2400 and 600/400 encoders, same frames, and since 2026-11-29 sotto's own sinusoidal core in place of Codec 2's, same bits) has `sotto_lr_enc16` /
   `_dec16` and `sotto_vlr_enc16` / `_dec16`, which `voice::Sotto` binds
   (a fixed-point build's NULL stubs leave them off).
 - The voice chain (2026-10-31, voice PR 3): `voice::Chain` in `core/src/voice/` takes the
@@ -394,9 +464,9 @@ into the APK, so rebuild it after changing them.
   linked (`voice::Sotto` in `audio/`, `$RAGTIME_SOTTO` to point at
   one); its commit is pinned in `packaging/sotto.sh` and
   `packaging/build-sotto.sh` builds it for the AppImage;
-  `packaging/windows/build-sotto.sh` cross-builds `sotto.dll` and
-  `libcodec2.dll` for the Windows zip (make-zip.sh runs it, or takes
-  them from `RAGTIME_SOTTO_DLL_DIR`; before issue #166's fix the zip had
+  `packaging/windows/build-sotto.sh` cross-builds `sotto.dll` for the
+  Windows zip (make-zip.sh runs it, or takes it from
+  `RAGTIME_SOTTO_DLL_DIR`; before issue #166's fix the zip had
   none). Play and Save as WAV say in a box when sotto won't load.
 - Voice cards (2026-10-31, voice PR 5 of the sotto plan,
   `app/src/VoiceCards`): a
@@ -416,6 +486,119 @@ into the APK, so rebuild it after changing them.
   spell as sotto covers a lost frame; the stop sign on a session voice
   card coming in (FileCancel `0x84`, keeping what came); Save as WAV on
   the cards' menus (`voice::wavFile`).
+- Plugins (2026-11-28, Jeff; docs/PLUGINS.md; built on
+  `dev/extensibility` from 2026-11-28 to 2026-11-30, then into `main`):
+  programs of their own, run as child processes speaking JSON-RPC on
+  stdio, sending and hearing App records (`0x50`) only through Ragtime.
+  `plugin::Link` (one plugin's end of the wire, with its `Outbox`: the
+  send states, holds and airtime budget) and `plugin::Switchboard`
+  (between the Links and the air: one burst on D2G for what they all let
+  go, the ragchew's stream, notices in the tabs, records held while a
+  plugin starts) are in core; `BroadcastChat::sendApps` and
+  `SessionChat::sendApp` carry them, and the Hellos list the apps
+  running. In the app, `PluginHost` finds the plugin folders, runs and
+  restarts the processes and keeps their stderr; Settings > Plugins
+  (`PluginsDialog`) switches each on and off, installs one (Install
+  plugin...: a plugin.json or a zip, `plugin::installFolder`) and
+  uninstalls one after asking; each plugin has a submenu
+  on the callsign menus (station list, Recent work, chat lines); and
+  `ragtime --plugin FOLDER` runs one for development. Since 2026-11-30
+  (Jeff: tabs, not windows; no tkinter; callbacks) a plugin shows
+  itself only in tabs after Files (PLUGINS.md "Tabs"): `plugin/Tab.h`
+  (core) reads its layouts, forms and paint ops, `plugin::Link` asks it
+  to paint each canvas layer (`tab.paint`, one in flight per layer) and
+  passes the mouse, keys and controls on, and `app/src/PluginTabs`
+  makes the standard widgets, replays the ops with wxGraphicsContext
+  and shows forms and popups; Ragtime draws nothing of a plugin's own.
+  The main window's tabs are `app/src/TabBook` (wxAuiNotebook with its
+  own tab drawer, the same on every platform; Jeff 2026-11-30: an [x]
+  on a plugin's tab), with an [x] only on plugin tabs and Search, and
+  the Session tab's bold and grey drawn there. Plugins hear the theme
+  (`theme` in hello and `tab.paint`, `theme.changed`, Jeff 2026-11-30)
+  and may name its colours (`"@text"`, `plugin::ThemeColour`), which
+  Ragtime fills in as it draws. The Session tab's plug button, left of
+  Call or Leave (Jeff, 2026-11-30), opens the plugins' submenus for the
+  station there (`from` `session`). A `table` control (columns under
+  headings, a wxDataViewListCtrl, native on GTK and the Mac so its headings follow the theme) is for lists like Telautograph's Boards tab.
+  Games' moves go at once (Jeff, 2026-11-30): `plugin::Outbox` lets a
+  send within 10 s of the operator, or (operator present) within 10 s
+  of a message sent to us by name, skip the 30 s gap between unasked
+  bursts; airtime is counted in full either way.
+  A notice line's plugin name is a link while that plugin is on (Jeff,
+  2026-11-30): a click shows its tab and sends `notice.opened` with the
+  record's bytes (`plugin::Notice`, kept on the chat's Note row), so
+  Telautograph opens the board the line is about.
+  A plugin's version is its friendly `version` and a git `commit`
+  (Jeff, 2026-11-30: "Tank Wars", "3.0-beta", "da438c7"), stamped into
+  plugin.json by Install plugin... and install.py from the checkout's
+  HEAD (`plugin::gitCommit`), and shown in Settings, its log and reports.
+  The Python
+  package, `ragtime_plugin` (`plugins/python/`, standard library only),
+  is a plugin's end of the wire (`ui` for controls, `Canvas` for
+  painting), with `FakeRagtime` (Ragtime's end in memory, tabs
+  included, two of them paired as two stations) for a plugin's own tests,
+  and the Hello example (`plugins/python/examples/hello/`, app
+  `0xF000`); ctest runs its tests and, on Linux and the Mac, Hello as a
+  child process against `plugin::Link` (`tests/PluginPythonTest.cpp`).
+  Telautograph, the whiteboard (`plugins/python/telautograph/`, app 3,
+  in tabs, `telautograph/tabs.py`; its README has its bytes), is the first real plugin and the
+  API's testbed (Jeff, 2026-11-29). Its boards go on D2G or in
+  ragchews, with a catch-up of summaries and copies in a
+  ragchew; a batch is ordered by its record's header time, which
+  `send.state` gives the sender as `made`. Since 2026-11-29 (Jeff) a
+  plugin may send sealed on D2G (`send`'s `sealed`, PLUGINS.md
+  "Sealed sends"): a sealed App record is an item, its seal lists it
+  in an `apps` trailer with zeros in the digest list, so only stations
+  running that app ask for it (`Seals::setAppsWanted`), and the plugin
+  hears `send.state` `sealed` once the seal has gone. The manifest asks
+  (`"seals": true`) and Settings > Plugins' May seal lets it;
+  Telautograph's New board has Seal this board. A late joiner asks a
+  board's owner for it (Request this board, Jeff 2026-11-29: records
+  only, no snapshot file kind and nothing in core): a Request (type 5)
+  with a summary of what it holds, and the owner's operator agreeing,
+  the lacking batches go again as copies on D2G. A board deleted on
+  the Boards tab (Jeff, 2026-11-30) goes from this station only: its
+  file goes, `deleted.json` keeps its key so what is heard of it later
+  is let go (unless it is shown to us again) and our numbers aren't
+  reused. Since 2026-11-30 (Jeff: "if you miss it, you miss it" left
+  people unsure they had the latest board) a quiet board is tallied
+  (type 6: each author's last batch number and the board's 16-bit
+  stamp), by whoever drew last, after 60 s; a station the tally shows
+  lacking asks the owner by itself, and the owner answers by itself
+  under 10 s of airtime (`budget.bytes_per_s`); a lamp and the stamp
+  show how a board stands. The tally rides along with a burst going
+  anyway: a plugin send's `ride_s` (D2G, unsealed, up to 600 s) waits
+  for the next chat line (`BroadcastChat::onRiders`) or another
+  plugin's message (`Switchboard::takeRiders`), PLUGINS.md "Riding
+  along". Since 2026-12-01 (Tyler's ask, through Jeff) a plugin can put
+  a card in the Broadcast or Session tab (`chat.card`, PLUGINS.md "Cards
+  in chat"): a note's line with a picture Ragtime paints from the
+  plugin's ops (`PluginTabs::paintCard`, served to the chat's HTML from
+  memory by `app/src/PluginCards`) and up to four buttons, on this
+  station only; sent again under its id it changes in place, and clicks
+  come back as `card.clicked`. Since 2026-12-01 (Tyler's ask, through
+  Jeff, with the voting case in mind) a plugin may use Hands
+  (PLUGINS.md "Hands", PROTOCOL.md "Plugins' Hands"): a `send` with
+  `hands` opens a window after its burst (App record flag bit 4: round,
+  delay, channels; alone in its burst, never sealed, the window's time
+  counted in the budget), the plugins that hear it answer with
+  `hands.raise` (32 bits of their own beside the callsign, Hand version
+  2), and the sender's plugin hears `hands.heard` and `hands.end`. The
+  station's one window is shared by roll calls, seal rounds and plugins
+  (`Switchboard` holds a plugin's, `HostLink::windowBusy`); the manifest
+  asks (`"hands": true`) and Settings > Plugins' May raise hands lets
+  it. Tic-tac-toe is only the bench's game.
+- KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
+  name in docs and the window, `PlainKiss` in code): a KISS modem that
+  isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with
+  WRONG, and `HostLink` then broadcasts on its port 0 itself
+  (`plainKiss()`): each frame cut into segments with a 2-byte header,
+  no marker or CRC of our own (Jeff: not this layer's job)
+  (`link/PlainKiss`, PROTOCOL.md "KISS without extensions") of the frame size in
+  Settings > Station, Sent at the modem's PTT OFF, one made-up mode
+  (`kiss`) so the engines' airtimes are the modem's, no KISS commands
+  (KISS P keyed Mercury), no Hands or gearshift. The bench's
+  `--plain-kiss` plays such modems (`FakeHost::setPlainKiss`).
 - Data2G PR #98 (merged 2026-10-23) gives SNRs: on `BCAST HEARD` and
   `MISSED`, and `SN` for the session partner. Ragtime shows them in the
   station list's SNR column and feeds the gearshift's Auto the weakest
@@ -497,8 +680,9 @@ into the APK, so rebuild it after changing them.
   (or double-clicks a callsign, Jeff 2026-11-13) or accepts one, and
   ends only on **Leave**. Selecting things never opens or
   closes one, and a quiet link shows as quiet, not closed.
-- Three tabs in this order: Broadcast, Session (pops open when a session
-  starts, greyed when none), Files.
+- The tabs start in this order: Broadcast, Session (pops open when a
+  session starts, greyed when none), Files. More may follow Files
+  (Jeff, 2026-11-25: add-ons are coming): Search, while it is open.
 - The window works at 1280×720, and every dialog fits a 1366×768 screen.
 - Plain but fun: system theme and standard widgets, no Chaotica art. The
   globe ("Globus"), the gearshift and the 1950s radio vocabulary are
@@ -509,7 +693,8 @@ into the APK, so rebuild it after changing them.
   Custom..., or Ctrl or Shift with the wheel), through rigctld (`F`) or
   Hamlib, never while transmitting. Ragtime reads the dial and the
   transmit meters from
-  rigctld (`\chk_vfo`, `f`, `+m`, `+l` levels and `+u MN` only: the operator's
+  rigctld (`\chk_vfo`, `f`, `+m`, `+l` levels, `+u MN` and
+  `+p DSP_IF_NOTCH_W` only: the operator's
   rigctld is shared), or from the rig it
   opens with Hamlib, where PTT is the only thing it sets unasked, the SWR
   trip (off by default) the only thing that sets the power, to 0. The
@@ -517,7 +702,11 @@ into the APK, so rebuild it after changing them.
   sets the receive filter's width, PBT and manual notch, never while
   data2g-host transmits,
   through Hamlib or rigctld (`M`, `L PBT_IN`, `L PBT_OUT`,
-  `L NOTCHF_RAW` and `U MN`, Jeff's OK 2026-10-26); it and a picked
+  `L NOTCHF_RAW` and `U MN`, Jeff's OK 2026-10-26; for a Yaesu or a
+  Kenwood, `L NOTCHF`, the notch in Hz, where there is no NOTCHF_RAW, and
+  `L IF`, IF SHIFT, where there is no PBT, Jeff 2026-11-26; the notch's
+  width, `P DSP_IF_NOTCH_W`, where the rig has that control, Jeff
+  2026-11-28); it and a picked
   frequency are the only set commands Ragtime ever sends rigctld. It
   never keys through rigctld (NET rigctl is left out of the Hamlib
   list).
@@ -526,7 +715,7 @@ into the APK, so rebuild it after changing them.
 
 | Path | What |
 | --- | --- |
-| `core/` | `ragtime_core`, the socket-free library: no wx, no sockets in the engines, all unit-tested. Headers in `core/include/ragtime/`, sources in `core/src/`, one subfolder per area: `protocol/`, `link/`, `text/`, `files/` (package B; G adds `FileRows`, `FileTraffic`), `globus/` (C), `gearbox/` (D), `broadcast/` (E, with `BroadcastLog`; H adds `Airtime`, `Seals`, `BroadcastFiles`), `session/` (F, and `SessionLog`; `StreamLog` for cuts), `radio/` (the dial from rigctld, the US data segments, the path log, Recent work, the rig settings, the PTT follower and the hot frequencies), `picture/` (inline pictures with no codec: the image, DPID downscaling, EXIF orientation, what fits a number of seconds), `ear/` (the Ear's spectrum, finding data2g-host's sound card in PipeWire's graph, the host's process by its port, Data2G's passbands, the filter's edges from the noise, the filter model, its trials and Calibrate), `voice/` (the `.sot` voice file, the pitch strip, voice airtime; and the voice chain from the microphone to sotto: high-pass, leveller, limiter, resampler, P.56 and the Level check, with the noise reducer handed in; the microphones and speakers with the radio's card left out, and the microphone Test's verdict; no codec). Add sources to `core/CMakeLists.txt` |
+| `core/` | `ragtime_core`, the socket-free library: no wx, no sockets in the engines, all unit-tested. Headers in `core/include/ragtime/`, sources in `core/src/`, one subfolder per area: `protocol/`, `link/`, `text/`, `files/` (package B; G adds `FileRows`, `FileTraffic`), `globus/` (C), `gearbox/` (D), `broadcast/` (E, with `BroadcastLog`; H adds `Airtime`, `Seals`, `BroadcastFiles`), `session/` (F, and `SessionLog`; `StreamLog` for cuts), `history/` (the chat logs' rolled files, read back a page at a time), `search/` (the Search tab's search over the logs), `radio/` (the dial from rigctld, the US data segments, the path log, Recent work, the rig settings, the PTT follower and the hot frequencies), `picture/` (inline pictures with no codec: the image, DPID downscaling, EXIF orientation, what fits a number of seconds), `ear/` (the Ear's spectrum, finding data2g-host's sound card in PipeWire's graph, the host's process by its port, Data2G's passbands, the filter's edges from the noise, the filter model, its trials and Calibrate), `voice/` (the `.sot` voice file, the pitch strip, voice airtime; and the voice chain from the microphone to sotto: high-pass, leveller, limiter, resampler, P.56 and the Level check, with the noise reducer handed in; the microphones and speakers with the radio's card left out, and the microphone Test's verdict; no codec). Add sources to `core/CMakeLists.txt` |
 | `denoise/` | `ragtime_denoise`: RNNoise as the voice chain's `voice::Denoiser` (`denoise::makeRnNoise`). RNNoise 0.1.1 (BSD-3) is fetched with git at configure time and its C built here without our warning flags; `-DFETCHCONTENT_SOURCE_DIR_RNNOISE=<checkout>` builds offline, and `-DRAGTIME_RNNOISE=OFF` gives a stand-in that makes none |
 | `audio/` | `ragtime_audio`: `audio::VoiceAudio`, voice's microphone and speaker (PipeWire or WASAPI, never the radio's card); `audio::EarAudio`, the Ear's listener, PipeWire loaded with `dlopen` (never linked) on its own thread, or on Windows WASAPI in shared mode (`WasapiEar.cpp`) on a thread of its own; `processListeningOn` (the host's process by its port: /proc, or Windows' TCP table); on macOS Core Audio, from `platform/macos/`; with `-DRAGTIME_PIPEWIRE=OFF` stand-ins that say the Ear can't listen and voice can't record |
 | `platform/macos/` | The Mac's own code (Tim Vetter's port): Core Audio voice and Ear (`CoreAudioVoice.mm`, `CoreAudioEar.mm`, devices, the radio's devices left out by the modem processes using them), the microphone permission, `/dev/cu.*` serial ports and where sotto's dylib is looked for. The audio and rig libraries pick these sources only on Apple (`docs/MACOS.md`) |
@@ -535,10 +724,11 @@ into the APK, so rebuild it after changing them.
 | `rig/` | `ragtime_rig`: `rig::HamlibRig`, the rig opened with Hamlib on a thread of its own, Hamlib's rig list and the serial ports. Kept out of core (no ports there); with `-DRAGTIME_HAMLIB=OFF` a stand-in that says Hamlib is missing |
 | `app/` | The wxWidgets app (`app/src/`). It draws and wires; logic goes in core. `MainFrame` is the one main window and owns the engines; `HostConnection` (data2g-host) and `RigConnection` (rigctld: questions, and the Ear's filter settings) are the only code with sockets, and `RigControl` holds the rig as Settings > Rig has it; `Prefs` holds every wxConfig key, and `appDataDir()` is where Ragtime keeps its own files (never wx's `GetUserDataDir()`: on Linux that is `~/.Ragtime`, the settings file); `app/src/globus/` is the Globus pane (`GlobusPanel`, `GlobusView`, `GlobusToggle`) |
 | `android/` | The Android app, a Gradle project of its own (`android/README.md`): Kotlin and Compose in `app/src/main/java/org/ragtime/radio/` (`MainActivity` draws the four views, `RadioModel` owns the worker and the state, `HostTransport` the sockets, `RadioService` the foreground service, `NativeCore` the JNI calls), the JNI library in `app/src/main/cpp/` (`Jni.cpp`, with a CMake of its own over core, `ragtime_image` and `platform/android/`), device tests in `app/src/androidTest/` and JVM tests in `app/src/test/`. The top-level CMake build never enters it |
-| `tests/` | ctest unit tests for core, plain executables on `tests/Check.h` (`CHECK`, `CHECK_EQ`). Add one with `ragtime_test(<name> <source>)` in `tests/CMakeLists.txt`. `FakeHost.*` is a fake data2g-host on loopback sockets (POSIX, so its test and the bench build only `if(UNIX)`); `FakeAirMain.cpp` is the bench `ragtime_fake_air`, and `ReplayHost.*` its `--replay`; `VoiceSynth.h` makes synthetic voices for the voice tests, and `VoiceChainMain.cpp` is `ragtime_voice_chain` (a WAV through the voice chain); `ChatListTest.cpp` and `RecentWorkPaneTest.cpp` are the wx tests, on real windows (`ragtime_widget_test` in `app/CMakeLists.txt`); `macos/` has the Mac's own tests (Core Audio, sotto in a bundle, the app quitting cleanly); `android/` has the Android adapter's tests (`ragtime_android_*_test`: the client, files, the gearshift, pictures and demo mode on fake hosts, with no phone; `Phone.h` is their pretend phone), built `if(UNIX)` |
+| `plugins/` | Code for plugins, which run outside Ragtime: `python/ragtime_plugin/` (the Python package, `Plugin` and `FakeRagtime`; standard library only, Python 3.8 or later), its tests in `python/tests/` (ctest `ragtime_python_plugin_sdk_test`) `python/examples/hello/` (the Hello template plugin, with its `plugin.json`), and `python/telautograph/` (Telautograph, the whiteboard: `telautograph/` its code, `tests/` ctest's `ragtime_telautograph_test`, README.md its bytes) |
+| `tests/` | ctest unit tests for core, plain executables on `tests/Check.h` (`CHECK`, `CHECK_EQ`). Add one with `ragtime_test(<name> <source>)` in `tests/CMakeLists.txt`. `FakeHost.*` is a fake data2g-host on loopback sockets (POSIX, so its test and the bench build only `if(UNIX)`); `FakeAirMain.cpp` is the bench `ragtime_fake_air`, and `ReplayHost.*` its `--replay`; `VoiceSynth.h` makes synthetic voices for the voice tests, and `VoiceChainMain.cpp` is `ragtime_voice_chain` (a WAV through the voice chain); `ChatListTest.cpp`, `KeptRowsListTest.cpp`, `RecentWorkPaneTest.cpp` and `PictureReaderTest.cpp` are the wx tests, on real windows (`ragtime_widget_test` in `app/CMakeLists.txt`); `macos/` has the Mac's own tests (Core Audio, sotto in a bundle, the app quitting cleanly); `android/` has the Android adapter's tests (`ragtime_android_*_test`: the client, files, the gearshift, pictures and demo mode on fake hosts, with no phone; `Phone.h` is their pretend phone), built `if(UNIX)` |
 | `tools/` | Reference scripts: `icon/` (`make_leaf_svg.py` draws the icon, the Maple Leaf Rag's leaf going digital, as `app/res/ragtime.svg`; `make_icons.sh` renders its PNG and ICO; `make_android_icon.py` makes the Android app's vector icons from the same SVG), `globe/` (sunlit globe renderer, and the generators of the map tables in `core/src/globus/`: coasts and borders from Natural Earth, the big lakes from `ne_110m_lakes.geojson`, state and province lines from Natural Earth's 1:10m admin-1 lines, fetched for the run, for the countries in `gen_admin1_lines.py`), `gearbox/` (ladders), `ear/` (`pretend_radio.sh`, a pretend radio and data2g-host recorder in PipeWire for the Ear, and `make_radio_noise.py`, its audio), `ham_table/` (text table 0 generator and corpus: `gen_table.py --check`), `gcc16/check.py` (GCC 16 check), `android-smoke.sh` (builds the Android app and runs its device tests against a `ragtime_fake_air` you started), `codecs/` (the 2026-10-29 test of Ragtime's JPEG 2000 against JPEG XL, CompressAI and Cool-chic at 1.6 and 4 kB: scripts, bitstreams and results, its README says how to run them; not built) |
-| `cmake/` | CMake helpers. `ragtime_warnings(<target>)` gives every target `-Wall -Wextra` and, with `RAGTIME_WERROR` (on by default), `-Werror`; `Toolchain-mingw64.cmake` (the Windows cross build), `BuildWxWidgets.cmake` (wxWidgets 3.2.9, 3.2.11 on the Mac, cloned and built statically with `-DRAGTIME_BUILD_WX=ON`), `BuildHamlib.cmake` (Hamlib 4.5.5 cloned and built statically with autotools, `-DRAGTIME_BUILD_HAMLIB=ON`), `BuildImageLibs.cmake` (OpenJPEG 2.5.3, libwebp 1.4.0, libde265 1.0.15 and libheif 1.18.2 cloned and built statically, `-DRAGTIME_BUILD_IMAGE_LIBS=ON`), `EmbedFile.cmake` (the window icon built in), `BuildSotto.cmake` (libsotto built when configuring, if missing), `FetchOpenJpeg.cmake` (OpenJPEG 2.5.3 alone, cloned and built in, `-DRAGTIME_FETCH_OPENJPEG=ON`: JPEG 2000 with no WebP or HEIF, as the Android app builds its pictures) |
-| `packaging/` | Release recipes: `linux/make-appimage.sh` (with `ragtime.desktop`), `windows/make-zip.sh` (with the zip's `README.txt`), `macos/make-zip.sh` (on a Mac; the bundle's CMake, `Info.plist.in`, the icon, `check-bundle.py`, `entitlements.plist` and `build-sotto.sh` for the dylibs are beside it; Developer ID signing and notarization with `MACOS_SIGN_IDENTITY` and `MACOS_NOTARY_PROFILE`). All write to `dist/`, named by `release-name.sh`. `sotto.sh` pins sotto's commit and `build-sotto.sh` builds libsotto with its Codec 2 |
+| `cmake/` | CMake helpers. `ragtime_warnings(<target>)` gives every target `-Wall -Wextra` and, with `RAGTIME_WERROR` (on by default), `-Werror`; `Toolchain-mingw64.cmake` (the Windows cross build), `BuildWxWidgets.cmake` (wxWidgets 3.2.9, 3.2.11 on the Mac, cloned and built statically with `-DRAGTIME_BUILD_WX=ON`), `BuildHamlib.cmake` (Hamlib 4.7.2, as Data2G's packages carry, cloned and built statically with autotools, `-DRAGTIME_BUILD_HAMLIB=ON`, for the AppImage, Windows and the Mac; its poll thread, on by default since 4.6, is turned off when the rig opens), `BuildImageLibs.cmake` (OpenJPEG 2.5.3, libwebp 1.4.0, libde265 1.0.15 and libheif 1.18.2 cloned and built statically, `-DRAGTIME_BUILD_IMAGE_LIBS=ON`), `EmbedFile.cmake` (the window icon built in), `BuildSotto.cmake` (libsotto built when configuring, if missing), `FetchOpenJpeg.cmake` (OpenJPEG 2.5.3 alone, cloned and built in, `-DRAGTIME_FETCH_OPENJPEG=ON`: JPEG 2000 with no WebP or HEIF, as the Android app builds its pictures) |
+| `packaging/` | Release recipes: `linux/make-appimage.sh` (with `ragtime.desktop`), `windows/make-zip.sh` (with the zip's `README.txt`), `macos/make-zip.sh` (on a Mac; the bundle's CMake, `Info.plist.in`, the icon, `check-bundle.py`, `entitlements.plist` and `build-sotto.sh` for the dylibs are beside it; Developer ID signing and notarization with `MACOS_SIGN_IDENTITY` and `MACOS_NOTARY_PROFILE`). All write to `dist/`, named by `release-name.sh`. `sotto.sh` pins sotto's commit and `build-sotto.sh` builds libsotto (needing only libm; its licences, sotto's and KISS FFT's, go beside it) |
 | `docs/` | The specs and how-tos: the protocol, Data2G, the gearshift, seals, Cool-chic, the flight recorder, the Mac and Android. Change them in the same PR as the code they describe. `docs/images/readme/` holds the README's screenshots, taken on the bench (`ragtime_fake_air`) at 1366×768 and squeezed with `pngquant`; retake one when its screen changes much |
 
 The version is `project(ragtime VERSION ...)` in the top-level
@@ -567,10 +757,11 @@ if it can't, `-DRAGTIME_BUILD_SOTTO=OFF` to skip; Linux only).
 
 Tests are on by default (`-DRAGTIME_TESTS=OFF` turns them off), and
 every test runs headless, the app included (`ragtime --version`), but
-two: `ragtime_chat_list_test` and `ragtime_recent_work_pane_test`
-(`tests/ChatListTest.cpp`, `tests/RecentWorkPaneTest.cpp`, built in
-`app/CMakeLists.txt`) use real windows, so they need a display
-(`DISPLAY=:91` with Xvfb) and are skipped without one.
+the wx tests: `ragtime_chat_list_test`, `ragtime_kept_rows_list_test`,
+`ragtime_recent_work_pane_test` and `ragtime_picture_reader_test`
+(`ragtime_widget_test` in `app/CMakeLists.txt`) use real windows, so
+they need a display (`DISPLAY=:91` with Xvfb) and are skipped without
+one.
 `-DRAGTIME_APP=OFF` builds only core, the rig library and their tests,
 with no wx needed. Rig tests use Hamlib's dummy rig (model 1), never a
 real radio.
@@ -613,7 +804,15 @@ clip 40 s in and every 4 minutes, and bots answer a session voice
 message with one (`RAGTIME_SOTTO` names the `libsotto.so` to play them);
 `--voice-file FILE.sot` has them offer that clip in a ragchew instead
 of their bulletin, so it plays while it arrives (slowly with `--rate
-150`). A call
+150`). `--app-bot tictactoe` has the first bot that takes sessions play the
+bench's tic-tac-toe (app 4, `tests/TicTacToe.h`) with anyone
+who invites it, on D2G or in a ragchew; `--app-bot telautograph` has
+it draw a little on Telautograph boards shown to it (sealed on a sealed
+board, so `--loss` brings repairs), and open one of
+its own on D2G, sending what a station that asks for it lacks, tallying
+an unsealed board a minute after its last batch and asking the owner
+when a tally shows it lacking (`tests/TelautographBot.h`, its bytes checked against
+the plugin's in `ragtime_telautograph_bot_test`). A call
 from host A or B is answered on its second try, and each host says
 `BUSY ON` and `BUSY OFF` around the others' group bursts. The hosts report SNRs,
 each bot at its own strength; `--no-snr` plays a host from before Data2G
@@ -621,7 +820,11 @@ PR #98; `--lose-headers PCT` loses that share of the burst headers
 hosts A and B hear, so the HEARD line names no call and the SNR comes
 on the frames' Hand reference. `--rig PORT` plays a rigctld for the dial (14.105 MHz, or
 `--dial HZ`; `--dial-hop` moves it outside the data segments one minute
-in three; `--rig-vfo` plays a rigctld started with `--vfo`; it answers
+in three; `--rig-vfo` plays a rigctld started with `--vfo`;
+`--rig-yaesu` plays a Yaesu, with no PBT and the notch in Hz (`+l
+NOTCHF`, `L NOTCHF`) instead of NOTCHF_RAW, IF SHIFT (`+l IF`, `L IF`)
+and an FT-891's widths, and an FTX-1's notch width (`+p DSP_IF_NOTCH_W`,
+`P DSP_IF_NOTCH_W 0` or `1`, 1 at first); it answers
 the meters too, its SWR 1.3 or `--rig-swr X`, an ALC that follows host
 A's `TXPOWER` for Auto ALC, and the S-meter, -40 dB over S9 or
 `--rig-noise DB`) and prints anything it is
@@ -690,8 +893,8 @@ back. Never point them at a modem that is on a radio.
 4. Draft release notes: say whether it talks to the last release (a
    protocol change breaks that), that data2g-host is the operator's to run
    (never bundled or started), and how the gearshift finds Data2G's
-   `mode_thresholds.json`. From the release with voice on: credit sotto,
-   Codec 2 (LGPL-2.1, why libsotto is a shared library) and the CC BY 4.0
+   `mode_thresholds.json`. From the release with voice on: credit sotto
+   (MIT, with KISS FFT, BSD-3; from da438c7 no Codec 2) and the CC BY 4.0
    datasets its codebook was trained on, as the README's "Credits" does.
 5. Jeff tags `v<version>-beta` on the merge commit and publishes.
 

@@ -158,6 +158,24 @@ struct Air
     size_t framesOnAir = 0;
     std::vector<uint64_t> sealsOnAir;   // when each Seal went
     std::vector<Aired> aired;
+    // Each keying: who, when, and the records it carried.
+    struct Keying
+    {
+        std::string call;
+        uint64_t atMs = 0;
+        std::vector<protocol::RecordType> types;
+        bool has(protocol::RecordType type) const
+        {
+            return std::find(types.begin(), types.end(), type) != types.end();
+        }
+        bool sealsOnly() const
+        {
+            return !types.empty() && std::all_of(types.begin(), types.end(), [](protocol::RecordType t) {
+                return t == protocol::RecordType::Seal;
+            });
+        }
+    };
+    std::vector<Keying> keyings;
 
     Station& add(const std::string& call, uint32_t seed)
     {
@@ -209,6 +227,7 @@ struct Air
             if (frames.empty()) continue;
             std::string ptt = "PTT ON\rMODE qpsk-r1/3\r";
             s.link.commandBytes(ptt.data(), ptt.size(), now);
+            bool keyed = false;
             for (auto& op : stations)
             {
                 if (op.get() == &s) continue;
@@ -225,11 +244,14 @@ struct Air
                 CHECK(data.size() <= protocol::MAX_BROADCAST_FRAME);
                 CHECK(!data.empty() && data[0] == protocol::FRAME_BYTE);
                 framesOnAir++;
+                if (!keyed) keyings.push_back({s.call(), now, {}});
+                keyed = true;
                 std::vector<protocol::Record> records;
                 protocol::decodeFrame(data, records);
                 for (const protocol::Record& r : records)
                 {
                     aired.push_back({s.groupMode, r});
+                    keyings.back().types.push_back((protocol::RecordType)r.type());
                     if (r.type() == (uint8_t)protocol::RecordType::RepairRequest) requestsOnAir++;
                     if (r.type() == (uint8_t)protocol::RecordType::Seal) sealsOnAir.push_back(now);
                 }
@@ -416,6 +438,110 @@ void testAirtime()
     CHECK_EQ(e.repairsMs, broadcast::MAX_OPEN_MS);
     broadcast::FileEstimate slow = broadcast::estimateFile(7000, "FRED.TXT", "AG7EW", fsk);
     CHECK(slow.airSeconds > e.airSeconds * 3);
+
+    // Records added to a burst: in FSK, into its one frame; in OFDM, in a
+    // frame of their own while that costs no more.
+    protocol::Record line = small.front();
+    std::vector<std::vector<uint8_t>> one{protocol::encodeFrame({line})};
+    protocol::Record seal;
+    seal.header.callsign = "AG7EW";
+    seal.header.seq = 1;
+    protocol::Seal sb;
+    sb.number = 1;
+    sb.firstItem = 1;
+    sb.items.assign(1, protocol::Digest{});
+    sb.items[0][0] = 1;
+    seal.body = sb;
+    auto inFsk = broadcast::addToBurst(one, {seal}, fsk);
+    CHECK(inFsk && inFsk->size() == 1);
+    if (inFsk)
+    {
+        std::vector<protocol::Record> back;
+        CHECK(protocol::decodeFrame(inFsk->front(), back) && back.size() == 2);
+        CHECK(back.size() == 2 && back[1].as<protocol::Seal>() != nullptr);
+    }
+    auto inQpsk = broadcast::addToBurst(one, {seal}, qpsk);
+    CHECK(inQpsk && inQpsk->size() == 2);
+    // Not in a FSK frame already full.
+    std::vector<std::vector<uint8_t>> full{std::vector<uint8_t>(protocol::MAX_BROADCAST_FRAME - 10, 0xA0)};
+    CHECK(!broadcast::addToBurst(full, {seal}, fsk));
+    // What it costs: in a wide mode's spare bytes, nothing.
+    link::ModeInfo wide = broadcast::findMode({}, "w48-16qam-r1/2");
+    auto inWide = broadcast::addToBurst(one, {seal}, wide);
+    CHECK(inWide && broadcast::burstSeconds(*inWide, wide) <= broadcast::burstSeconds(one, wide) + 1e-9);
+    CHECK(inFsk && broadcast::burstSeconds(*inFsk, fsk) > broadcast::burstSeconds(one, fsk));
+}
+
+// The seal over an over of chat, due after a quiet minute, waits for our
+// next line and rides in its burst, listing only the lines before it; the
+// last over's seal goes alone RIDE_QUIET_MS after its line.
+void testSealWaitsToRide()
+{
+    Air air;
+    Station& a = air.add("AG7EW", 1);
+    Station& b = air.add("KC2G", 2);
+    air.run(2000);
+    a.chat.send("one", "", now);
+    air.run(Seals::QUIET_MS + 10000);
+    CHECK_EQ(a.seals.sealsSent(), (size_t)0);
+    CHECK(a.seals.sealRiding(now));
+    std::optional<uint64_t> alone = a.seals.nextSealMs();
+    CHECK(alone && *alone > now && *alone <= now + Seals::RIDE_QUIET_MS - Seals::QUIET_MS);
+    size_t keyings = air.keyings.size();
+    a.chat.send("two", "", now);
+    air.run(5000);
+    CHECK_EQ(a.seals.sealsSent(), (size_t)1);
+    CHECK_EQ(air.keyings.size(), keyings + 1);
+    if (air.keyings.size() == keyings + 1)
+    {
+        const Air::Keying& k = air.keyings.back();
+        CHECK(k.has(protocol::RecordType::Text) && k.has(protocol::RecordType::Seal));
+    }
+    const protocol::Seal* seal = nullptr;
+    for (const protocol::Record& r : b.heard)
+    {
+        if (const protocol::Seal* sl = r.as<protocol::Seal>()) seal = sl;
+    }
+    CHECK(seal != nullptr && seal->items.size() == 1);
+    // Nothing more of ours: alone after RIDE_QUIET_MS, and not before.
+    air.run(Seals::RIDE_QUIET_MS - 20000);
+    CHECK_EQ(a.seals.sealsSent(), (size_t)1);
+    air.run(30000);
+    CHECK_EQ(a.seals.sealsSent(), (size_t)2);
+    CHECK(!air.keyings.empty() && air.keyings.back().sealsOnly());
+    CHECK_EQ(b.heardFrom("AG7EW", protocol::RecordType::Seal), (size_t)2);
+}
+
+// A seal not yet due rides where it costs nothing: in the spare bytes of
+// a burst of ours. Here over a plugin's sealed App record, under a line
+// of unsealed chat in a wide mode; in an FSK mode it would cost a
+// codeword, so it waits.
+void testSealInSpareBytes()
+{
+    for (const char* mode : {"w48-16qam-r1/2", "fsk16r25-r1/3"})
+    {
+        bool wide = std::string(mode) == "w48-16qam-r1/2";
+        Air air;
+        Station& a = air.add("AG7EW", 1);
+        Station& b = air.add("KC2G", 2);
+        a.seals.setSealText(false);
+        air.run(2000);
+        protocol::App app;
+        app.app = 0xF000;
+        app.sealed = true;
+        app.data = {1, 2, 3, 4};
+        CHECK(a.chat.sendApps({app}, mode, now, "app") != 0);
+        air.run(wide ? 5000 : 30000);
+        CHECK_EQ(a.seals.sealsSent(), (size_t)0);
+        size_t keyings = air.keyings.size();
+        a.chat.send("hi", mode, now);
+        air.run(wide ? 5000 : 30000);
+        CHECK(air.keyings.size() == keyings + 1);
+        bool rode = air.keyings.size() == keyings + 1 && air.keyings.back().has(protocol::RecordType::Seal);
+        CHECK_EQ(rode, wide);
+        CHECK_EQ(a.seals.sealsSent(), (size_t)(wide ? 1 : 0));
+        CHECK_EQ(b.heardFrom("AG7EW", protocol::RecordType::Seal), (size_t)(wide ? 1 : 0));
+    }
 }
 
 // Three texts, then quiet: one seal lists them by their record digests.
@@ -433,8 +559,8 @@ void testSealAfterQuiet()
     CHECK_EQ(b.heardFrom("AG7EW", protocol::RecordType::Seal), (size_t)0);
     // The countdown: the over's quiet from its last item.
     std::optional<uint64_t> due = a.seals.nextSealMs();
-    CHECK(due && *due > now && *due <= now + Seals::QUIET_MS);
-    air.run(Seals::QUIET_MS);
+    CHECK(due && *due > now && *due <= now + Seals::RIDE_QUIET_MS);
+    air.run(Seals::RIDE_QUIET_MS);
     CHECK(!a.seals.nextSealMs());
     CHECK_EQ(a.seals.sealsSent(), (size_t)1);
     CHECK_EQ(b.heardFrom("AG7EW", protocol::RecordType::Seal), (size_t)1);
@@ -471,7 +597,7 @@ void testSealAfterQuiet()
     Seals::Chain chain = a.seals.chain();
     CHECK_EQ(chain.number, (uint16_t)1);
     a.chat.send("four", "", now);
-    air.run(Seals::QUIET_MS + 5000);
+    air.run(Seals::RIDE_QUIET_MS + 5000);
     const protocol::Seal* second = nullptr;
     for (const protocol::Record& r : b.heard)
     {
@@ -502,7 +628,7 @@ void testRepairText()
     a.chat.send("three", "", now);
     air.run(5000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)2);
-    air.run(Seals::QUIET_MS + 60000);
+    air.run(Seals::RIDE_QUIET_MS + 60000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)3);
     // In its place, not at the bottom (Jeff, 2026-10-24).
     std::vector<std::string> order;
@@ -540,7 +666,7 @@ void testSuppression()
     air.run(2000);
     a.chat.send("one", "", now);
     a.chat.send("two", "", now);
-    air.run(Seals::QUIET_MS + 60000);
+    air.run(Seals::RIDE_QUIET_MS + 60000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)2);
     CHECK_EQ(c.textsFrom("AG7EW"), (size_t)2);
     CHECK_EQ(air.requestsOnAir, (size_t)1);
@@ -560,7 +686,7 @@ void testLateJoiner()
     air.run(2000);
     a.chat.send("one", "", now);
     a.chat.send("two", "", now);
-    air.run(Seals::QUIET_MS + 60000);
+    air.run(Seals::RIDE_QUIET_MS + 60000);
     CHECK_EQ(b.heardFrom("AG7EW", protocol::RecordType::Seal), (size_t)1);
     CHECK_EQ(air.requestsOnAir, (size_t)0);
 }
@@ -582,13 +708,13 @@ void testMissedSeal()
     air.run(2000);
     a.chat.send("one", "", now);
     a.chat.send("two", "", now);
-    air.run(Seals::QUIET_MS + 30000);
+    air.run(Seals::RIDE_QUIET_MS + 30000);
     CHECK_EQ(b.heardFrom("AG7EW", protocol::RecordType::Seal), (size_t)0);
     CHECK_EQ(air.requestsOnAir, (size_t)0);
     // A later over.
     now = std::max(now, start + 200000);
     a.chat.send("three", "", now);
-    air.run(Seals::QUIET_MS + 120000);
+    air.run(Seals::RIDE_QUIET_MS + 120000);
     CHECK(b.heardFrom("AG7EW", protocol::RecordType::Seal) >= 2);
     CHECK(b.seals.requestsSent() >= 1);
     // "two" itself is lost each time it goes as a line, but parity over it
@@ -1137,7 +1263,7 @@ void testSealMarks()
     CHECK(c.seals.theirMark("AG7EW", three).mark == Mark::Mismatch);
     CHECK(c.seals.theirMark("AG7EW", one).mark == Mark::Sealed);
 
-    air.run(Seals::QUIET_MS + 120000);
+    air.run(Seals::RIDE_QUIET_MS + 120000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)3);
     // Sent again, and KC2G hasn't asked since: nothing claimed for it.
     // W1AW's request (for "three") showed it holds "two".
@@ -1262,7 +1388,7 @@ void testHeavyLossChat()
     }
     air.run(2000);
     for (int i = 0; i < 12; i++) a.chat.send("line " + std::to_string(i), "", now);
-    air.run(Seals::QUIET_MS + 40 * 60 * 1000, 500);
+    air.run(Seals::RIDE_QUIET_MS + 40 * 60 * 1000, 500);
     size_t rebuilt = 0;
     for (Station* st : listeners)
     {
@@ -1288,14 +1414,14 @@ void testItemParityBeforeSeal()
     uint64_t start = now;
     b.lose = [start](protocol::Record& r) {
         const protocol::Text* t = r.as<protocol::Text>();
-        if (t != nullptr && t->text == "two" && now < start + 100000) return true;
-        return r.as<protocol::Seal>() != nullptr && now < start + 100000;
+        if (t != nullptr && t->text == "two" && now < start + Seals::RIDE_QUIET_MS + 40000) return true;
+        return r.as<protocol::Seal>() != nullptr && now < start + Seals::RIDE_QUIET_MS + 40000;
     };
     air.run(2000);
     a.chat.send("one", "", now);
     a.chat.send("two", "", now);
     a.chat.send("three", "", now);
-    air.run(Seals::QUIET_MS + 10000);
+    air.run(Seals::RIDE_QUIET_MS + 10000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)2);
     // Parity over the three lines, by hand, as A would send it: heard
     // before the seal, it waits.
@@ -1334,7 +1460,7 @@ void testItemParityBeforeSeal()
     // The next seal names the one missed, B asks for it, and once it
     // comes "two" is rebuilt from the good parity, without asking for it.
     a.chat.send("four", "", now);
-    air.run(Seals::QUIET_MS + 120000);
+    air.run(Seals::RIDE_QUIET_MS + 120000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)4);
     CHECK_EQ(b.seals.itemsRebuilt(), (size_t)1);
     size_t twos = 0;
@@ -1383,7 +1509,7 @@ void testIgnore()
     BroadcastFile f = fileFrom(b, "AG7EW");
     CHECK(f.id != 0 && f.state == FileState::Heard);
     if (f.id != 0) CHECK(b.files.ignore(f.id));
-    air.run(Seals::QUIET_MS + 60000);
+    air.run(Seals::RIDE_QUIET_MS + 60000);
     CHECK_EQ(b.seals.requestsSent(), (size_t)0);
     std::vector<files::FinishedFile> done = b.files.takeFinished();
     CHECK_EQ(done.size(), (size_t)1);
@@ -1547,13 +1673,15 @@ void testChatUnsealed()
     Station& a = air.add("AG7EW", 1);
     Station& b = air.add("KC2G", 2);
     a.seals.setSealText(false);
+    std::filesystem::path bDir = freshFolder("b");
+    b.files.setAutoReceive(bDir.string());
     air.run(2000);
     a.chat.send("CQ CQ", "", now);
     a.chat.send("de AG7EW", "", now);
     air.run(10000);
     // No seal coming, so no countdown.
     CHECK(!a.seals.nextSealMs());
-    air.run(Seals::QUIET_MS + 50000);
+    air.run(Seals::RIDE_QUIET_MS + 50000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)2);
     CHECK_EQ(a.seals.sealsSent(), (size_t)0);
     CHECK_EQ(b.heardFrom("AG7EW", protocol::RecordType::Seal), (size_t)0);
@@ -1569,7 +1697,7 @@ void testChatUnsealed()
     std::string error;
     CHECK(a.files.send(makeFile("net.txt", 600), "qpsk-r1/3", now, error) != 0);
     a.chat.send("73", "", now);
-    air.run(Seals::QUIET_MS + 60000);
+    air.run(Seals::RIDE_QUIET_MS + 60000);
     const protocol::Seal* seal = nullptr;
     uint32_t announce = 0;
     for (const protocol::Record& r : b.heard)
@@ -1587,17 +1715,35 @@ void testChatUnsealed()
     BroadcastFile file = fileFrom(b, "AG7EW");
     CHECK(file.id != 0);
 
-    // Chat between two files leaves a gap in the numbers: two seals, made
-    // together and keyed together, not one keying each.
+    // Chat between two files leaves a gap in the numbers: each file's seal
+    // rides in its own burst, the second behind the first while that is
+    // still queued, so no seal keys alone until the repeats, which go
+    // together.
     air.sealsOnAir.clear();
+    air.keyings.clear();
     CHECK(a.files.send(makeFile("one.txt", 300), "qpsk-r1/3", now, error) != 0);
     a.chat.send("and another", "", now);
     CHECK(a.files.send(makeFile("two.txt", 300), "qpsk-r1/3", now, error) != 0);
-    air.run(Seals::QUIET_MS + 60000);
+    air.run(Seals::RIDE_QUIET_MS + 60000);
     CHECK_EQ(a.seals.sealsSent(), (size_t)3);
-    // Each goes three times (a file's seal is repeated), always as a pair.
-    CHECK_EQ(air.sealsOnAir.size(), (size_t)6);
-    for (size_t i = 0; i + 1 < air.sealsOnAir.size(); i += 2) CHECK_EQ(air.sealsOnAir[i], air.sealsOnAir[i + 1]);
+    CHECK_EQ(air.sealsOnAir.size(), (size_t)(2 * (1 + Seals::FLUSH_REPEATS)));
+    std::vector<const Air::Keying*> sealing;
+    for (const Air::Keying& k : air.keyings)
+    {
+        if (k.call == "AG7EW" && k.has(protocol::RecordType::Seal)) sealing.push_back(&k);
+    }
+    CHECK_EQ(sealing.size(), (size_t)(2 + Seals::FLUSH_REPEATS));
+    if (sealing.size() == 2 + Seals::FLUSH_REPEATS)
+    {
+        for (size_t i = 0; i < 2; i++) CHECK(sealing[i]->has(protocol::RecordType::FileAnnounce));
+        for (size_t i = 2; i < sealing.size(); i++) CHECK(sealing[i]->sealsOnly() && sealing[i]->types.size() == 2);
+    }
+    size_t whole = 0;
+    for (const BroadcastFile& f : b.files.files(now))
+    {
+        if (!f.outgoing && (f.name == "one.txt" || f.name == "two.txt") && f.state == BroadcastFile::State::Saved) whole++;
+    }
+    CHECK_EQ(whole, (size_t)2);
     CHECK_EQ(air.requestsOnAir, (size_t)0);
 }
 
@@ -1671,7 +1817,7 @@ void testRepairGear()
     a.chat.send("one", "", now);
     a.chat.send("two", "", now);
     a.chat.send("three", "", now);
-    air.run(Seals::QUIET_MS + 120000);
+    air.run(Seals::RIDE_QUIET_MS + 120000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)3);
     CHECK_EQ(c.textsFrom("AG7EW"), (size_t)3);
     CHECK_EQ(b.seals.snrOf("AG7EW", now).value_or(99), -5.0);
@@ -1719,7 +1865,7 @@ void testSuppressionByGear(const std::string& firstAsker)
     else orderRequests(c, b);
     a.chat.send("one", "", now);
     a.chat.send("two", "", now);
-    air.run(Seals::QUIET_MS + 120000);
+    air.run(Seals::RIDE_QUIET_MS + 120000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)2);
     CHECK_EQ(c.textsFrom("AG7EW"), (size_t)2);
     long first = airedAt(air, 0, [](const protocol::Record& r) { return r.as<protocol::RepairRequest>() != nullptr; });
@@ -1850,7 +1996,7 @@ void testRefusedAfterRestart()
     air.run(2000);
     air.stations[0]->chat.send("one", "", now);
     air.stations[0]->chat.send("two", "", now);
-    air.run(Seals::QUIET_MS + 60000);
+    air.run(Seals::RIDE_QUIET_MS + 60000);
     CHECK_EQ(b.textsFrom("AG7EW"), (size_t)1);
     CHECK(b.seals.requestsSent() >= 1);
     Seals::Chain chain = air.stations[0]->seals.chain();
@@ -2484,11 +2630,11 @@ void testEditBeforeSeal()
     air.run(5000);
     CHECK(b.chat.messages().back().text == "helo");
     std::optional<uint64_t> until = a.seals.draftUntilMs(mine->seq, mine->time);
-    CHECK(until && *until > now && *until <= now + Seals::QUIET_MS);
+    CHECK(until && *until > now && *until <= now + Seals::RIDE_QUIET_MS);
 
     // Only the fix gets through once: the repair below brings it.
     b.lose = nullptr;
-    air.run(Seals::QUIET_MS + 60000);
+    air.run(Seals::RIDE_QUIET_MS + 60000);
     CHECK_EQ(a.seals.sealsSent() >= 1, true);
     CHECK(!a.seals.draft(mine->seq, mine->time));
     CHECK(!a.chat.canEdit(*mine));
@@ -2547,9 +2693,168 @@ void testEditUnsealed()
     CHECK(a.chat.canEdit(a.chat.messages().back()));
 }
 
+// Issue #185: a voice clip on an empty frequency. Its seal goes as its
+// last piece has gone, once more a listening window later in case it was
+// lost, and that is all: no station asks, so nothing keys again.
+void testQuietChannel()
+{
+    Air air;
+    Station& a = air.add("AG7EW", 1);
+    air.run(2000);
+    std::string error;
+    CHECK(a.files.send(makeFile("quiet.sot", 2800, 11), "qpsk-r1/3", now, error, false, true) != 0);
+    air.run(10 * 60 * 1000);
+    CHECK_EQ(a.seals.sealsSent(), (size_t)1);
+    CHECK_EQ(air.sealsOnAir.size(), (size_t)(1 + Seals::FLUSH_REPEATS));
+    uint64_t window = broadcast::listeningWindowMs(broadcast::findMode(a.link.modes(), "qpsk-r1/3"));
+    for (size_t i = 1; i < air.sealsOnAir.size(); i++) CHECK(air.sealsOnAir[i] >= air.sealsOnAir[i - 1] + window);
+    CHECK_EQ(air.requestsOnAir, (size_t)0);
+
+    // Spud's flight report (2026-11-26): the seal keyed again straight
+    // after the clip's last burst. It rides in that burst now, which has
+    // room for it at this size: the clip's keyings, then the repeat, and
+    // no keying for the seal alone.
+    size_t pieceKeyings = 0;
+    size_t lastPieces = air.keyings.size();
+    for (size_t i = 0; i < air.keyings.size(); i++)
+    {
+        if (!air.keyings[i].has(protocol::RecordType::FilePiece)) continue;
+        pieceKeyings++;
+        lastPieces = i;
+    }
+    CHECK(pieceKeyings >= 2);
+    CHECK_EQ(air.keyings.size(), pieceKeyings + Seals::FLUSH_REPEATS);
+    CHECK(lastPieces < air.keyings.size() && air.keyings[lastPieces].has(protocol::RecordType::Seal));
+    if (!air.keyings.empty())
+    {
+        const Air::Keying& lastKeying = air.keyings.back();
+        CHECK(lastKeying.sealsOnly());
+        if (lastPieces < air.keyings.size()) CHECK(lastKeying.atMs >= air.keyings[lastPieces].atMs + window);
+    }
+
+    // A last burst with no room for it, not even in its last piece's frame
+    // (3000 bytes would leave room there): the seal keys alone after it,
+    // as before, and goes again once.
+    air.keyings.clear();
+    air.sealsOnAir.clear();
+    CHECK(a.files.send(makeFile("full.sot", 3010, 12), "qpsk-r1/3", now, error, false, true) != 0);
+    air.run(10 * 60 * 1000);
+    CHECK_EQ(a.seals.sealsSent(), (size_t)2);
+    CHECK_EQ(air.sealsOnAir.size(), (size_t)(1 + Seals::FLUSH_REPEATS));
+    size_t alone = 0;
+    for (const Air::Keying& k : air.keyings) alone += k.sealsOnly() ? 1 : 0;
+    CHECK_EQ(alone, (size_t)(1 + Seals::FLUSH_REPEATS));
+}
+
+// The seal rides in a file's only burst too: its announce, its pieces and
+// the seal over it in one keying, and a listener has it whole and sealed.
+void testSealRidesOneBurst()
+{
+    Air air;
+    Station& a = air.add("AG7EW", 1);
+    Station& b = air.add("KC2G", 2);
+    std::filesystem::path bDir = freshFolder("b");
+    b.files.setAutoReceive(bDir.string());
+    air.run(2000);
+    std::string error;
+    CHECK(a.files.send(makeFile("short.sot", 200, 5), "qpsk-r1/3", now, error, false, true) != 0);
+    air.run(5 * 60 * 1000);
+    std::vector<const Air::Keying*> ours;
+    for (const Air::Keying& k : air.keyings)
+    {
+        if (k.call == "AG7EW") ours.push_back(&k);
+    }
+    CHECK_EQ(ours.size(), (size_t)(1 + Seals::FLUSH_REPEATS));
+    if (!ours.empty())
+    {
+        CHECK(ours[0]->has(protocol::RecordType::FileAnnounce));
+        CHECK(ours[0]->has(protocol::RecordType::FilePiece));
+        CHECK(ours[0]->has(protocol::RecordType::Seal));
+    }
+    CHECK_EQ(a.seals.sealsSent(), (size_t)1);
+    BroadcastFile file = fileFrom(b, "AG7EW");
+    CHECK(file.id != 0 && file.state == BroadcastFile::State::Saved);
+    CHECK(b.seals.sealHeard("AG7EW", file.seq));
+    CHECK_EQ(air.requestsOnAir, (size_t)0);
+}
+
+// Plugins' sealed App records (docs/PLUGINS.md, "Sealed sends"): sealed
+// whatever the chat setting, listed with zeros and their digests on the
+// end, and mended for a listener running the plugin, never asked for by
+// one without it.
+void testSealedApps()
+{
+    Air air;
+    Station& a = air.add("AG7EW", 1);
+    Station& b = air.add("KC2G", 2);        // runs app 3
+    Station& c = air.add("W1AW", 3);        // runs no plugin
+    a.seals.setSealText(false);
+    b.seals.setAppsWanted({3});
+    auto loseBatch = [](protocol::Record& r) {
+        const protocol::App* app = r.as<protocol::App>();
+        return app != nullptr && app->sealed && !app->data.empty() && app->data[0] == 2;
+    };
+    bool lost = true;
+    b.lose = [&](protocol::Record& r) { return lost && loseBatch(r); };
+    c.lose = loseBatch;
+    air.run(2000);
+    a.chat.send("plain chat", "", now);
+    protocol::App one, two, loose;
+    one.app = two.app = loose.app = 3;
+    one.sealed = two.sealed = true;
+    one.data = {1, 1, 1};
+    two.data = {2, 2, 2};
+    loose.data = {9};
+    std::vector<uint32_t> seqs;
+    CHECK(a.chat.sendApps({one, loose, two}, "", now, "Telautograph", &seqs) != 0);
+    CHECK(seqs.size() == 3 && seqs[1] == seqs[0] && seqs[2] == seqs[0] + 1);    // the loose one isn't an item
+    air.run(5000);
+    lost = false;
+    air.run(Seals::RIDE_QUIET_MS + 60000);
+
+    // The seal lists both sealed records, not the chat or the loose one.
+    const protocol::Seal* seal = nullptr;
+    for (const Aired& r : air.aired)
+    {
+        if (r.record.header.callsign == "AG7EW" && r.record.as<protocol::Seal>() != nullptr)
+        {
+            seal = r.record.as<protocol::Seal>();
+            break;
+        }
+    }
+    CHECK(seal != nullptr);
+    if (seal != nullptr)
+    {
+        CHECK_EQ(seal->firstItem, seqs[0]);
+        CHECK(seal->items.size() == 2 && seal->items[0] == protocol::Digest{} && seal->items[1] == protocol::Digest{});
+        CHECK(seal->apps.size() == 2 && seal->apps[0].app == 3 && seal->apps[1].index == 1);
+    }
+    // KC2G asked and has it again; W1AW, with no plugin, never asked.
+    CHECK_EQ(b.seals.requestsSent(), (size_t)1);
+    CHECK_EQ(c.seals.requestsSent(), (size_t)0);
+    bool mended = false;
+    for (const protocol::Record& r : b.heard)
+    {
+        const protocol::App* app = r.as<protocol::App>();
+        if (app != nullptr && app->sealed && app->data == two.data) mended = true;
+    }
+    for (const protocol::Record& r : b.rebuilt)
+    {
+        const protocol::App* app = r.as<protocol::App>();
+        if (app != nullptr && app->data == two.data) mended = true;
+    }
+    CHECK(mended);
+    CHECK(b.seals.theirMark("AG7EW", seqs[2]).mark == Seals::Mark::Sealed);
+    Seals::ItemMark m = a.seals.ourMark(seqs[0]);
+    CHECK(m.mark == Seals::Mark::Held || m.mark == Seals::Mark::Sealed);
+    CHECK(a.seals.ourMark(seqs[2]).mark != Seals::Mark::None);
+}
+
 int main()
 {
     testAirtime();
+    testSealWaitsToRide();
+    testSealInSpareBytes();
     testSealAfterQuiet();
     testRepairText();
     testSuppression();
@@ -2596,6 +2901,9 @@ int main()
     testRepairsShown();
     testPictures();
     testVoice();
+    testQuietChannel();
+    testSealRidesOneBurst();
+    testSealedApps();
     std::filesystem::remove_all(scratch());
     return ragtime_test::finish();
 }

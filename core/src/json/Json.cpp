@@ -1,13 +1,111 @@
-#include "Json.h"
+#include "ragtime/json/Json.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iomanip>
 #include <locale>
 #include <sstream>
 #include <utility>
 
-namespace ragtime::gearbox::json
+namespace ragtime::json
 {
+
+Value Value::object()
+{
+    Value v;
+    v.type = Type::Object;
+    return v;
+}
+
+Value Value::array()
+{
+    Value v;
+    v.type = Type::Array;
+    return v;
+}
+
+Value Value::of(bool b)
+{
+    Value v;
+    v.type = Type::Bool;
+    v.boolean = b;
+    return v;
+}
+
+Value Value::of(double n)
+{
+    Value v;
+    v.type = Type::Number;
+    v.number = n;
+    return v;
+}
+
+Value Value::of(const std::string& s)
+{
+    Value v;
+    v.type = Type::String;
+    v.string = s;
+    return v;
+}
+
+Value& Value::set(const std::string& key, Value value)
+{
+    if (type != Type::Object)
+        return *this;
+    for (std::size_t i = 0; i < keys.size(); i++)
+    {
+        if (keys[i] == key)
+        {
+            items[i] = std::move(value);
+            return *this;
+        }
+    }
+    keys.push_back(key);
+    items.push_back(std::move(value));
+    return *this;
+}
+
+Value& Value::push(Value value)
+{
+    if (type == Type::Array)
+        items.push_back(std::move(value));
+    return *this;
+}
+
+const std::string* Value::stringAt(const std::string& key) const
+{
+    const Value* v = member(key);
+    return v != nullptr && v->type == Type::String ? &v->string : nullptr;
+}
+
+std::optional<double> Value::numberAt(const std::string& key) const
+{
+    const Value* v = member(key);
+    if (v == nullptr || v->type != Type::Number)
+        return std::nullopt;
+    return v->number;
+}
+
+std::optional<bool> Value::boolAt(const std::string& key) const
+{
+    const Value* v = member(key);
+    if (v == nullptr || v->type != Type::Bool)
+        return std::nullopt;
+    return v->boolean;
+}
+
+const Value* Value::objectAt(const std::string& key) const
+{
+    const Value* v = member(key);
+    return v != nullptr && v->type == Type::Object ? v : nullptr;
+}
+
+const Value* Value::arrayAt(const std::string& key) const
+{
+    const Value* v = member(key);
+    return v != nullptr && v->type == Type::Array ? v : nullptr;
+}
 
 const Value* Value::member(const std::string& key) const
 {
@@ -24,8 +122,8 @@ const Value* Value::member(const std::string& key) const
 namespace
 {
 
-// Deep enough for any thresholds file, shallow enough that a hostile one
-// can't overflow the stack.
+// Deep enough for any thresholds file or plugin line, shallow enough
+// that a hostile one can't overflow the stack.
 constexpr int MAX_DEPTH = 64;
 
 class Parser
@@ -347,4 +445,115 @@ bool parse(const std::string& text, Value& out, std::string* error)
     return true;
 }
 
-} // namespace ragtime::gearbox::json
+namespace
+{
+
+void writeString(const std::string& s, std::string& out)
+{
+    static const char* HEX = "0123456789abcdef";
+    out += '"';
+    for (char c : s)
+    {
+        const unsigned char u = static_cast<unsigned char>(c);
+        switch (c)
+        {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        default:
+            if (u < 0x20 || u == 0x7F)
+            {
+                out += "\\u00";
+                out += HEX[u >> 4];
+                out += HEX[u & 0xF];
+            }
+            else
+            {
+                out += c;
+            }
+        }
+    }
+    out += '"';
+}
+
+void writeNumber(double n, std::string& out)
+{
+    if (!std::isfinite(n))
+    {
+        out += "null";
+        return;
+    }
+    if (n == std::floor(n) && std::fabs(n) <= 9007199254740992.0)
+    {
+        out += std::to_string(static_cast<long long>(n));
+        return;
+    }
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << std::setprecision(17) << n;
+    // The shortest of 15, 16 or 17 digits that reads back the same.
+    for (int digits = 15; digits < 17; digits++)
+    {
+        std::ostringstream shorter;
+        shorter.imbue(std::locale::classic());
+        shorter << std::setprecision(digits) << n;
+        std::istringstream back(shorter.str());
+        back.imbue(std::locale::classic());
+        double read = 0.0;
+        back >> read;
+        if (read == n)
+        {
+            out += shorter.str();
+            return;
+        }
+    }
+    out += text.str();
+}
+
+void writeValue(const Value& v, std::string& out)
+{
+    switch (v.type)
+    {
+    case Value::Type::Null: out += "null"; break;
+    case Value::Type::Bool: out += v.boolean ? "true" : "false"; break;
+    case Value::Type::Number: writeNumber(v.number, out); break;
+    case Value::Type::String: writeString(v.string, out); break;
+    case Value::Type::Array:
+        out += '[';
+        for (std::size_t i = 0; i < v.items.size(); i++)
+        {
+            if (i > 0)
+                out += ',';
+            writeValue(v.items[i], out);
+        }
+        out += ']';
+        break;
+    case Value::Type::Object:
+        out += '{';
+        for (std::size_t i = 0; i < v.keys.size() && i < v.items.size(); i++)
+        {
+            if (i > 0)
+                out += ',';
+            writeString(v.keys[i], out);
+            out += ':';
+            writeValue(v.items[i], out);
+        }
+        out += '}';
+        break;
+    }
+}
+
+} // namespace
+
+std::string write(const Value& value)
+{
+    std::string out;
+    writeValue(value, out);
+    return out;
+}
+
+} // namespace ragtime::json

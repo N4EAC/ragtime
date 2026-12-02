@@ -24,8 +24,10 @@
 #include "ChatList.h"
 #include "DrawnIcon.h"
 #include "GearshiftIcon.h"
+#include "FindStrip.h"
 #include "Html.h"
 #include "PhraseHighlight.h"
+#include "Spelling.h"
 #include "ReactionChips.h"
 #include "SealBadge.h"
 #include "Theme.h"
@@ -209,6 +211,15 @@ void snugButton(wxWindow* button)
 #endif
 }
 
+// A notice's plugin name after its line, " · Telautograph": a link when
+// its plugin can open it (docs/PLUGINS.md, "notice.opened").
+wxString noteName(const std::string& appName, bool link, bool picked)
+{
+    if (appName.empty()) return wxString();
+    wxString name = htmlEscape(appName);
+    return wxString::FromUTF8(" \xc2\xb7 ") + (link ? htmlLink("plugin", name, picked) : name);
+}
+
 wxString clock(uint64_t ms)
 {
     wxDateTime at((time_t)(ms / 1000));
@@ -281,6 +292,34 @@ protected:
             owner_->CallAfter([owner, key, what]() { owner->onVoice_(key, what); });
             return;
         }
+        if (href == "card" || href.StartsWith("card:"))
+        {
+            // A plugin's card: its picture or a button, back to the plugin.
+            if (m->kind != Message::Kind::Note || !owner_->onCard_) return;
+            uint64_t id = m->id;
+            std::string button = href == "card" ? std::string() : std::string(href.Mid(5).utf8_str());
+            BroadcastPage* owner = owner_;
+            owner_->CallAfter([owner, id, button]() { owner->onCard_(id, button); });
+            return;
+        }
+        if (href == "plugin")
+        {
+            // A notice's plugin name: the plugin opens it, in its tab.
+            if (m->kind != Message::Kind::Note || m->app == 0 || !owner_->onNoticeOpened_) return;
+            ragtime::plugin::Notice notice;
+            notice.path = ragtime::plugin::Path::Broadcast;
+            notice.from = m->from;
+            notice.to = m->to;
+            notice.text = m->text;
+            notice.name = m->appName;
+            notice.ours = m->ours;
+            notice.app = m->app;
+            notice.time = m->appTime;
+            notice.data = m->appData;
+            BroadcastPage* owner = owner_;
+            owner_->CallAfter([owner, notice]() { owner->onNoticeOpened_(notice); });
+            return;
+        }
         if (href == "pastpicture")
         {
             if (m->path.empty() || !owner_->onViewPast_) return;
@@ -293,7 +332,7 @@ protected:
             owner_->onFileAction_(m->file, std::string(href.utf8_str()));
     }
 
-    wxString OnGetItemMarkup(size_t n) const override
+    wxString rowMarkup(size_t n) const override
     {
         return listText(OnGetItem(n), IsSelected(n));
     }
@@ -310,6 +349,7 @@ protected:
         if (m->file != 0) return fileItem(*m, picked);
         if (m->kind == Message::Kind::File) return pastFileItem(*m, picked);
         if (m->kind == Message::Kind::Ping || m->kind == Message::Kind::RollCall) return pingItem(*m, picked);
+        if (m->kind == Message::Kind::Note) return noteItem(*m, picked);
         const std::string& me = owner_->chat_.settings().callsign;
         // What came before Ragtime last closed reads in grey.
         wxString body = m->past ? colour(secondaryText()) : wxString();
@@ -371,6 +411,24 @@ private:
     // A ping and its pong, or a station's ping to us: one line, greyed,
     // with its state's badge while it goes, Acknowledged's once the pong is
     // back, and the gear on the right.
+    // A plugin's line: its notice, ours or a station's, or a note it put
+    // here, in italics under the plugin's name (docs/PLUGINS.md).
+    wxString noteItem(const Message& m, bool picked) const
+    {
+        wxString font = picked ? wxString() : " color=\"" + htmlColour(secondaryText()) + "\"";
+        std::string line = m.from.empty() ? m.text : m.from + " " + m.text;
+        wxString name = noteName(m.appName, m.app != 0 && owner_->noticeOpens_ && owner_->noticeOpens_(m.app),
+                                 picked);
+        wxString html;
+        html << "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"2\"><tr>"
+             << "<td width=\"" << BADGE_ROOM << "\" valign=\"top\"></td>"
+             << "<td valign=\"top\" nowrap><font" << font << ">" << clock(m.atMs) << "</font></td>"
+             << "<td valign=\"top\" width=\"100%\"><font" << font << "><i>" << htmlEscape(line) << name
+             << "</i></font>" << (owner_->cardHtml_ ? owner_->cardHtml_(m.id, picked, this) : wxString()) << "</td>"
+             << "</tr></table>";
+        return html;
+    }
+
     wxString pingItem(const Message& m, bool picked) const
     {
         wxString font = picked ? wxString() : " color=\"" + htmlColour(secondaryText()) + "\"";
@@ -514,6 +572,15 @@ BroadcastPage::BroadcastPage(wxWindow* parent, const BroadcastChat& chat)
     , chat_(chat)
 {
     list_ = new MessageList(this);
+    // Scrolled near the top: the page of history before it.
+    list_->onNearTop([this]() {
+        if (!onLoadOlder_) return;
+        if (onHoldHistory_) onHoldHistory_(true);
+        size_t added = onLoadOlder_();
+        if (added == 0) return;
+        updateRows(added);
+        shownVersion_ = chat_.version();
+    });
     followThemeBackground(list_, wxSYS_COLOUR_LISTBOX);
     scrollbarBeside(list_);
     paused_ = new wxStaticText(this, wxID_ANY,
@@ -569,7 +636,23 @@ BroadcastPage::BroadcastPage(wxWindow* parent, const BroadcastChat& chat)
 
     clear_ = new wxButton(this, wxID_ANY, "Clear", wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
     clear_->SetToolTip("Hide earlier Broadcast messages across restarts. Queued messages and the saved log are kept.");
+    // After a jump from the Search tab: which hit shows, and the others.
+    find_ = new FindStrip(this);
+    find_->onClose([this]() {
+        reviewingHistory_ = false;
+        updateRows();
+    });
+    Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
+        if (e.GetKeyCode() == WXK_ESCAPE && find_->IsShown() && editing_ == 0)
+        {
+            find_->close();
+            return;
+        }
+        e.Skip();
+    });
+
     auto* sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(find_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 6);
     sizer->Add(clear_, 0, wxALIGN_RIGHT | wxRIGHT | wxTOP, 6);
     sizer->Add(list_, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 6);
     sizer->Add(paused_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 6);
@@ -616,6 +699,7 @@ BroadcastPage::BroadcastPage(wxWindow* parent, const BroadcastChat& chat)
         showPhrases();
         e.Skip();
     });
+    Spelling::get().attach(compose_, [this]() { showPhrases(); });
     send_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { send(); });
     clear_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { clearView(); });
     gear_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -802,6 +886,9 @@ void BroadcastPage::send()
 
 void BroadcastPage::clearView()
 {
+    reviewingHistory_ = false;
+    clearedHistory_ = true;
+    find_->close();
     // A late arrival can be placed above existing messages, so use the
     // highest ID rather than the last row's position or timestamp.
     for (const Message& message : chat_.messages())
@@ -813,6 +900,9 @@ void BroadcastPage::clearView()
 
 void BroadcastPage::refresh()
 {
+    // Old rows stay while the operator reads up there, and go once the
+    // list follows the newest again.
+    if (onHoldHistory_) onHoldHistory_(!list_->following());
     uint64_t seals = sealsVersion_ ? sealsVersion_() : 0;
     if (shownVersion_ == chat_.version() && shownSeals_ == seals) return;
     shownVersion_ = chat_.version();
@@ -820,8 +910,9 @@ void BroadcastPage::refresh()
     updateRows();
 }
 
-void BroadcastPage::updateRows()
+void BroadcastPage::updateRows(size_t added)
 {
+    const size_t previousCount = visibleRows_.size();
     using State = Message::State;
     const auto& messages = chat_.messages();
     visibleRows_.clear();
@@ -831,12 +922,33 @@ void BroadcastPage::updateRows()
         const auto& message = messages[row];
         const bool pending = message.ours && (message.state == State::Queued || message.state == State::Sending
                                               || message.state == State::Held);
-        const bool visible = !message.cleared && message.id > clearedThrough_;
+        const bool visible = reviewingHistory_
+                             || (!message.cleared && message.id > clearedThrough_
+                                 && !(clearedHistory_ && message.past));
         if (visible || pending) visibleRows_.push_back(row);
         if (visible && !pending) canClear = true;
     }
     clear_->Enable(canClear);
-    list_->showRows(visibleRows_.size());
+    if (added != 0 && visibleRows_.size() >= previousCount)
+        list_->showRowsAbove(visibleRows_.size(), visibleRows_.size() - previousCount);
+    else
+        list_->showRows(visibleRows_.size());
+}
+
+void BroadcastPage::showLine(size_t row)
+{
+    if (row >= chat_.messages().size()) return;
+    // Search can explicitly review cleared history without undoing Clear.
+    reviewingHistory_ = true;
+    list_->stopFollowing();
+    if (onHoldHistory_) onHoldHistory_(true);
+    updateRows();
+    auto found = std::find(visibleRows_.begin(), visibleRows_.end(), row);
+    if (found == visibleRows_.end()) return;
+    const size_t shown = static_cast<size_t>(found - visibleRows_.begin());
+    list_->SetSelection((int)shown);
+    list_->ScrollToRow(shown > 3 ? shown - 3 : 0);
+    list_->RefreshAll();
 }
 
 void BroadcastPage::refreshEdit()
@@ -846,7 +958,7 @@ void BroadcastPage::refreshEdit()
 
 void BroadcastPage::refreshVoices()
 {
-    list_->RefreshAll();
+    list_->refreshChanged();
 }
 
 void BroadcastPage::setGearLabel(const wxString& label, const wxString& tooltip, double bitsPerSecond)
@@ -899,7 +1011,8 @@ void BroadcastPage::address(const std::string& call)
 void BroadcastPage::showPhrases()
 {
     std::string typed(compose_->GetValue().utf8_str());
-    highlightPhrases(compose_, typed, ragtime::broadcast::BroadcastChat::phrases(typed));
+    highlightPhrases(compose_, typed, ragtime::broadcast::BroadcastChat::phrases(typed),
+                     Spelling::get().misspelled(typed, typingAtEnd(compose_)));
 }
 
 void BroadcastPage::focusCompose()
@@ -926,6 +1039,7 @@ void BroadcastPage::showMenu(int row)
         showRollCallMenu(*m);
         return;
     }
+    if (m->kind == Message::Kind::Note) return;
     uint64_t id = m->id;
     std::string from = m->from;
     wxString text = wxString::FromUTF8(m->text);
@@ -975,6 +1089,7 @@ void BroadcastPage::showMenu(int row)
             wxTheClipboard->Close();
         }
     });
+    if (!m->ours && !from.empty() && onLineMenu_) onLineMenu_(menu, from);
     PopupMenu(&menu);
 }
 

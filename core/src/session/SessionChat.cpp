@@ -304,6 +304,71 @@ uint64_t SessionChat::resend(uint64_t id, uint64_t nowMs)
     return 0;
 }
 
+uint64_t SessionChat::sendApp(const protocol::App& app, uint64_t nowMs)
+{
+    if (phase_ != Phase::Connected || settings_.callsign.empty()) return 0;
+    std::vector<uint8_t> bytes = protocol::encodeRecord(numbering_.record(app, seconds(nowMs)));
+    if (bytes.empty()) return 0;
+    AppOut out;
+    out.id = nextId_++;
+    appsOut_.push_back(out);
+    queued_.push_back({out.id, std::move(bytes)});
+    if (!paused_ && cutting_ == Cutting::None && canCut() && traffic_ != nullptr && traffic_->busy(peer_)
+        && account_.waiting() > CUT_FOR_CHAT_BYTES)
+        startCut(nowMs);
+    if (!paused_ && cutting_ == Cutting::None) writeQueued(nowMs);
+    return out.id;
+}
+
+std::vector<SessionChat::AppProgress> SessionChat::takeAppProgress()
+{
+    std::vector<AppProgress> out;
+    out.swap(appProgress_);
+    return out;
+}
+
+std::vector<protocol::Record> SessionChat::takeApps()
+{
+    std::vector<protocol::Record> out;
+    out.swap(appsHeard_);
+    return out;
+}
+
+uint64_t SessionChat::addNote(const std::string& from, const std::string& text, const std::string& appName,
+                              bool ours, uint64_t nowMs, uint16_t app, uint32_t appTime, std::vector<uint8_t> appData)
+{
+    Message m;
+    m.id = nextId_++;
+    m.kind = Message::Kind::Note;
+    m.ours = ours;
+    m.from = from;
+    m.text = text;
+    m.appName = appName;
+    m.app = app;
+    m.appTime = appTime;
+    m.appData = std::move(appData);
+    m.atMs = nowMs;
+    m.time = seconds(nowMs);
+    messages_.push_back(std::move(m));
+    uint64_t id = messages_.back().id;
+    trim();
+    changed();
+    return id;
+}
+
+bool SessionChat::setNote(uint64_t id, const std::string& text)
+{
+    for (Message& m : messages_)
+    {
+        if (m.id != id) continue;
+        if (m.kind != Message::Kind::Note) return false;
+        m.text = text;
+        changed();
+        return true;
+    }
+    return false;
+}
+
 void SessionChat::setPaused(bool paused, uint64_t nowMs)
 {
     paused_ = paused;
@@ -335,6 +400,12 @@ void SessionChat::writeQueued(uint64_t nowMs)
             m.state = State::Sent;
             m.streamEnd = account_.written() + out_.size();
             logState(m);
+        }
+        for (AppOut& a : appsOut_)
+        {
+            if (a.id != q.first) continue;
+            a.written = true;
+            a.streamEnd = account_.written() + out_.size();
         }
     }
     if (!queued_.empty()) changed();
@@ -448,6 +519,10 @@ std::vector<uint8_t> SessionChat::takeDataOutput(uint64_t nowMs)
             for (Message& m : messages_)
             {
                 if (m.id == messages[i].second) m.streamEnd = span.end;
+            }
+            for (AppOut& a : appsOut_)
+            {
+                if (a.id == messages[i].second) a.streamEnd = span.end;
             }
         }
         at = to;
@@ -709,6 +784,10 @@ void SessionChat::onRecord(const protocol::Record& record, uint64_t nowMs)
     {
         onReaction(record, *reaction);
     }
+    else if (record.as<protocol::App>() != nullptr)
+    {
+        appsHeard_.push_back(record);
+    }
     else if (record.as<protocol::Ack>() == nullptr && traffic_ != nullptr)
     {
         traffic_->onRecord(peer_, record, nowMs);
@@ -732,6 +811,23 @@ void SessionChat::settle()
             logState(m);
             changed();
         }
+    }
+    // Plugins' App records: read by the host, then acknowledged there.
+    uint64_t read = std::max(account_.read(), acked);
+    for (auto it = appsOut_.begin(); it != appsOut_.end();)
+    {
+        if (it->written && !it->transmitted && it->streamEnd <= read)
+        {
+            it->transmitted = true;
+            appProgress_.push_back({it->id, AppProgress::What::Transmitted});
+        }
+        if (it->transmitted && it->streamEnd <= acked)
+        {
+            appProgress_.push_back({it->id, AppProgress::What::Delivered});
+            it = appsOut_.erase(it);
+            continue;
+        }
+        ++it;
     }
     sent_.acknowledged(acked);
     if (traffic_ != nullptr && connectedMs_ != 0) traffic_->acknowledged(peer_, acked);
@@ -912,6 +1008,7 @@ void SessionChat::begin(const std::string& peer, bool incoming, int bandwidth, u
     out_.clear();
     queued_.clear();
     reactionsHeld_.clear();
+    appsOut_.clear();
     endCut();
     cuts_ = 0;
     cutBytes_ = 0;
@@ -937,6 +1034,8 @@ void SessionChat::begin(const std::string& peer, bool incoming, int bandwidth, u
     hello.acceptsSessions = settings_.acceptsSessions;
     hello.locator = settings_.locator;
     hello.software = settings_.software;
+    hello.apps = settings_.apps;
+    if (hello.apps.size() > protocol::MAX_HELLO_APPS) hello.apps.resize(protocol::MAX_HELLO_APPS);
     write(protocol::streamOpening(numbering_.record(hello, seconds(nowMs))), nowMs);
 
     // Late bytes of the last session made the reader give up: start clean.
@@ -957,6 +1056,7 @@ void SessionChat::finish(Ending ending, uint64_t nowMs)
     }
     queued_.clear();
     reactionsHeld_.clear();
+    appsOut_.clear();
     if (wasUp && traffic_ != nullptr) traffic_->ended(peer_, nowMs);
     // The log's end mark waits out the afterglow, for the last words in it.
     if (wasUp && log_ != nullptr) logEndMs_ = std::max<uint64_t>(nowMs, 1);
@@ -1007,15 +1107,68 @@ void SessionChat::showHistory(const std::string& peer)
 {
     endLog();
     messages_.clear();
+    pages_ = history::Pages<Message>();
     if (log_ != nullptr)
     {
-        for (Message& m : log_->load(peer, MAX_MESSAGES))
+        pages_ = log_->history(peer);
+        std::vector<Message> page = pages_.older(HISTORY_PAGE);
+        keepUnder(page);
+        for (Message& m : page)
         {
             m.id = nextId_++;
             messages_.push_back(std::move(m));
         }
     }
     changed();
+}
+
+void SessionChat::keepUnder(std::vector<Message>& page)
+{
+    // A rule is never the tab's first row: one heading the page goes back,
+    // to end the page before it.
+    size_t rules = 0;
+    while (rules < page.size() && page[rules].kind == Message::Kind::Rule) rules++;
+    if (rules == 0) return;
+    pages_.giveBack(std::vector<Message>(page.begin(), page.begin() + (std::ptrdiff_t)rules));
+    page.erase(page.begin(), page.begin() + (std::ptrdiff_t)rules);
+}
+
+size_t SessionChat::loadOlder()
+{
+    if (log_ == nullptr) return 0;
+    std::vector<Message> page = pages_.older(HISTORY_PAGE);
+    keepUnder(page);
+    for (auto it = page.rbegin(); it != page.rend(); ++it)
+    {
+        it->id = nextId_++;
+        messages_.push_front(std::move(*it));
+    }
+    if (!page.empty()) changed();
+    return page.size();
+}
+
+size_t SessionChat::loadThrough(const std::function<bool(const Message&)>& match)
+{
+    for (size_t i = messages_.size(); i-- > 0;)
+        if (match(messages_[i])) return i;
+    for (;;)
+    {
+        holdHistory(true);
+        size_t came = loadOlder();
+        if (came == 0) return NOT_FOUND;
+        for (size_t i = came; i-- > 0;)
+            if (match(messages_[i])) return i;
+    }
+}
+
+void SessionChat::holdHistory(bool hold)
+{
+    if (hold == holdingHistory_) return;
+    holdingHistory_ = hold;
+    if (hold) return;
+    size_t before = messages_.size();
+    trim();
+    if (messages_.size() != before) changed();
 }
 
 void SessionChat::logState(const Message& m)
@@ -1106,7 +1259,19 @@ const Message* SessionChat::find(uint64_t id) const
 
 void SessionChat::trim()
 {
-    while (messages_.size() > MAX_MESSAGES) messages_.pop_front();
+    // The oldest go back to the log's pages, to come again when scrolled
+    // up to; a rule left first goes with them.
+    std::vector<Message> dropped;
+    while ((!holdingHistory_ && messages_.size() > MAX_MESSAGES)
+           || (!dropped.empty() && !messages_.empty() && messages_.front().kind == Message::Kind::Rule))
+    {
+        Message m = std::move(messages_.front());
+        messages_.pop_front();
+        m.past = true;
+        // Notes aren't kept: scrolled back up to, they aren't there.
+        if (m.kind != Message::Kind::Note) dropped.push_back(std::move(m));
+    }
+    if (log_ != nullptr && !dropped.empty()) pages_.giveBack(std::move(dropped));
 }
 
 SessionChat::Strip SessionChat::strip(uint64_t nowMs, long utcOffsetS) const

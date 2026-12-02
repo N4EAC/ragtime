@@ -30,8 +30,11 @@ public:
         // wxSocket wants initialising on the main thread before any socket.
         wxSocketBase::Initialize();
         // Light or dark, as the operator last picked (the desktop's until then).
+        // Before the first window: on Windows, wx's dark mode is off unless
+        // asked for, so System is asked for too.
         int theme = loadInt(keys::THEME, (int)ThemeChoice::System);
-        if (theme == (int)ThemeChoice::Light || theme == (int)ThemeChoice::Dark) applyTheme((ThemeChoice)theme);
+        if (theme < (int)ThemeChoice::System || theme > (int)ThemeChoice::Dark) theme = (int)ThemeChoice::System;
+        applyTheme((ThemeChoice)theme);
         auto* frame = new MainFrame();
         frame->Show();
 #ifdef __WXOSX__
@@ -55,6 +58,9 @@ public:
         parser.AddOption("", "config", "keep settings in this file instead of the usual place "
                                        "(two Ragtimes on one computer, a test bench)",
                          wxCMD_LINE_VAL_STRING);
+        parser.AddOption("", "plugin", "run the plugin in this folder, on for this run (docs/PLUGINS.md); "
+                                       "may be given more than once",
+                         wxCMD_LINE_VAL_STRING);
         parser.AddSwitch("", "version", "print the version and quit");
     }
 
@@ -71,6 +77,12 @@ public:
             setConfigPath(std::string(path.utf8_str()));
             delete wxConfigBase::Set(new wxFileConfig("Ragtime", wxEmptyString, path, wxEmptyString,
                                                       wxCONFIG_USE_LOCAL_FILE));
+        }
+        // Each --plugin, in the order given.
+        for (const wxCmdLineArg& arg : parser.GetArguments())
+        {
+            if (arg.GetKind() == wxCMD_LINE_OPTION && arg.GetLongName() == "plugin")
+                addDevPlugin(std::string(arg.GetStrVal().utf8_str()));
         }
         return wxApp::OnCmdLineParsed(parser);
     }

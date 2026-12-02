@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — 2026-12-02
+
+- Integrate Ragtime upstream `8e33a5c`: plugins, spelling, idle CPU improvements,
+  updated Hand-window scheduling and plain KISS support.
+- Update sotto to `da438c7`, replacing Codec2 with its MIT core and BSD kissFFT.
+- Preserve manual CAT entry, frequency presets, Clear, history search, logs,
+  branding, startup animation and the separate macOS app settings.
+- Keep About under Help with build date and component revisions.
+- Validate the external-host connection against Data2G 0.6.0; no modem is bundled.
+- Include the persistent paged-history Clear fixes from the bundled edition.
+
 ## 0.4.0 macOS edition beta 2 — 2026-11-24
 
 - Verify current Ragtime `00ac994` and sotto `e707134`; neither has new commits.

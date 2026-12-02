@@ -17,6 +17,7 @@ add_library(ragtime_core STATIC
     src/files/Sha256.cpp
     src/link/Data2GLink.cpp
     src/link/HostLink.cpp
+    src/link/PlainKiss.cpp
     src/link/Reconnect.cpp
     src/protocol/Fields.cpp
     src/protocol/Hands.cpp
@@ -24,16 +25,31 @@ add_library(ragtime_core STATIC
     src/protocol/Records.cpp
     src/protocol/Stream.cpp
     src/text/HamText.cpp
+    # JSON, for the gearbox thresholds and the plugins' JSON-RPC.
+    src/json/Json.cpp
+    # Plugins (docs/PLUGINS.md): their JSON-RPC, manifests, menus, and the
+    # outbox with its send states and airtime budget.
+    src/plugin/Base64.cpp
+    src/plugin/Install.cpp
+    src/plugin/Link.cpp
+    src/plugin/Manifest.cpp
+    src/plugin/Menu.cpp
+    src/plugin/Outbox.cpp
+    src/plugin/Room.cpp
+    src/plugin/Rpc.cpp
+    src/plugin/Tab.cpp
+    src/plugin/Switchboard.cpp
+    src/text/Spelling.cpp
     # Package C: Globus, the globe (projection, Natural Earth tables, light).
     src/globus/Globe.cpp
     src/globus/Sun.cpp
     # Package D (gearbox model): src/gearbox/.
     src/gearbox/Gearbox.cpp
-    src/gearbox/Json.cpp
     src/gearbox/Submodes.cpp
     # Package E: the station list and the Broadcast tab's engine.
     src/broadcast/BroadcastChat.cpp
     src/broadcast/BroadcastLog.cpp
+    src/history/History.cpp
     src/broadcast/Stations.cpp
     src/broadcast/WatchList.cpp
     # Package H: broadcast files, seals and repair.
@@ -45,6 +61,8 @@ add_library(ragtime_core STATIC
     src/session/SessionChat.cpp
     src/session/StreamLog.cpp
     src/session/SessionLog.cpp
+    # Searching the Broadcast and session logs (the Search tab, Ctrl+F).
+    src/search/HistorySearch.cpp
     # The radio's dial from rigctld (read only), the US data segments, and
     # the path log: src/radio/.
     src/radio/Bands.cpp

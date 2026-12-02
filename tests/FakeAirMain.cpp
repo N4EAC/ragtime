@@ -9,8 +9,9 @@
 //
 //   ragtime_fake_air [--bots N] [--airtime MS] [--call CALL] [--fade] [--rate BPS]
 //                    [--loss PCT] [--files] [--voice] [--voice-file FILE.sot] [--no-snr] [--no-cut]
-//                    [--no-reasons] [--no-hands] [--lose-headers PCT]
-//                    [--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-swr X] [--rig-noise DB]]
+//                    [--no-reasons] [--no-hands] [--lose-headers PCT] [--app-bot tictactoe|telautograph] [--plain-kiss [BYTES]]
+//                    [--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-yaesu] [--rig-swr X]
+//                     [--rig-noise DB]]
 //   ragtime_fake_air --replay FILE|FOLDER... [--from TIME] [--speed X]
 //
 // --call CALL has the first bot that takes sessions call CALL half a
@@ -53,6 +54,12 @@
 // Hand to every roll call they hear, yours included (docs/PROTOCOL.md,
 // "Roll calls"); two Hands in one channel collide.
 //
+// --plain-kiss plays a KISS modem that isn't Data2G, as Mercury is, on
+// every host (tests/FakeHost.h): no groups, no Hands, no SNRs, its frames
+// BYTES long (126 by default, Mercury's DATAC3), so Ragtime broadcasts
+// KISS without extensions on port 0 (docs/PROTOCOL.md, "KISS without
+// extensions"). The bots' links learn it as Ragtime does.
+//
 // --rig PORT plays a rigctld on that port (pick another than 4532 where a
 // real one runs): it answers "\chk_vfo" with 0, "f" with the dial,
 // 14.105 MHz or --dial HZ, and the meters "+l ALC", "+l SWR" and
@@ -72,8 +79,30 @@
 // prints anything else it is sent (Ragtime should only ever ask those).
 // --rig-vfo plays one started with --vfo: \chk_vfo is 1, and it answers
 // "f currVFO" and "+l currVFO ALC", but not a bare "f".
+// --rig-yaesu plays a Yaesu (an FT-891, say): no PBT and no NOTCHF_RAW,
+// the notch's centre in Hz instead, "+l NOTCHF" (1500 at first), set with
+// "L NOTCHF 1200"; IF SHIFT, "+l IF" (0 at first), set with "L IF 200"
+// (+-1200 Hz in 20 Hz steps); widths rounded up to an FT-891's steps,
+// so "M USB 1000" reads back as 1100; and the notch's width as an FTX-1
+// gives it, the extra parameter "+p DSP_IF_NOTCH_W" (1 at first, 0 or
+// 1), set with "P DSP_IF_NOTCH_W 0" (no VFO named, even with --rig-vfo).
 // --dial-hop moves the dial to 14.250 MHz, outside the US data segments,
 // for one minute in every three, so receive only shows.
+//
+// --app-bot tictactoe has the first bot that takes sessions play
+// tic-tac-toe, the example plugin's game (app 4, tests/TicTacToe.h), with
+// anyone who invites it, on D2G or in a ragchew: its Hello lists app 4,
+// it answers each move a few seconds later, and answers again a move it
+// hears twice. --app-bot telautograph has it draw a little on Telautograph
+// boards (app 3, tests/TelautographBot.h): shown a board, on D2G or in a
+// ragchew, it signs it with a face a few seconds later and ticks what its
+// owner draws after (at most every 45 s, eight times); in a ragchew it
+// swaps summaries and sends what the other side lacks; and 90 s in it
+// opens a board of its own on D2G and adds a squiggle every 3 minutes, six
+// times, and sends what a station asking for that board lacks (a
+// Request) as copies. A minute after its last batch on an unsealed board
+// on D2G it sends a tally, and a tally naming batches it lacks has it ask
+// the board's owner for them. The two can be given together.
 //
 // --replay plays a flight recording's host side back on host A's ports,
 // instead of the air and its bots (tests/ReplayHost.h,
@@ -99,11 +128,15 @@
 #include <fstream>
 #include <functional>
 #include <locale>
+#include <map>
 #include <memory>
+#include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -115,6 +148,8 @@
 
 #include "FakeHost.h"
 #include "ReplayHost.h"
+#include "TelautographBot.h"
+#include "TicTacToe.h"
 #include "ragtime/broadcast/BroadcastChat.h"
 #include "ragtime/broadcast/BroadcastFiles.h"
 #include "ragtime/broadcast/Seals.h"
@@ -182,15 +217,17 @@ void readSome(int fd, std::vector<uint8_t>& out)
 // A rigctld that knows the questions Ragtime asks: "\chk_vfo", "f", the
 // dial frequency ("f currVFO" when it plays --vfo), the levels and "+m";
 // and takes the Ear's filter settings, "M", "L PBT_IN", "L PBT_OUT",
-// "U MN" and "L NOTCHF_RAW", and a tune, "F".
+// "U MN" and "L NOTCHF_RAW" ("L NOTCHF" as a Yaesu), and a tune, "F".
 class FakeRig
 {
 public:
     // drive: the TX level of the host that keys this rig, dB.
-    FakeRig(int port, uint64_t dialHz, bool hop, bool vfo, double swr, int noise, std::function<double()> drive)
+    FakeRig(int port, uint64_t dialHz, bool hop, bool vfo, bool yaesu, double swr, int noise,
+            std::function<double()> drive)
         : dialHz_(dialHz)
         , hop_(hop)
         , vfo_(vfo)
+        , yaesu_(yaesu)
         , swr_(swr)
         , noise_(noise)
         , drive_(std::move(drive))
@@ -247,14 +284,24 @@ public:
                         std::snprintf(value, sizeof value, "%.6f\n", swr_);
                     else if (level == "RFPOWER_METER_WATTS")
                         std::snprintf(value, sizeof value, "%.6f\n", 38.0);
-                    else if (level == "PBT_IN" || level == "PBT_OUT")
+                    else if ((level == "PBT_IN" || level == "PBT_OUT") && !yaesu_)
                         std::snprintf(value, sizeof value, "%.6f\n", level == "PBT_IN" ? pbtIn_ : pbtOut_);
-                    else if (level == "NOTCHF_RAW")
+                    else if (level == "NOTCHF_RAW" && !yaesu_)
                         std::snprintf(value, sizeof value, "%.6f\n", notchRaw_);
+                    else if (level == "NOTCHF" && yaesu_)
+                        std::snprintf(value, sizeof value, "%d\n", notchHz_);
+                    else if (level == "IF" && yaesu_)
+                        std::snprintf(value, sizeof value, "%d\n", ifShift_);
                     else if (level == "STRENGTH")
                         std::snprintf(value, sizeof value, "%d\n",
                                       ++strengths_ % 6 == 0 ? -10 : noise_ + (int)(nowMs / 5000 % 4));
                     answer = head + (value[0] != 0 ? std::string(value) + "RPRT 0\n" : std::string("RPRT -11\n"));
+                }
+                else if (line == "+p DSP_IF_NOTCH_W")
+                {
+                    // A parameter names no VFO.
+                    answer = "get_parm: DSP_IF_NOTCH_W\n" +
+                             (yaesu_ ? std::to_string(notchWidth_) + "\nRPRT 0\n" : std::string("RPRT -1\n"));
                 }
                 else if (line == (vfo_ ? "+u currVFO MN" : "+u MN"))
                 {
@@ -298,6 +345,21 @@ private:
         std::string partial;
     };
 
+    // An FT-891's widths, a width rounded up to the next, as Hamlib sets it.
+    static int yaesuWidth(const std::string& mode, int width)
+    {
+        static const int ssb[] = {200,  400,  600,  850,  1100, 1350, 1500, 1650, 1800, 1950, 2100,
+                                  2200, 2300, 2400, 2500, 2600, 2700, 2800, 2900, 3000, 3200};
+        static const int data[] = {50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 800, 1200, 1400, 1700, 2000,
+                                   2400, 3000};
+        const bool sideband = mode == "USB" || mode == "LSB";
+        const int* steps = sideband ? ssb : data;
+        const size_t n = sideband ? sizeof ssb / sizeof ssb[0] : sizeof data / sizeof data[0];
+        for (size_t i = 0; i < n; i++)
+            if (width <= steps[i]) return steps[i];
+        return steps[n - 1];
+    }
+
     // "M USB 1800", "L PBT_IN 0.6510", "F 7066000" (with currVFO for
     // --vfo): taken.
     bool filterSetting(const std::string& line)
@@ -306,6 +368,15 @@ private:
         in.imbue(std::locale::classic());
         std::string command, vfo;
         in >> command;
+        if (command == "P")
+        {
+            // The notch's width, as an FTX-1's: a parameter, no VFO.
+            std::string parm;
+            int step = -1;
+            if (!yaesu_ || !(in >> parm >> step) || parm != "DSP_IF_NOTCH_W" || step < 0 || step > 1) return false;
+            notchWidth_ = step;
+            return true;
+        }
         if (vfo_ && !(in >> vfo && vfo == "currVFO")) return false;
         if (command == "F")
         {
@@ -320,18 +391,31 @@ private:
             int width = 0;
             if (!(in >> mode >> width) || width <= 0) return false;
             mode_ = mode;
-            width_ = width;
+            width_ = yaesu_ ? yaesuWidth(mode, width) : width;
             return true;
         }
         std::string level;
         double v = 0;
-        if ((command != "L" && command != "U") || !(in >> level >> v) || v < 0 || v > 1) return false;
+        if ((command != "L" && command != "U") || !(in >> level >> v) || (v < 0 && level != "IF")) return false;
+        if (level == "IF" && yaesu_ && command == "L")
+        {
+            ifShift_ = std::max(-1200, std::min(1200, (int)std::lround(v / 20) * 20));
+            return true;
+        }
+        if (level == "NOTCHF" && yaesu_ && command == "L")
+        {
+            // A Yaesu's 10 Hz steps, 10 to 3200 Hz.
+            notchHz_ = std::max(10, std::min(3200, (int)std::lround(v / 10) * 10));
+            return true;
+        }
+        if (v > 1) return false;
         if (command == "U")
         {
             if (level != "MN") return false;
             notchOn_ = v != 0;
             return true;
         }
+        if (yaesu_) return false;
         if (level == "PBT_IN") pbtIn_ = v;
         else if (level == "PBT_OUT") pbtOut_ = v;
         else if (level == "NOTCHF_RAW") notchRaw_ = v;
@@ -345,10 +429,14 @@ private:
     double pbtOut_ = 0.5;
     bool notchOn_ = false;
     double notchRaw_ = 0.5;
+    int notchHz_ = 1500;
+    int ifShift_ = 0;
+    int notchWidth_ = 1;
     int listener_ = -1;
     uint64_t dialHz_;
     bool hop_;
     bool vfo_;
+    bool yaesu_;
     double swr_;
     int noise_;
     std::function<double()> drive_;
@@ -485,6 +573,26 @@ std::string writeVoiceClip(const char* call, int number, std::mt19937& random)
 // fake host, over real sockets.
 struct Bot
 {
+    // --app-bot tictactoe: a game with one station.
+    struct Game
+    {
+        uint16_t number = 0;
+        std::vector<uint8_t> cells;     // as we last sent them
+    };
+    // --app-bot telautograph: a board it holds.
+    struct DrawnBoard
+    {
+        telautograph::Held held;
+        std::string inviter;
+        bool signed_ = false;
+        int marks = 0;
+        uint64_t lastMarkMs = 0;
+        uint16_t nextOwn = 1;
+        bool sealed = false;            // a batch on it came sealed: ours go sealed too
+        uint64_t tallyAtMs = 0;         // our tally due, a minute after our last batch
+        uint64_t askedMs = 0;           // when we last asked its owner for it
+    };
+
     Bot(FakeAir& air, const Profile& p, int airtimeMs, uint64_t startMs, std::mt19937& random)
         : host(air), link({p.call, p.sessions, false, link::HostLink::RAGCHEW_IDLE_TIMEOUT_S}), chat(link), seals(link, chat), broadcasts(link, chat, seals),
           session(link), traffic(files, history), profile(p), random(random)
@@ -645,6 +753,309 @@ struct Bot
         if (broadcasts.send(files::utf8FromPath(path), "", now, error) == 0) std::fprintf(stderr, "%s: %s\n", profile.call, error.c_str());
     }
 
+    // The plugins' apps it runs, for its Hellos.
+    void runs(uint16_t app)
+    {
+        broadcast::BroadcastChat::Settings s = chat.settings();
+        s.apps.push_back(app);
+        chat.setSettings(s, 0);
+        session::SessionChat::Settings ss = session.settings();
+        ss.apps.push_back(app);
+        session.setSettings(ss);
+        // Its sealed records are mended here.
+        seals.setAppsWanted(s.apps);
+    }
+
+    // --app-bot tictactoe: plays the invited's X, and answers each move.
+    void playTicTacToe()
+    {
+        ticTacToe = true;
+        runs(tictactoe::APP);
+    }
+
+    // --app-bot telautograph: draws a little on boards.
+    void drawOnBoards(uint64_t ownBoardAtMs)
+    {
+        drawing = true;
+        ownBoardMs = ownBoardAtMs;
+        runs(telautograph::APP);
+    }
+
+    void heardBoard(bool inSession, const std::string& from, uint32_t time, const protocol::App& app, uint64_t now)
+    {
+        if (!drawing || app.app != telautograph::APP) return;
+        telautograph::Head h;
+        size_t at = 0;
+        if (!telautograph::readHead(app.data, h, at)) return;
+        if (h.type == telautograph::COPIES)
+        {
+            for (const auto& c : telautograph::Held::readCopies(app.data))
+            {
+                telautograph::Head bh;
+                size_t bat = 0;
+                if (telautograph::readHead(std::get<2>(c), bh, bat))
+                    boards[{bh.owner, bh.board}].held.add(std::get<0>(c), std::get<1>(c), std::get<2>(c));
+            }
+            return;
+        }
+        const auto key = std::make_pair(h.owner, h.board);
+        DrawnBoard& b = boards[key];
+        if (h.type == telautograph::BATCH)
+        {
+            b.held.add(from, time, app.data);
+            if (app.sealed) b.sealed = true;
+            b.tallyAtMs = 0;                // another drew last: its tally, not ours
+            // What the station that showed us the board draws: a tick.
+            std::optional<std::pair<int, int>> p = telautograph::firstPoint(app.data);
+            if (p && b.inviter == from && b.marks < 8 && now >= b.lastMarkMs + 45000)
+            {
+                telautograph::Batch out(h.owner, h.board, ownNumber(b));
+                telautograph::tick(out, p->first, p->second, 3);
+                b.marks++;
+                b.lastMarkMs = now;
+                draw(inSession, from, out, "", now + 4000, b.sealed);
+            }
+        }
+        else if (h.type == telautograph::INVITE && (app.to == profile.call || (inSession && app.to.empty())))
+        {
+            b.inviter = from;
+            if (b.signed_) return;
+            b.signed_ = true;
+            b.lastMarkMs = now;
+            telautograph::Batch out(h.owner, h.board, ownNumber(b));
+            int x = 120 + (int)(random() % 760), y = 120 + (int)(random() % 500);
+            telautograph::face(out, x, y, 2);
+            out.text(2, 0, {x - 50, y + 50}, std::string("73 de ") + profile.call);
+            draw(inSession, from, out, "", now + 5000, b.sealed);
+        }
+        else if (h.type == telautograph::REQUEST && !inSession && h.owner == profile.call && app.to == profile.call)
+        {
+            // A late joiner asks for our board: what it lacks, again, as
+            // copies on D2G (an operator would be asked first).
+            std::set<std::pair<std::string, uint16_t>> theirs;
+            if (!telautograph::Held::readHave(app.data, at, theirs)) return;
+            std::string notice = std::string("sends ") + from + " the board " + profile.call + "'s doodles";
+            bool any = false;
+            for (std::vector<uint8_t>& rec : b.held.copiesFor(theirs, 225))
+            {
+                boardRecord(false, from, std::move(rec), now + 3000, notice, b.sealed);
+                notice.clear();
+                any = true;
+            }
+            // A tally after them says they are all (sealed boards need none).
+            if (any && !b.sealed) boardRecord(false, "", b.held.tally(h.owner, h.board), now + 3000);
+        }
+        else if (h.type == telautograph::TALLY && !inSession)
+        {
+            uint16_t stamp = 0;
+            std::map<std::string, uint16_t> named;
+            if (!telautograph::Held::readTally(app.data, at, stamp, named)) return;
+            bool behind = false;
+            for (const auto& t : b.held.tops())
+            {
+                auto it = named.find(t.first);
+                if (it == named.end() || it->second < t.second) behind = true;
+            }
+            if (!behind) b.tallyAtMs = 0;   // it says all ours would
+            // It names batches we lack: we ask the owner for them, as
+            // Telautograph does by itself, after a few seconds.
+            if (h.owner != profile.call && b.held.lacking(named) > 0 && (b.askedMs == 0 || now >= b.askedMs + 120000))
+            {
+                b.askedMs = now;
+                std::vector<uint8_t> request = b.held.have(h.owner, h.board);
+                request[0] = telautograph::REQUEST;
+                Answer a;
+                a.app.app = telautograph::APP;
+                a.app.to = h.owner;
+                a.app.notice = std::string("asks ") + h.owner + " for board " + h.owner + "/" + std::to_string(h.board);
+                a.app.data = std::move(request);
+                a.atMs = now + 5000 + (uint64_t)(random() % 20000);
+                answers.push_back(std::move(a));
+            }
+        }
+        else if (h.type == telautograph::HAVE && inSession)
+        {
+            std::set<std::pair<std::string, uint16_t>> theirs;
+            if (!telautograph::Held::readHave(app.data, at, theirs)) return;
+            for (std::vector<uint8_t>& rec : b.held.copiesFor(theirs, 2000)) boardRecord(true, from, std::move(rec), now + 1000);
+            if (haveSent.insert(key).second) boardRecord(true, from, b.held.have(h.owner, h.board), now + 1000);
+        }
+    }
+
+    // 90 s in, a board of its own on D2G; then a squiggle now and then.
+    void drawOwnBoard(uint64_t now)
+    {
+        if (!drawing || ownBoardMs == 0 || now < ownBoardMs || ownStrokes >= 6) return;
+        DrawnBoard& b = boards[{profile.call, 1}];
+        telautograph::Batch out(profile.call, 1, ownNumber(b));
+        if (ownStrokes == 0)
+        {
+            out.open(std::string(profile.call) + "'s doodles");
+            telautograph::face(out, 512, 300, 4);
+            out.text(0, 1, {380, 380}, "Draw here, anyone");
+        }
+        else
+        {
+            std::vector<std::pair<int, int>> squiggle;
+            int x = 80 + (int)(random() % 800), y = 450 + (int)(random() % 250);
+            for (int i = 0; i < 12; i++) squiggle.push_back({x + i * 8, y + ((i % 2) ? 12 : -12)});
+            out.stroke(ownStrokes % 8, 1, squiggle);
+        }
+        ownStrokes++;
+        ownBoardMs = now + 3 * 60 * 1000;
+        draw(false, "", out, ownStrokes == 1 ? std::string("opens the board \u201c") + profile.call + "'s doodles\u201d" : "", now);
+    }
+
+    // A minute after its last batch on an unsealed board on D2G, with
+    // nobody drawing since, the bot's tally.
+    void sendTallies(uint64_t now)
+    {
+        for (auto& [key, b] : boards)
+        {
+            if (b.tallyAtMs == 0 || now < b.tallyAtMs) continue;
+            b.tallyAtMs = 0;
+            if (!b.sealed) boardRecord(false, "", b.held.tally(key.first, key.second), now);
+        }
+    }
+
+    uint16_t ownNumber(DrawnBoard& b)
+    {
+        b.nextOwn = std::max(b.nextOwn, b.held.next(profile.call));
+        return b.nextOwn++;
+    }
+
+    void draw(bool inSession, const std::string& to, const telautograph::Batch& batch, const std::string& notice,
+              uint64_t atMs, bool sealed = false)
+    {
+        boardRecord(inSession, to, batch.bytes(), atMs, notice, sealed);
+    }
+
+    // On D2G a batch on a sealed board goes sealed (docs/PLUGINS.md,
+    // "Sealed sends"); in a ragchew nothing is.
+    void boardRecord(bool inSession, const std::string& to, std::vector<uint8_t> data, uint64_t atMs,
+                     const std::string& notice = "", bool sealed = false)
+    {
+        Answer a;
+        a.session = inSession;
+        a.app.app = telautograph::APP;
+        a.app.to = inSession ? to : "";
+        a.app.sealed = sealed && !inSession;
+        a.app.notice = notice;
+        a.app.data = std::move(data);
+        a.atMs = atMs;
+        a.partner = to;
+        answers.push_back(std::move(a));
+    }
+
+    void heardGame(bool inSession, const std::string& from, const protocol::App& app, uint64_t now)
+    {
+        // In a ragchew a message may leave out whom it is for.
+        if (!ticTacToe || app.app != tictactoe::APP) return;
+        if (app.to != profile.call && !(inSession && app.to.empty())) return;
+        tictactoe::Message m;
+        if (!tictactoe::decode(app.data, m)) return;
+        auto it = games.find(from);
+        if (m.what == tictactoe::QUIT)
+        {
+            if (it != games.end() && it->second.number == m.game) games.erase(it);
+            return;
+        }
+        if (m.what == tictactoe::INVITE)
+        {
+            // Asked again for a game it already answered: the answer again.
+            if (it != games.end() && it->second.number == m.game && it->second.cells.size() == 1)
+            {
+                answer(inSession, from, it->second, "", now);
+                return;
+            }
+            Game g;
+            g.number = m.game;
+            int c = tictactoe::choose(g.cells, random);
+            g.cells.push_back((uint8_t)c);
+            games[from] = g;
+            answer(inSession, from, games[from], "takes the X, plays " + tictactoe::cellName(c), now);
+            return;
+        }
+        if (it == games.end() || it->second.number != m.game) return;
+        Game& g = it->second;
+        // A move it answered already, heard again: its answer was lost.
+        if (m.cells.size() + 1 == g.cells.size()
+            && std::equal(m.cells.begin(), m.cells.end(), g.cells.begin()))
+        {
+            answer(inSession, from, g, "", now);
+            return;
+        }
+        if (m.cells.size() != g.cells.size() + 1 || !std::equal(g.cells.begin(), g.cells.end(), m.cells.begin()))
+            return;
+        g.cells = m.cells;
+        if (tictactoe::outcome(g.cells) != 0)
+        {
+            games.erase(it);
+            return;
+        }
+        int c = tictactoe::choose(g.cells, random);
+        g.cells.push_back((uint8_t)c);
+        int result = tictactoe::outcome(g.cells);
+        std::string notice = result == 1 ? "wins at tic-tac-toe" : result == 3 ? "draws at tic-tac-toe"
+                                                                          : "plays " + tictactoe::cellName(c);
+        answer(inSession, from, g, notice, now);
+    }
+
+    void answer(bool inSession, const std::string& to, const Game& g, const std::string& notice, uint64_t now)
+    {
+        tictactoe::Message m;
+        m.what = tictactoe::MOVES;
+        m.game = g.number;
+        m.cells = g.cells;
+        Answer a;
+        a.session = inSession;
+        a.app.app = tictactoe::APP;
+        a.app.to = to;
+        a.app.notice = notice;
+        a.app.data = tictactoe::encode(m);
+        a.atMs = now + 3000;
+        answers.push_back(std::move(a));
+    }
+
+    void sendAnswers(uint64_t now)
+    {
+        for (auto it = answers.begin(); it != answers.end();)
+        {
+            if (now < it->atMs)
+            {
+                ++it;
+                continue;
+            }
+            const std::string& partner = it->partner.empty() ? it->app.to : it->partner;
+            bool sessionUp = session.phase() == session::SessionChat::Phase::Connected && session.peer() == partner;
+            if (it->session && !sessionUp && it->app.app == telautograph::APP)
+            {
+                it = answers.erase(it);     // a catch-up for a ragchew that ended
+                continue;
+            }
+            if (it->session && sessionUp)
+                session.sendApp(it->app, now);
+            else if (link.groupOpen())
+                chat.sendApps({it->app}, "", now, it->app.app == telautograph::APP ? "Telautograph" : "Tic-tac-toe");
+            else
+            {
+                ++it;
+                continue;
+            }
+            // Its own batches are kept with the time their records carry.
+            telautograph::Head h;
+            size_t at = 0;
+            if (it->app.app == telautograph::APP && telautograph::readHead(it->app.data, h, at)
+                && h.type == telautograph::BATCH)
+            {
+                DrawnBoard& b = boards[{h.owner, h.board}];
+                b.held.add(profile.call, (uint32_t)(now / 1000), it->app.data);
+                if (!it->session) b.tallyAtMs = now + 60000;
+            }
+            it = answers.erase(it);
+        }
+    }
+
     void say(const std::string& text, uint64_t atMs)
     {
         sayText = text;
@@ -707,8 +1118,26 @@ struct Bot
                     replyTo = r.header.callsign;
                     replyMs = now + 4000;
                 }
+                // An App record mended from a seal's repairs counts as heard.
+                if (const protocol::App* app = r.as<protocol::App>(); app != nullptr && (i < heardFirst || app->sealed))
+                {
+                    heardGame(false, r.header.callsign, *app, now);
+                    heardBoard(false, r.header.callsign, r.header.time, *app, now);
+                }
             }
         }
+        for (const protocol::Record& r : session.takeApps())
+        {
+            if (const protocol::App* app = r.as<protocol::App>())
+            {
+                heardGame(true, r.header.callsign, *app, now);
+                heardBoard(true, r.header.callsign, r.header.time, *app, now);
+            }
+        }
+        if (session.phase() != session::SessionChat::Phase::Connected) haveSent.clear();
+        drawOwnBoard(now);
+        if (drawing) sendTallies(now);
+        sendAnswers(now);
 
         if (link.groupOpen() && now >= nextMs)
         {
@@ -791,6 +1220,23 @@ struct Bot
     uint64_t voiceMs = 0;
     uint64_t voiceReplyMs = 0;
     int voiced = 0;
+    // --app-bot tictactoe: its games, by the station played.
+    bool ticTacToe = false;
+    std::map<std::string, Game> games;
+    struct Answer
+    {
+        bool session = false;
+        protocol::App app;
+        uint64_t atMs = 0;
+        std::string partner;    // the ragchew it is for, when app.to leaves it out
+    };
+    std::vector<Answer> answers;
+
+    bool drawing = false;
+    std::map<std::pair<std::string, uint16_t>, DrawnBoard> boards;    // by (owner, number)
+    std::set<std::pair<std::string, uint16_t>> haveSent;    // in the ragchew up now
+    uint64_t ownBoardMs = 0;
+    int ownStrokes = 0;
 };
 
 int replay(const std::vector<std::string>& paths, ReplayHost::Options options)
@@ -843,6 +1289,7 @@ int main(int argc, char** argv)
     int bots = 4;
     int airtimeMs = 1500;
     std::string callWho;
+    std::vector<std::string> appBots;
     bool fades = false;
     int lossPct = 0;
     int headerLossPct = 0;
@@ -853,10 +1300,12 @@ int main(int argc, char** argv)
     bool cuts = true;
     bool reasons = true;
     bool hands = true;
+    int plainBytes = 0;     // --plain-kiss: a modem with no Data2G groups, frames this long
     int rigPort = 0;
     uint64_t dialHz = 14105000;
     bool dialHop = false;
     bool rigVfo = false;
+    bool rigYaesu = false;
     double rigSwr = 1.3;
     int rigNoise = -40;
     std::vector<std::string> replayPaths;
@@ -879,6 +1328,11 @@ int main(int argc, char** argv)
             headerLossPct = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--voice-file") == 0 && i + 1 < argc)
             voiceClip = argv[++i];
+        else if (std::strcmp(argv[i], "--app-bot") == 0 && i + 1 < argc
+                 && (std::strcmp(argv[i + 1], "tictactoe") == 0 || std::strcmp(argv[i + 1], "telautograph") == 0))
+        {
+            appBots.push_back(argv[++i]);
+        }
         else if (std::strcmp(argv[i], "--files") == 0)
             share = true;
         else if (std::strcmp(argv[i], "--voice") == 0)
@@ -891,6 +1345,11 @@ int main(int argc, char** argv)
             reasons = false;
         else if (std::strcmp(argv[i], "--no-hands") == 0)
             hands = false;
+        else if (std::strcmp(argv[i], "--plain-kiss") == 0)
+        {
+            plainBytes = 126;
+            if (i + 1 < argc && argv[i + 1][0] != '-') plainBytes = std::max(24, std::atoi(argv[++i]));
+        }
         else if (std::strcmp(argv[i], "--rig") == 0 && i + 1 < argc)
             rigPort = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--dial") == 0 && i + 1 < argc)
@@ -899,6 +1358,8 @@ int main(int argc, char** argv)
             dialHop = true;
         else if (std::strcmp(argv[i], "--rig-vfo") == 0)
             rigVfo = true;
+        else if (std::strcmp(argv[i], "--rig-yaesu") == 0)
+            rigYaesu = true;
         else if (std::strcmp(argv[i], "--rig-swr") == 0 && i + 1 < argc)
             rigSwr = std::atof(argv[++i]);
         else if (std::strcmp(argv[i], "--rig-noise") == 0 && i + 1 < argc)
@@ -916,8 +1377,9 @@ int main(int argc, char** argv)
         {
             std::fprintf(stderr, "usage: ragtime_fake_air [--bots N] [--airtime MS] [--call CALL] [--fade] "
                                  "[--rate BPS] [--loss PCT] [--files] [--voice] [--voice-file FILE.sot] "
-                                 "[--no-snr] [--no-cut] [--no-reasons] [--no-hands] [--lose-headers PCT] "
-                                 "[--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-swr X] [--rig-noise DB]]\n"
+                                 "[--no-snr] [--no-cut] [--no-reasons] [--no-hands] [--lose-headers PCT] [--app-bot tictactoe|telautograph] [--plain-kiss [BYTES]] "
+                                 "[--rig PORT [--dial HZ] [--dial-hop] [--rig-vfo] [--rig-yaesu] [--rig-swr X] "
+                                 "[--rig-noise DB]]\n"
                                  "       ragtime_fake_air --replay FILE|FOLDER... [--from 2026-10-25T16:20] "
                                  "[--speed X]\n");
             return 2;
@@ -938,7 +1400,7 @@ int main(int argc, char** argv)
     {
         a = std::make_unique<FakeHost>(air, 2, 8100, 8300);
         b = std::make_unique<FakeHost>(air, 2, 8110, 8310);
-        if (rigPort > 0) rig = std::make_unique<FakeRig>(rigPort, dialHz, dialHop, rigVfo, rigSwr, rigNoise,
+        if (rigPort > 0) rig = std::make_unique<FakeRig>(rigPort, dialHz, dialHop, rigVfo, rigYaesu, rigSwr, rigNoise,
                                                         [&a]() { return a->txPowerDb(); });
     }
     catch (const std::exception& e)
@@ -960,6 +1422,7 @@ int main(int argc, char** argv)
         h->setHands(hands);
         h->setHandMs((int)(link::HAND_SECONDS * 1000.0));
         h->setSignalDb(5.0, 2.0);
+        if (plainBytes > 0) h->setPlainKiss(plainBytes);
     }
 
     std::mt19937 random(12345);
@@ -978,6 +1441,7 @@ int main(int argc, char** argv)
         stations.back()->host.setReasons(reasons);
         stations.back()->host.setHands(hands);
         stations.back()->host.setSignalDb(SIGNAL_DB[(size_t)i % (sizeof(SIGNAL_DB) / sizeof(SIGNAL_DB[0]))], 2.0);
+        if (plainBytes > 0) stations.back()->host.setPlainKiss(plainBytes);
     }
     if (share && !stations.empty())
     {
@@ -990,6 +1454,24 @@ int main(int argc, char** argv)
         // 40 s in and every 4 minutes.
         for (auto& s : stations) s->voiceEveryMs = 4 * 60 * 1000;
         if (!stations.empty()) stations.back()->voiceMs = start + 40000;
+    }
+    for (const std::string& bot : appBots)
+    {
+        for (auto& s : stations)
+        {
+            if (!s->profile.sessions) continue;
+            if (bot == "tictactoe")
+            {
+                s->playTicTacToe();
+                std::printf("%s plays tic-tac-toe (app 4): invite it from a plugin.\n", s->profile.call);
+            }
+            else
+            {
+                s->drawOnBoards(start + 90000);
+                std::printf("%s draws on Telautograph boards (app 3): show it one.\n", s->profile.call);
+            }
+            break;
+        }
     }
     for (auto& s : stations)
     {
@@ -1005,7 +1487,8 @@ int main(int argc, char** argv)
                 "%d bot station%s on the air. Ctrl-C to stop.\n",
                 bots, bots == 1 ? "" : "s");
     if (rig)
-        std::printf("A rigctld%s on 127.0.0.1:%d, the dial at %llu Hz%s.\n", rigVfo ? " with --vfo" : "", rigPort,
+        std::printf("A rigctld%s%s on 127.0.0.1:%d, the dial at %llu Hz%s.\n", rigYaesu ? " playing a Yaesu" : "",
+                    rigVfo ? " with --vfo" : "", rigPort,
                     (unsigned long long)dialHz, dialHop ? " (14.250 MHz one minute in three)" : "");
     std::fflush(stdout);
     while (!stopping)

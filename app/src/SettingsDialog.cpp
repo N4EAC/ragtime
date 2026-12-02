@@ -27,6 +27,7 @@
 #include "Html.h"
 #include "ragtime/globus/Globe.h"
 #include "ragtime/link/HostLink.h"
+#include "ragtime/link/PlainKiss.h"
 #include "ragtime/protocol/Fields.h"
 #include "ragtime/radio/Bands.h"
 #include "ragtime/voice/MicCheck.h"
@@ -251,12 +252,8 @@ wxWindow* SettingsDialog::stationPage(wxNotebook* book, const StationPrefs& pref
 
     auto* broadcast = new wxStaticBoxSizer(wxVERTICAL, page, "Broadcast");
     box = broadcast->GetStaticBox();
-    sealChat_ = new wxCheckBox(box, wxID_ANY, "Seal my broadcast messages");
-    sealChat_->SetValue(prefs.sealChat);
-    sealChat_->SetToolTip("A minute after you stop sending, a seal goes out listing your messages, so a station "
-                          "that missed one can ask for it again. It is a transmission of its own: 10 to 60 s "
-                          "of airtime on a poor link. Files you broadcast are always sealed.");
-    broadcast->Add(sealChat_, 0, wxALL, 6);
+    // "Seal my broadcast messages" is on the Settings menu (Jeff, 2026-12-01).
+    sealChat_ = prefs.sealChat;
     answerRollCalls_ = new wxCheckBox(box, wxID_ANY, "Check in by Hand when a station calls the roll");
     answerRollCalls_->SetValue(prefs.answerRollCalls);
     answerRollCalls_->SetToolTip("A station's check-in calls the roll: every Ragtime that hears it answers with a Hand, "
@@ -406,6 +403,30 @@ wxWindow* SettingsDialog::softTncPage(wxNotebook* book, const StationPrefs& pref
     txRow->Add(txNote, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
     hostGrid->Add(new wxStaticText(box, wxID_ANY, "TX level"), 0, wxALIGN_CENTER_VERTICAL);
     hostGrid->Add(txRow, 0);
+    // A KISS modem that isn't Data2G (Mercury, say) has no groups: Ragtime
+    // then broadcasts KISS without extensions on port 0, cut to the modem's
+    // frame.
+    plainBytes_ = new wxSpinCtrl(box, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS,
+                                 link::PLAIN_FRAME_BYTES_MIN, link::PLAIN_FRAME_BYTES_MAX, prefs.plainFrameBytes);
+    plainSeconds_ = new wxSpinCtrlDouble(box, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS,
+                                         link::PLAIN_FRAME_SECONDS_MIN, link::PLAIN_FRAME_SECONDS_MAX,
+                                         prefs.plainFrameSeconds, 0.5);
+    plainSeconds_->SetDigits(1);
+    const char* plainTip =
+        "Only for a KISS modem that isn't Data2G, such as Mercury: one with no D2G groups (it answers BCAST OPEN "
+        "with WRONG). Ragtime then broadcasts KISS without extensions on its port 0, each message cut into frames of at most "
+        "this many bytes, and reckons each frame's airtime as these seconds. The frame must fit the modem's: "
+        "Mercury cuts a longer one short and it is lost. 120 bytes and 4 s fit Mercury's DATAC3. There are no "
+        "Hands, gearshift or SNRs there, and only Ragtimes on the same kind of modem hear you.";
+    plainBytes_->SetToolTip(plainTip);
+    plainSeconds_->SetToolTip(plainTip);
+    auto* plainRow = new wxBoxSizer(wxHORIZONTAL);
+    plainRow->Add(plainBytes_, 0, wxALIGN_CENTER_VERTICAL);
+    plainRow->Add(new wxStaticText(box, wxID_ANY, "bytes a frame,"), 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 6);
+    plainRow->Add(plainSeconds_, 0, wxALIGN_CENTER_VERTICAL);
+    plainRow->Add(new wxStaticText(box, wxID_ANY, "s each"), 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+    hostGrid->Add(new wxStaticText(box, wxID_ANY, "KISS without extensions"), 0, wxALIGN_CENTER_VERTICAL);
+    hostGrid->Add(plainRow, 0);
     host->Add(hostGrid, 0, wxEXPAND | wxALL, 6);
 
     host_->SetName("Soft TNC address");
@@ -1268,6 +1289,8 @@ StationPrefs SettingsDialog::prefs() const
     if (p.host.empty()) p.host = "127.0.0.1";
     p.kissPort = kissPort_->GetValue();
     p.commandPort = commandPort_->GetValue();
+    p.plainFrameBytes = plainBytes_->GetValue();
+    p.plainFrameSeconds = plainSeconds_->GetValue();
     p.receivedFolder = std::string(received_->GetPath().Strip(wxString::both).utf8_str());
     wxStringTokenizer words(autoAccept_->GetValue(), ", ;");
     while (words.HasMoreTokens())
@@ -1275,7 +1298,7 @@ StationPrefs SettingsDialog::prefs() const
         std::string call = protocol::normalCallsign(std::string(words.GetNextToken().utf8_str()));
         if (!call.empty()) p.autoAccept.push_back(call);
     }
-    p.sealChat = sealChat_->GetValue();
+    p.sealChat = sealChat_;
     p.answerRollCalls = answerRollCalls_->GetValue();
     p.notifyBroadcast = notifyBroadcast_->GetValue();
     p.picturesAsTheyCome = pictures_->GetValue();

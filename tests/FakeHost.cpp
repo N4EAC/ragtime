@@ -255,6 +255,17 @@ void FakeHost::serviceCommand()
     command_.in.clear();
 }
 
+void FakeHost::setPlainKiss(int frameBytes)
+{
+    plain_ = true;
+    plainFrameBytes_ = frameBytes;
+    hands_ = false;
+    cuts_ = false;
+    // Port 0 is always on the air.
+    groupPort_ = 0;
+    groupOpen_ = true;
+}
+
 void FakeHost::onCommand(const std::string& line)
 {
     commands_.push_back(line);
@@ -271,7 +282,16 @@ void FakeHost::onCommand(const std::string& line)
     std::vector<std::string> w = words(line);
     if (w.empty()) return;
     const std::string& verb = w[0];
-    if (verb == "MYCALL" && w.size() >= 2)
+    if (plain_ && (verb == "DATA2G" || verb == "BCAST" || verb == "HAND" || verb == "TIMEOUT" || verb == "TXPOWER"))
+    {
+        reply("WRONG");
+    }
+    else if (plain_ && verb == "MODES")
+    {
+        reply("MODE 1 DATAC3");
+        reply("OK");
+    }
+    else if (verb == "MYCALL" && w.size() >= 2)
     {
         call_ = w[1];
         reply("OK");
@@ -308,7 +328,7 @@ void FakeHost::onCommand(const std::string& line)
         char* end = nullptr;
         double v = std::strtod(w[1].c_str(), &end);
         bool ok = end != nullptr && *end == '\0' && std::isfinite(v)
-                  && (verb == "TIMEOUT" ? v > 0.0 : v >= -60.0 && v <= 20.0);
+                  && (verb == "TIMEOUT" ? v > 0.0 : v >= -60.0 && v <= 0.0);
         if (ok) value = v;
         reply(ok ? "OK" : "WRONG");
     }
@@ -550,6 +570,23 @@ void FakeHost::serviceKiss()
     kiss_.in.clear();
     for (KissFrame& f : frames)
     {
+        if (plain_)
+        {
+            // Mercury's KISS: 0x00 (AX.25) on port 0 is a message, cut to
+            // its frame; 0x02 is VARA's raw data, sent on the air too.
+            if (f.port != 0) continue;
+            if (f.command == KISS_PERSIST)
+            {
+                strayKeyings_++;
+                burst_.push_back({0, f.payload});
+            }
+            else if (f.command == KISS_DATA && !f.payload.empty())
+            {
+                if ((int)f.payload.size() > plainFrameBytes_) f.payload.resize((size_t)plainFrameBytes_);
+                burst_.push_back({0, f.payload});
+            }
+            continue;
+        }
         if (f.command == KISS_SETHARDWARE)
         {
             std::string text(f.payload.begin(), f.payload.end());
@@ -653,10 +690,10 @@ void FakeHost::sendBurst()
         return;
     }
     reply("PTT ON");
-    reply("MODE " + mode_);
+    if (!plain_) reply("MODE " + mode_);
     // The other hosts hear it coming in: BUSY while it lasts.
     for (FakeHost* h : air_.hosts_)
-        if (h != this && h->groupOpen_) h->reply("BUSY ON");
+        if (h != this && h->groupOpen_ && h->plain_ == plain_) h->reply("BUSY ON");
     onAir_ = std::move(burst);
     onAirUntilMs_ = nowMs() + airtimeMs_;
     if (airtimeMs_ <= 0) finishBurst();
@@ -669,8 +706,20 @@ void FakeHost::finishBurst()
     burst.swap(onAir_);
     for (FakeHost* h : air_.hosts_)
     {
-        if (h == this || !h->groupOpen_) continue;
+        if (h == this || !h->groupOpen_ || h->plain_ != plain_) continue;
         h->reply("BUSY OFF");
+        if (plain_)
+        {
+            // Each frame its own, lost or heard; nothing said about it.
+            for (const Tagged& t : burst)
+            {
+                if (h->loss_ > 0.0 && std::uniform_real_distribution<double>(0.0, 1.0)(h->lossRandom_) < h->loss_)
+                    h->framesLost_++;
+                else
+                    h->writeTo(h->kiss_, kissEncode(0, t.frame));
+            }
+            continue;
+        }
         std::vector<const Tagged*> heard;
         for (const Tagged& t : burst)
         {

@@ -7,6 +7,7 @@
 #include <wx/textctrl.h>
 
 #include "ragtime/text/HamText.h"
+#include "ragtime/text/Spelling.h"
 
 // The ham phrases text table 0 codes as one symbol each ("CQ CQ", " the",
 // "73", tools/ham_table/phrases.txt) get a faint green background in an entry
@@ -15,9 +16,12 @@
 //
 // utf8 is the line's text as sent and spans are byte spans of it. A GtkEntry
 // takes no wx text styles, so on GTK the spans go to it as Pango attributes;
-// elsewhere the line needs wxTE_RICH2 (PHRASE_ENTRY_STYLE).
+// elsewhere the line needs wxTE_RICH2 (PHRASE_ENTRY_STYLE). The words in
+// misspelled (Spelling::misspelled, byte spans too) get a wavy red
+// underline at the same time.
 void highlightPhrases(wxTextCtrl* entry, const std::string& utf8,
-                      const std::vector<ragtime::text::HamText::PhraseSpan>& spans);
+                      const std::vector<ragtime::text::HamText::PhraseSpan>& spans,
+                      const std::vector<ragtime::text::WordSpan>& misspelled = {});
 
 // The style an entry line needs for highlightPhrases(), beside its own.
 #ifdef __WXMSW__

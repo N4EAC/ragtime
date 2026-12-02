@@ -5,9 +5,9 @@ if(RAGTIME_BUILD_WX)
     include(BuildWxWidgets)
 else()
     if(APPLE)
-        find_package(wxWidgets 3.2.10 REQUIRED COMPONENTS html net adv core base)
+        find_package(wxWidgets 3.2.10 REQUIRED COMPONENTS aui html net adv core base)
     else()
-        find_package(wxWidgets 3.2 REQUIRED COMPONENTS html net core base)
+        find_package(wxWidgets 3.2 REQUIRED COMPONENTS aui html net core base)
     endif()
     set(RAGTIME_WX_LIBS ${wxWidgets_LIBRARIES})
 endif()
@@ -56,11 +56,21 @@ add_executable(ragtime WIN32 MACOSX_BUNDLE
     src/Pictures.cpp
     src/ReactionChips.cpp
     src/SealBadge.cpp
+    src/PluginHost.cpp
+    src/PluginsDialog.cpp
+    src/PluginCards.cpp
+    src/PluginTabs.cpp
+    src/TabBook.cpp
     src/Prefs.cpp
     src/QuitSignal.cpp
     src/Report.cpp
+    src/SearchPage.cpp
+    src/FindStrip.cpp
     src/SessionPage.cpp
     src/SettingsDialog.cpp
+    src/SpellBackend.cpp
+    src/Spelling.cpp
+    src/KeptRowsList.cpp
     src/RecentWorkPane.cpp
     src/StationList.cpp
     src/Thresholds.cpp
@@ -78,6 +88,12 @@ add_executable(ragtime WIN32 MACOSX_BUNDLE
     ${RAGTIME_RESOURCES}
 )
 target_include_directories(ragtime PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${RAGTIME_RESOURCE_DIR})
+
+string(TIMESTAMP RAGTIME_BUILD_DATE "%Y-%m-%d" UTC)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/BuildInfo.h" CONTENT [=[
+#pragma once
+#define RAGTIME_BUILD_DATE "@RAGTIME_BUILD_DATE@"
+]=] @ONLY)
 
 find_package(Git QUIET)
 function(ragtime_git_revision directory output)
@@ -154,8 +170,8 @@ if(APPLE)
     target_sources(ragtime PRIVATE "${ragtimeNotice}")
     target_link_options(ragtime PRIVATE "LINKER:-headerpad_max_install_names")
     if(RAGTIME_BUILD_SOTTO AND EXISTS "${RAGTIME_SOTTO_LIBRARY}")
-        set(sottoLibraries "${RAGTIME_SOTTO_LIBRARY}" "${RAGTIME_SOTTO_OUT}/libcodec2.1.2.dylib")
-        set(sottoNotices "${RAGTIME_SOTTO_OUT}/licences/sotto.txt" "${RAGTIME_SOTTO_OUT}/licences/codec2.txt")
+        set(sottoLibraries "${RAGTIME_SOTTO_LIBRARY}")
+        set(sottoNotices "${RAGTIME_SOTTO_OUT}/licences/sotto.txt" "${RAGTIME_SOTTO_OUT}/licences/kissfft.txt")
         set_source_files_properties(${sottoLibraries} PROPERTIES MACOSX_PACKAGE_LOCATION Frameworks)
         set_source_files_properties(${sottoNotices} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/Licenses)
         target_sources(ragtime PRIVATE ${sottoLibraries} ${sottoNotices})
@@ -168,6 +184,13 @@ if(APPLE)
 endif()
 
 
+# The spell checker is the system's, found at run time (SpellBackend.cpp):
+# Enchant or Hunspell through dlopen, the Windows one through COM.
+if(WIN32)
+    target_link_libraries(ragtime PRIVATE ole32 uuid)
+else()
+    target_link_libraries(ragtime PRIVATE ${CMAKE_DL_LIBS})
+endif()
 ragtime_warnings(ragtime)
 
 if(RAGTIME_TESTS AND NOT WIN32)
@@ -175,6 +198,17 @@ if(RAGTIME_TESTS AND NOT WIN32)
     add_test(NAME ragtime_app_version COMMAND ragtime --version)
     set_tests_properties(ragtime_app_version PROPERTIES
         PASS_REGULAR_EXPRESSION "^Ragtime ${PROJECT_VERSION}")
+endif()
+
+# The system's spell checker, when it has an English dictionary: skipped
+# (77) with none. No wx, no display.
+if(RAGTIME_TESTS AND NOT WIN32)
+    add_executable(ragtime_spell_backend_test ${PROJECT_SOURCE_DIR}/tests/SpellBackendTest.cpp src/SpellBackend.cpp)
+    target_include_directories(ragtime_spell_backend_test PRIVATE src ${PROJECT_SOURCE_DIR}/tests)
+    target_link_libraries(ragtime_spell_backend_test PRIVATE ragtime_core ${CMAKE_DL_LIBS})
+    ragtime_warnings(ragtime_spell_backend_test)
+    add_test(NAME ragtime_spell_backend_test COMMAND ragtime_spell_backend_test)
+    set_tests_properties(ragtime_spell_backend_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 
 # Widget checks on real windows: skipped (77) with no display.
@@ -205,9 +239,19 @@ if(RAGTIME_TESTS AND NOT WIN32)
     endfunction()
 
     ragtime_widget_test(ragtime_chat_list_test ${PROJECT_SOURCE_DIR}/tests/ChatListTest.cpp src/ChatList.cpp)
+    ragtime_widget_test(ragtime_kept_rows_list_test ${PROJECT_SOURCE_DIR}/tests/KeptRowsListTest.cpp
+        src/KeptRowsList.cpp src/Html.cpp src/Theme.cpp)
+    ragtime_widget_test(ragtime_broadcast_history_ui_test ${PROJECT_SOURCE_DIR}/tests/BroadcastPageHistoryTest.cpp
+        src/BroadcastPage.cpp src/ChatList.cpp src/FindStrip.cpp src/DrawnIcon.cpp src/GearshiftIcon.cpp
+        src/Html.cpp src/PhraseHighlight.cpp src/ReactionChips.cpp src/SealBadge.cpp src/Theme.cpp
+        src/Spelling.cpp src/SpellBackend.cpp)
+    set_tests_properties(ragtime_broadcast_history_ui_test PROPERTIES TIMEOUT 30)
     ragtime_widget_test(ragtime_recent_work_pane_test ${PROJECT_SOURCE_DIR}/tests/RecentWorkPaneTest.cpp
-        src/RecentWorkPane.cpp src/DrawnIcon.cpp src/Html.cpp src/Theme.cpp src/UnpickClick.cpp)
-    set_tests_properties(ragtime_chat_list_test ragtime_recent_work_pane_test PROPERTIES TIMEOUT 30)
+        src/RecentWorkPane.cpp src/KeptRowsList.cpp src/DrawnIcon.cpp src/Html.cpp src/Theme.cpp src/UnpickClick.cpp)
+    ragtime_widget_test(ragtime_picture_reader_test ${PROJECT_SOURCE_DIR}/tests/PictureReaderTest.cpp src/Pictures.cpp)
+    target_link_libraries(ragtime_picture_reader_test PRIVATE ragtime_image)
+    target_compile_definitions(ragtime_picture_reader_test PRIVATE RAGTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    set_tests_properties(ragtime_chat_list_test ragtime_recent_work_pane_test ragtime_picture_reader_test PROPERTIES TIMEOUT 30)
     if(APPLE)
         ragtime_widget_test(ragtime_startup_splash_test ${PROJECT_SOURCE_DIR}/tests/StartupSplashTest.cpp
             src/StartupSplash.cpp)

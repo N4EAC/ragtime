@@ -38,6 +38,10 @@ struct StationPrefs
     std::string host = "127.0.0.1";
     int kissPort = 8100;
     int commandPort = 8300;     // the session data port is the next one
+    // A KISS modem that isn't Data2G (KISS without extensions, link/PlainKiss.h): its
+    // frame size in bytes and the seconds a frame takes on the air.
+    int plainFrameBytes = 120;
+    double plainFrameSeconds = 4.0;
     std::string receivedFolder; // where files saved from a session go
     std::vector<std::string> autoAccept;   // stations whose files are saved without asking
     bool sealChat = false;      // our broadcast chat is sealed too (files always are)
@@ -179,6 +183,31 @@ std::string sentVoiceDir();
 // (radio::parseHotFrequencies): beside the --config file
 // (<config>.frequencies.txt), or appDataDir()/frequencies.txt.
 std::string hotFrequenciesPath();
+// Plugins (docs/PLUGINS.md, "Installing"): the folder they are installed
+// in, a folder each, beside the --config file (<config>.plugins) or
+// appDataDir()/plugins; and the folders they keep their own files in
+// (<config>.plugin-data, or appDataDir()/plugin-data), one per plugin.
+std::string pluginsDir();
+std::string pluginDataDir();
+// --plugin FOLDER: plugins run for this run only, as if installed and on.
+void addDevPlugin(const std::string& folder);
+const std::vector<std::string>& devPlugins();
+// Settings > Plugins: whether a plugin is on (started as its manifest
+// says) and may send, by its id. New ones are off; on, they may send.
+bool pluginOn(const std::string& id);
+void setPluginOn(const std::string& id, bool on);
+bool pluginSends(const std::string& id);
+void setPluginSends(const std::string& id, bool sends);
+// Whether a plugin whose manifest asks for seals may seal what it sends.
+bool pluginSeals(const std::string& id);
+void setPluginSeals(const std::string& id, bool seals);
+// Whether a plugin whose manifest asks for Hands may use them.
+bool pluginHands(const std::string& id);
+void setPluginHands(const std::string& id, bool hands);
+
+// The spell checker's own words (text::parseWordList): beside the --config
+// file (<config>.words.txt), or appDataDir()/words.txt.
+std::string spellingWordsPath();
 
 namespace keys
 {
@@ -206,6 +235,8 @@ constexpr const char* PICTURE_SIDE = "/Pictures/LargestSide";        // pixels o
 constexpr const char* PICTURE_FOLDER = "/Pictures/LastFolder";        // where the last picture was picked
 constexpr const char* PICTURE_CODEC = "/Pictures/Codec";              // 0 JPEG 2000, 1 Cool-chic
 constexpr const char* PICTURES_AS_THEY_COME = "/Pictures/ShowAsTheyCome";   // up to 64 KB, from anyone
+constexpr const char* SPELLING = "/Spelling/Check";                  // underline misspelled words as they are typed
+constexpr const char* SPELLING_LANGUAGE = "/Spelling/Language";       // a dictionary's tag; empty for the system's language
 constexpr const char* EAR_SOURCE = "/Ear/Source";                    // native source name; empty follows data2g-host
 constexpr const char* EAR_SPEED = "/Ear/RowsPerSecond";               // the waterfall's rows a second
 constexpr const char* EAR_SPAN = "/Ear/SpanHz";                       // how high the picture goes; 0 is Auto

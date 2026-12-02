@@ -9,6 +9,7 @@
 #include "ragtime/broadcast/Airtime.h"
 #include "ragtime/broadcast/BroadcastLog.h"
 #include "ragtime/gearbox/Gearbox.h"
+#include "ragtime/radio/Bands.h"
 
 namespace ragtime
 {
@@ -168,9 +169,11 @@ std::string handText(const Message::Hand& h)
 
 std::string rollCallLine(const Message& m)
 {
+    // " on 20 m at 14.105 MHz", or nothing with the dial not known.
+    const std::string place = m.dialHz != 0 ? " " + radio::dialPhrase(m.dialHz) : std::string();
     if (!m.ours)
     {
-        const std::string head = m.from + " called the roll: ";
+        const std::string head = m.from + " called the roll" + place + ": ";
         const std::string channel = " (Hand channel " + std::to_string(m.answerChannel) + ")";
         switch (m.answer)
         {
@@ -191,11 +194,11 @@ std::string rollCallLine(const Message& m)
     switch (m.state)
     {
         case State::Queued:
-            return "Your check-in, calling the roll (" + channels + "), queued";
+            return "Your check-in, calling the roll" + place + " (" + channels + "), queued";
         case State::Sending:
-            return "Your check-in, calling the roll (" + channels + "), sending";
+            return "Your check-in, calling the roll" + place + " (" + channels + "), sending";
         case State::Held:
-            return "Your check-in, calling the roll, held until the session goes idle";
+            return "Your check-in, calling the roll" + place + ", held until the session goes idle";
         case State::NotSent:
             return "Your check-in and roll call didn't go";
         case State::Cancelled:
@@ -211,13 +214,13 @@ std::string rollCallLine(const Message& m)
     std::string line;
     if (m.roll == Message::Roll::Done)
     {
-        if (m.hands.empty()) line = "Roll call: no Hands heard";
+        if (m.hands.empty()) line = "Roll call" + place + ": no Hands heard";
         else
-            line = "Roll call: " + std::to_string(m.hands.size()) + " checked in by Hand";
+            line = "Roll call" + place + ": " + std::to_string(m.hands.size()) + " checked in by Hand";
     }
     else
     {
-        line = "Roll call: listening for Hands (" + channels + ")";
+        line = "Roll call" + place + ": listening for Hands (" + channels + ")";
         if (!m.hands.empty()) line += ", " + std::to_string(m.hands.size()) + " so far";
     }
     for (size_t i = 0; i < m.hands.size(); i++) line += (i == 0 ? ": " : ", ") + handText(m.hands[i]);
@@ -240,7 +243,8 @@ void BroadcastChat::setSettings(const Settings& settings, uint32_t newestItem)
     next.callsign = protocol::normalCallsign(settings.callsign);
     bool newCall = next.callsign != settings_.callsign || numbering_.callsign() != next.callsign;
     bool changed = newCall || next.locator != settings_.locator || next.acceptsSessions != settings_.acceptsSessions
-                   || next.software != settings_.software || next.takes != settings_.takes;
+                   || next.software != settings_.software || next.takes != settings_.takes
+                   || next.apps != settings_.apps;
     settings_ = next;
     if (newCall) numbering_ = protocol::Numbering(settings_.callsign, newestItem);
     if (changed) helloSent_ = false;
@@ -279,6 +283,8 @@ protocol::Record BroadcastChat::helloRecord(uint32_t time)
     hello.acceptsSessions = settings_.acceptsSessions;
     hello.locator = settings_.locator;
     hello.software = settings_.software;
+    hello.apps = settings_.apps;
+    if (hello.apps.size() > protocol::MAX_HELLO_APPS) hello.apps.resize(protocol::MAX_HELLO_APPS);
     return numbering_.record(hello, time);
 }
 
@@ -396,12 +402,40 @@ std::vector<uint64_t> BroadcastChat::send(const std::string& typed, const std::s
     }
     if (frames.empty()) return ids;
 
+    // Plugins' messages waiting for a burst going anyway ride in this one.
+    std::vector<uint32_t> riderSeqs;
+    bool riders = false;
+    if (takeRiders_)
+    {
+        std::vector<protocol::App> apps = takeRiders_(nowMs);
+        riders = !apps.empty();
+        std::vector<protocol::Record> carried;
+        for (const protocol::App& app : apps)
+        {
+            protocol::Record r;
+            r.body = app;
+            r.header.callsign = settings_.callsign;
+            r.header.time = time;
+            if (protocol::encodeRecord(r).empty())
+            {
+                riderSeqs.push_back(0);
+                continue;
+            }
+            r = numbering_.record(app, time);
+            riderSeqs.push_back(r.header.seq);
+            if (protocol::isItem(r)) items.push_back(r);
+            carried.push_back(std::move(r));
+        }
+        for (std::vector<uint8_t>& frame : packFrames(carried)) frames.push_back(std::move(frame));
+    }
+
     if (!first.empty())
     {
         helloSent_ = true;
         helloMs_ = nowMs;
     }
     uint64_t burst = broadcast(frames, mode, nowMs, link::snippet(typed));
+    if (riders && ridersWent_) ridersWent_(burst, riderSeqs, nowMs);
     if (!first.empty()) helloBurst_ = burst;
     for (Message& m : messages_)
     {
@@ -419,10 +453,9 @@ bool BroadcastChat::checkIn(const std::string& mode, uint64_t nowMs)
 {
     if (settings_.callsign.empty()) return false;
     uint32_t time = seconds(nowMs);
-    std::vector<protocol::Record> records{helloRecord(time)};
     if (!canCallRoll())
     {
-        std::vector<uint8_t> frame = protocol::encodeFrame(records);
+        std::vector<uint8_t> frame = protocol::encodeFrame({helloRecord(time)});
         if (frame.empty()) return false;
         helloSent_ = true;
         helloMs_ = nowMs;
@@ -438,19 +471,18 @@ bool BroadcastChat::checkIn(const std::string& mode, uint64_t nowMs)
     int channels = link_.handChannels();
     roll.channels = (uint8_t)channels;
     // Everyone answers every round (Jeff, 2026-11-15): the in list goes
-    // empty.
-    records.push_back(numbering_.record(roll, time));
-    std::vector<uint8_t> frame = protocol::encodeFrame(records);
+    // empty. The RollCall goes alone, its header naming us (Jeff,
+    // 2026-12-01): 19 bytes, one codeword, where with the Hello it took
+    // three in the FSK modes. The Hello rides in our next burst when due.
+    std::vector<uint8_t> frame = protocol::encodeFrame({numbering_.record(roll, time)});
     if (frame.empty()) return false;
 
     link::HostLink::HandWindow window;
     window.delayS = ROLL_CALL_DELAY_S;
     window.tag = protocol::rollCallTag(settings_.callsign, roll.round);
     for (int c = 0; c < channels; c++) window.channels.push_back(c);
-    uint64_t burst = broadcast({frame}, mode, nowMs, "check-in, roll call", &window);
+    uint64_t burst = broadcast({frame}, mode, nowMs, "roll call", &window);
     if (burst == 0) return false;
-    helloSent_ = true;
-    helloMs_ = nowMs;
 
     Message m;
     m.id = nextId_++;
@@ -466,6 +498,7 @@ bool BroadcastChat::checkIn(const std::string& mode, uint64_t nowMs)
     m.round = roll.round;
     m.rollTag = window.tag;
     m.rollChannels = channels;
+    m.dialHz = dialHz_;
     messages_.push_back(m);
     trim();
     version_++;
@@ -477,11 +510,22 @@ bool BroadcastChat::canCallRoll() const
     return whyNoRollCall().empty();
 }
 
+bool BroadcastChat::rollUnderWay() const
+{
+    return std::any_of(messages_.begin(), messages_.end(), [](const Message& m) {
+        return m.kind == Message::Kind::RollCall && m.ours
+               && (m.roll == Message::Roll::Calling || m.roll == Message::Roll::Listening)
+               && m.state != State::NotSent && m.state != State::Cancelled;
+    });
+}
+
 std::string BroadcastChat::whyNoRollCall() const
 {
     if (settings_.callsign.empty()) return "no callsign set";
+    if (link_.plainKiss()) return "this modem has no Hands (KISS without extensions, not data2g-host)";
     if (!link_.handsSupported()) return "roll-call support has not been confirmed by the modem";
     if (link_.handChannels() <= 0) return "no Hand channels";
+    if (pluginWindowOpen()) return "a plugin's Hand window is open";
     for (const Message& m : messages_)
     {
         if (m.kind == Message::Kind::RollCall && m.ours
@@ -552,6 +596,7 @@ void BroadcastChat::answerRollCall(const protocol::Record& record, const protoco
     row.roll = Message::Roll::Done;
     row.round = roll.round;
     row.rollChannels = roll.channels;
+    row.dialHz = dialHz_;
     row.answer = Message::Answer::NotAnswered;
     auto add = [&](const std::string& why) {
         row.answerWhy = why;
@@ -567,6 +612,11 @@ void BroadcastChat::answerRollCall(const protocol::Record& record, const protoco
     if (link_.sessionState() != link::HostLink::SessionState::None) return add("we're in a ragchew");
     // The host sends one Hand at a time: a roll call heard while ours for
     // another waits goes unanswered.
+    if (handTo_.empty() && handWaiting())
+    {
+        handNotes_.push_back("Heard " + from + "'s roll call while a plugin's Hand waits to go: one at a time");
+        return add("a plugin's Hand was still waiting to go");
+    }
     if (!handTo_.empty())
     {
         handNotes_.push_back("Heard " + from + "'s roll call while our Hand for " + handTo_
@@ -1043,6 +1093,84 @@ bool BroadcastChat::resend(uint64_t id, const std::string& mode, uint64_t nowMs)
     return true;
 }
 
+uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
+                                 const std::string& label, std::vector<uint32_t>* seqs,
+                                 const link::HostLink::HandWindow* window)
+{
+    if (seqs != nullptr) seqs->assign(apps.size(), 0);
+    if (settings_.callsign.empty() || apps.empty()) return 0;
+    uint32_t time = seconds(nowMs);
+    std::vector<protocol::Record> records;
+    bool hello = helloDue(nowMs);
+    if (hello) records.push_back(helloRecord(time));
+    std::vector<protocol::Record> items;
+    size_t coded = 0;
+    for (size_t i = 0; i < apps.size(); i++)
+    {
+        // Only one that will code takes a number: a sealed one takes an
+        // item's, and a seal would list a number that never went.
+        protocol::Record r;
+        r.body = apps[i];
+        r.header.callsign = settings_.callsign;
+        r.header.time = time;
+        if (protocol::encodeRecord(r).empty()) continue;
+        r = numbering_.record(apps[i], time);
+        if (seqs != nullptr) (*seqs)[i] = r.header.seq;
+        if (protocol::isItem(r)) items.push_back(r);
+        records.push_back(std::move(r));
+        coded++;
+    }
+    if (coded == 0) return 0;
+    std::vector<std::vector<uint8_t>> frames = packFrames(records);
+    if (frames.empty()) return 0;
+    uint64_t burst = broadcast(std::move(frames), mode, nowMs, label, window);
+    if (burst != 0 && hello)
+    {
+        helloSent_ = true;
+        helloMs_ = nowMs;
+        helloBurst_ = burst;
+    }
+    if (onItems_ && burst != 0 && !items.empty()) onItems_(items, burst, mode, nowMs);
+    return burst;
+}
+
+uint64_t BroadcastChat::addNote(const std::string& from, const std::string& to, const std::string& text,
+                                const std::string& appName, bool ours, uint64_t nowMs, uint16_t app,
+                                uint32_t appTime, std::vector<uint8_t> appData)
+{
+    Message m;
+    m.id = nextId_++;
+    m.kind = Message::Kind::Note;
+    m.ours = ours;
+    m.from = from;
+    m.to = to;
+    m.text = text;
+    m.appName = appName;
+    m.app = app;
+    m.appTime = appTime;
+    m.appData = std::move(appData);
+    m.atMs = nowMs;
+    m.time = seconds(nowMs);
+    m.state = State::Heard;
+    messages_.push_back(m);
+    trim();
+    version_++;
+    return m.id;
+}
+
+bool BroadcastChat::setNote(uint64_t id, const std::string& text)
+{
+    for (Message& m : messages_)
+    {
+        if (m.id != id) continue;
+        if (m.kind != Message::Kind::Note) return false;
+        m.text = text;
+        version_++;
+        return true;
+    }
+    return false;
+}
+
 protocol::Record BroadcastChat::record(protocol::Body body, uint32_t time, uint32_t item)
 {
     return numbering_.record(std::move(body), time, item);
@@ -1509,8 +1637,22 @@ uint64_t BroadcastChat::broadcast(std::vector<std::vector<uint8_t>> frames, cons
 
     std::string reactions = taken.size() == 1 ? std::string("reaction") : std::to_string(taken.size()) + " reactions";
     std::string what = taken.empty() ? label : label.empty() ? reactions : label + " + " + reactions;
-    uint64_t burst = window != nullptr ? link_.broadcast(frames, mode, nowMs, what, *window)
-                                       : link_.broadcast(frames, mode, nowMs, what);
+    // A seal of ours rides last, when it fits (broadcast::Seals). If a
+    // window it asked for can't be had, the burst goes as it was.
+    std::vector<std::vector<uint8_t>> own;
+    std::optional<link::HostLink::HandWindow> sealWindow;
+    bool sealRode = false;
+    if (sealRide_)
+    {
+        own = frames;
+        sealRode = sealRide_(frames, mode, sealWindow, window != nullptr, nowMs);
+    }
+    const link::HostLink::HandWindow* w = window != nullptr ? window : sealWindow ? &*sealWindow : nullptr;
+    std::string shown = sealRode ? what + ", sealed" : what;
+    uint64_t burst = w != nullptr ? link_.broadcast(frames, mode, nowMs, shown, *w)
+                                  : link_.broadcast(frames, mode, nowMs, shown);
+    if (sealRode) sealRode_(burst);
+    if (sealRode && burst == 0 && sealWindow) burst = link_.broadcast(own, mode, nowMs, what);
     if (burst == 0 || taken.empty()) return burst;
     reactionBursts_[burst] = taken;
     for (const auto& t : taken) reactionsOut_[t.first] = t.second;
@@ -1645,9 +1787,16 @@ void BroadcastChat::ackHeard(uint64_t id, uint64_t nowMs)
 void BroadcastChat::setLog(BroadcastLog* log, uint64_t nowMs)
 {
     log_ = log;
-    if (log_ == nullptr) return;
+    if (log_ == nullptr)
+    {
+        pages_ = history::Pages<Message>();
+        return;
+    }
+    pages_ = log_->history();
     std::deque<Message> rows;
-    for (Message& m : log_->load(MAX_MESSAGES))
+    std::vector<Message> page = pages_.older(HISTORY_PAGE);
+    keepUnder(page);
+    for (Message& m : page)
     {
         m.id = nextId_++;
         // Heard again (a station re-sending it), it isn't listed twice.
@@ -1663,6 +1812,56 @@ void BroadcastChat::setLog(BroadcastLog* log, uint64_t nowMs)
         if (!m.past && m.kind != Message::Kind::Rule) log_->added(m);
     }
     version_++;
+}
+
+void BroadcastChat::keepUnder(std::vector<Message>& page)
+{
+    // A rule is never the list's first row: one heading the page goes
+    // back, to end the page before it.
+    size_t rules = 0;
+    while (rules < page.size() && page[rules].kind == Message::Kind::Rule) rules++;
+    if (rules == 0) return;
+    pages_.giveBack(std::vector<Message>(page.begin(), page.begin() + (std::ptrdiff_t)rules));
+    page.erase(page.begin(), page.begin() + (std::ptrdiff_t)rules);
+}
+
+size_t BroadcastChat::loadOlder()
+{
+    if (log_ == nullptr) return 0;
+    std::vector<Message> page = pages_.older(HISTORY_PAGE);
+    keepUnder(page);
+    for (auto it = page.rbegin(); it != page.rend(); ++it)
+    {
+        it->id = nextId_++;
+        if (it->kind == Message::Kind::Text && !it->ours) seen_.insert(ItemKey{it->from, it->seq, it->time});
+        messages_.push_front(std::move(*it));
+    }
+    if (!page.empty()) version_++;
+    return page.size();
+}
+
+size_t BroadcastChat::loadThrough(const std::function<bool(const Message&)>& match)
+{
+    for (size_t i = messages_.size(); i-- > 0;)
+        if (match(messages_[i])) return i;
+    for (;;)
+    {
+        holdHistory(true);
+        size_t came = loadOlder();
+        if (came == 0) return NOT_FOUND;
+        for (size_t i = came; i-- > 0;)
+            if (match(messages_[i])) return i;
+    }
+}
+
+void BroadcastChat::holdHistory(bool hold)
+{
+    if (hold == holdingHistory_) return;
+    holdingHistory_ = hold;
+    if (hold) return;
+    size_t before = messages_.size();
+    trim();
+    if (messages_.size() != before) version_++;
 }
 
 void BroadcastChat::closeLog(uint64_t nowMs)
@@ -1699,12 +1898,20 @@ std::deque<Message>::iterator BroadcastChat::placeFor(const Message& m)
 
 void BroadcastChat::trim()
 {
-    while (messages_.size() > MAX_MESSAGES
+    // The oldest go back to the log's pages, to come again when scrolled
+    // up to; a rule left first goes with them.
+    std::vector<Message> dropped;
+    while ((!holdingHistory_ && messages_.size() > MAX_MESSAGES)
            || (!messages_.empty() && messages_.front().kind == Message::Kind::Rule))
     {
         records_.erase(messages_.front().id);
+        Message m = std::move(messages_.front());
         messages_.pop_front();
+        m.past = true;
+        // Notes aren't kept: scrolled back up to, they aren't there.
+        if (m.kind != Message::Kind::Note) dropped.push_back(std::move(m));
     }
+    if (log_ != nullptr && !dropped.empty()) pages_.giveBack(std::move(dropped));
 }
 
 } // namespace broadcast

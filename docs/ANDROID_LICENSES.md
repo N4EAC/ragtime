@@ -28,18 +28,16 @@ library needs only `libm`, `libdl` and `libc` from the system.
 
 Checked by the library's strings and its build flags
 (`android/app/src/main/cpp/CMakeLists.txt` turns each off): Hamlib
-(LGPL), sotto and Codec 2 (LGPL-2.1), libheif and libde265 (LGPL-3),
+(LGPL), sotto (MIT, with KISS FFT, BSD-3), libheif and libde265 (LGPL-3),
 RNNoise and libwebp (BSD), wxWidgets, and anything of Data2G's
 (Artistic-2.0 with its interface exception). So the APK carries **no
 copyleft code** and owes nobody source. Pictures do not change that:
 the phone reads WebP and HEIF with Android's own decoders, so neither
 libwebp nor the LGPL libheif comes with them.
 
-Bringing voice to Android would change that. sotto and Codec 2 are
-LGPL-2.1: the user must be able to replace the library, which a signed
-APK makes awkward (ship it as its own `.so`, publish the build recipe and
-offer the object files, or get another licence from Jeff, who owns sotto).
-Decide that before the code, not after.
+Bringing voice to Android would not change that. Since sotto da438c7
+libsotto has no Codec 2 in it: it is MIT, with KISS FFT (BSD-3) built in,
+so the APK would owe their two notices and nothing more.
 
 ## What appears in the app
 

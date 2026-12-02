@@ -3,11 +3,21 @@
 #include <string>
 #include <utility>
 
+#include <wx/app.h>
 #include <wx/event.h>
 #include <wx/htmllbox.h>
-#include <wx/notebook.h>
 #include <wx/settings.h>
+#include <wx/toplevel.h>
+#include <wx/version.h>
 #include <wx/window.h>
+
+// wxWidgets 3.3.4 and newer draw Windows' dark mode, and switch to it and
+// back while running (wxApp::SetAppearance). The Windows build uses 3.3.4.
+#if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 4)
+#define RAGTIME_MSW_DARK 1
+#else
+#define RAGTIME_MSW_DARK 0
+#endif
 
 #if defined(__WXGTK3__)
 #include <gtk/gtk.h>
@@ -48,6 +58,9 @@ std::string lightVariant(const std::string& name)
     return name;
 }
 
+#endif
+
+#if defined(__WXGTK3__) || RAGTIME_MSW_DARK
 // As wx does when the desktop's colour scheme changes: each window passes
 // it on to its children and repaints.
 void tellWindows()
@@ -66,7 +79,7 @@ void tellWindows()
 
 bool canSwitchTheme()
 {
-#if defined(__WXGTK3__)
+#if defined(__WXGTK3__) || RAGTIME_MSW_DARK
     return true;
 #else
     return false;
@@ -75,7 +88,11 @@ bool canSwitchTheme()
 
 bool themeIsDark()
 {
-#if defined(__WXMSW__)
+#if RAGTIME_MSW_DARK
+    // From 3.3, IsDark() is whether Ragtime's own windows are dark, which
+    // is what follows the button (or Windows, until the operator picks).
+    return wxSystemSettings::GetAppearance().IsDark();
+#elif defined(__WXMSW__)
     // wx 3.2 reads Windows' "apps use dark mode" setting here, yet draws
     // its windows and controls light all the same, with black text. What
     // Ragtime draws itself has to match the windows it sits in, so on
@@ -106,6 +123,15 @@ void applyTheme(ThemeChoice choice)
     if (themeIsDark() != dark && themeName(settings) != "Adwaita")
         g_object_set(settings, "gtk-theme-name", "Adwaita", nullptr);
     tellWindows();
+#elif RAGTIME_MSW_DARK
+    // System follows Windows' "app mode", light or dark, as it changes.
+    if (wxTheApp == nullptr) return;
+    wxApp::Appearance appearance = wxApp::Appearance::System;
+    if (choice == ThemeChoice::Light) appearance = wxApp::Appearance::Light;
+    if (choice == ThemeChoice::Dark) appearance = wxApp::Appearance::Dark;
+    if (wxTheApp->SetAppearance(appearance) != wxApp::AppearanceResult::Ok) return;
+    // wx tells the main window; the Ear and the other windows hear it too.
+    tellWindows();
 #else
     (void)choice;
 #endif
@@ -119,38 +145,6 @@ void scrollbarBeside(wxWindow* window)
         gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(widget), FALSE);
 #else
     (void)window;
-#endif
-}
-
-bool boldTab(wxNotebook* book, size_t page, bool bold)
-{
-#if defined(__WXGTK3__)
-    if (book == nullptr || page >= book->GetPageCount()) return false;
-    GtkWidget* notebook = static_cast<GtkWidget*>(book->GetHandle());
-    wxWindow* content = book->GetPage(page);
-    if (notebook == nullptr || !GTK_IS_NOTEBOOK(notebook) || content == nullptr) return false;
-    GtkWidget* tab = gtk_notebook_get_tab_label(GTK_NOTEBOOK(notebook), static_cast<GtkWidget*>(content->GetHandle()));
-    // wx packs the label into a box, beside the tab's image if it has one.
-    GtkWidget* label = tab != nullptr && GTK_IS_LABEL(tab) ? tab : nullptr;
-    if (label == nullptr && tab != nullptr && GTK_IS_CONTAINER(tab))
-    {
-        GList* children = gtk_container_get_children(GTK_CONTAINER(tab));
-        for (GList* child = children; child != nullptr && label == nullptr; child = child->next)
-            if (GTK_IS_LABEL(child->data)) label = GTK_WIDGET(child->data);
-        g_list_free(children);
-    }
-    if (label == nullptr) return false;
-    // The label's own attributes: wx's SetPageText leaves them be.
-    PangoAttrList* attrs = pango_attr_list_new();
-    if (bold) pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
-    gtk_label_set_attributes(GTK_LABEL(label), attrs);
-    pango_attr_list_unref(attrs);
-    return true;
-#else
-    (void)book;
-    (void)page;
-    (void)bold;
-    return false;
 #endif
 }
 

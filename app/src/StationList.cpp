@@ -15,7 +15,9 @@
 
 #include "DrawnIcon.h"
 #include "Html.h"
+#include "KeptRowsList.h"
 #include "Theme.h"
+#include "ragtime/radio/Bands.h"
 
 using namespace ragtime::broadcast;
 
@@ -46,11 +48,11 @@ constexpr int BELL_DIP = 12;
 // The narrow list beside Globus: two lines a station.
 //-------------------------------------------------------------------------
 
-class NarrowStations : public wxHtmlListBox
+class NarrowStations : public KeptRowsList
 {
 public:
     explicit NarrowStations(StationList* owner)
-        : wxHtmlListBox(owner->book_, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+        : KeptRowsList(owner->book_, wxBORDER_NONE)
         , owner_(owner)
     {
         // Focus may arrive before the first size event on Cocoa.
@@ -59,12 +61,7 @@ public:
     }
 
 protected:
-    wxString OnGetItemMarkup(size_t n) const override
-    {
-        return listText(OnGetItem(n), IsSelected(n));
-    }
-
-    wxString OnGetItem(size_t n) const override
+    wxString rowHtml(size_t n) const override
     {
         const Station* s = owner_->stationAt(n);
         if (s == nullptr) return wxString();
@@ -83,9 +80,12 @@ protected:
                                                                     accentText(), 0.25)) + "\""
                            : wxString();
         // The last burst's SNR, under the time, from a host that reports
-        // one. It is never the part a narrow pane cuts off: the distance
-        // goes first, then the locator.
+        // one, after the band it was heard on when the dial is known
+        // ("20 m · +3.5 dB"). It is never the part a narrow pane cuts off:
+        // the distance goes first, then the locator.
         std::string snr = owner_->stations_.cell(*s, Column::Snr, owner_->nowMs_);
+        std::string band = owner_->stations_.cell(*s, Column::Band, owner_->nowMs_);
+        if (!band.empty()) snr = snr.empty() ? band : band + " \xc2\xb7 " + snr;
         std::string where = owner_->stations_.whereLine(*s);
         if (!snr.empty())
         {
@@ -312,6 +312,7 @@ wxString StationList::tooltip(long row) const
     const Station* s = stationAt((size_t)row);
     if (s == nullptr) return wxString();
     std::string tip = stations_.status(*s, nowMs_).how;
+    if (s->dialHz != 0) tip += "\nLast heard " + ragtime::radio::dialPhrase(s->dialHz);
     if (!s->software.empty()) tip += "\n" + s->software;
     if (belled(s->call) && bellTip_) tip += "\n" + bellTip_(s->call);
     return utf8(tip);
@@ -400,9 +401,13 @@ void StationList::rebuildColumns()
     for (size_t i = 0; i < columns_.size(); i++)
     {
         Column c = columns_[i];
-        int align = c == Column::Distance || c == Column::Bearing || c == Column::Snr ? wxLIST_FORMAT_RIGHT
-                                                                                      : wxLIST_FORMAT_LEFT;
-        table_->AppendColumn(columnLabel(c), (wxListColumnFormat)align);
+        int width = c == Column::Status ? 125 : c == Column::Heard ? 90 : c == Column::Distance ? 85 : c == Column::Call ? 80
+                    : c == Column::Frequency ? 95 : c == Column::Bearing ? 65 : c == Column::Band ? 55
+                    : c == Column::Key ? 40 : 75;
+        int align = c == Column::Distance || c == Column::Bearing || c == Column::Snr || c == Column::Frequency
+                        ? wxLIST_FORMAT_RIGHT
+                        : wxLIST_FORMAT_LEFT;
+        table_->AppendColumn(columnLabel(c), (wxListColumnFormat)align, FromDIP(width));
     }
     for (size_t i = 0; i < columns_.size(); i++)
     {
@@ -476,8 +481,7 @@ void StationList::refresh(uint64_t nowMs)
     updating_ = true;
     int page = narrow_ ? (order_.empty() ? PAGE_EMPTY : PAGE_NARROW) : PAGE_TABLE;
     const bool changedPage = book_->GetSelection() != page;
-    if (changedPage) book_->ChangeSelection((size_t)page);
-    if (narrowView_->GetItemCount() != order_.size()) narrowView_->SetItemCount(order_.size());
+    if (book_->GetSelection() != page) book_->ChangeSelection((size_t)page);
     // A new count leaves wx's table to lay itself out again, and a paint
     // before that draws it empty: it blinked once a refresh (Jeff,
     // 2026-10-23). So the count is set only when it changes, and then the
@@ -485,8 +489,8 @@ void StationList::refresh(uint64_t nowMs)
     bool recount = table_->GetItemCount() != (long)order_.size();
     if (recount) table_->SetItemCount((long)order_.size());
     if (page == PAGE_TABLE && (recount || changedPage)) fitColumns();
+    narrowView_->showRows(order_.size());
     showSelection();
-    narrowView_->RefreshAll();
     if (!recount) table_->Refresh();
     updating_ = false;
 }

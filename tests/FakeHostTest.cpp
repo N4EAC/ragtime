@@ -23,6 +23,7 @@
 #include "FakeHost.h"
 #include "ragtime/files/SessionFiles.h"
 #include "ragtime/link/HostLink.h"
+#include "ragtime/link/PlainKiss.h"
 #include "ragtime/protocol/Records.h"
 #include "ragtime/protocol/Stream.h"
 
@@ -602,6 +603,66 @@ void testAShowOfHands()
     CHECK(!c.heard(Type::HandRef));
 }
 
+// Two stations on a KISS modem that isn't Data2G (Mercury, issue #171):
+// the link finds it has no groups and broadcasts KISS without extensions
+// on port 0, in segments the modem's frame holds; a session works as
+// before.
+void testPlainKissModems()
+{
+    FakeAir air;
+    FakeHost hostA(air), hostB(air);
+    hostA.setPlainKiss(126);
+    hostB.setPlainKiss(126);
+    Station a("SP2ONG", hostA), b("KG9NI", hostB);
+
+    CHECK(run(air, a, b, [&] { return a.link.plainKiss() && b.link.plainKiss(); }));
+    CHECK(a.link.groupOpen() && a.link.groupPort() == 0);
+    CHECK(a.link.modes().size() == 1 && a.link.modes()[0].name == link::PLAIN_MODE);
+
+    // A short line and a long one: one segment and two.
+    std::vector<uint8_t> shortFrame = textFrame("SP2ONG", 1, "CQ CQ de SP2ONG");
+    std::vector<uint8_t> longFrame = textFrame("SP2ONG", 2, std::string(180, 'k'));
+    CHECK(longFrame.size() > 120);
+    uint64_t id = a.link.broadcast({shortFrame, longFrame}, "", now);
+    CHECK(run(air, a, b, [&] { return a.link.burstState(id) == HostLink::BurstState::Sent; }));
+    CHECK(run(air, a, b, [&] { return heardRecords(b).size() == 2; }));
+    std::vector<protocol::Record> heard = heardRecords(b);
+    if (heard.size() == 2)
+    {
+        CHECK_EQ(heard[0].header.callsign, std::string("SP2ONG"));
+        CHECK(heard[1].as<protocol::Text>() && heard[1].as<protocol::Text>()->text == std::string(180, 'k'));
+    }
+    // Nothing keyed the modem but the burst: no KISS P.
+    CHECK_EQ(hostA.strayKeyings(), (size_t)0);
+    CHECK(hostA.burstsSent() == 1);
+    CHECK(!b.heard(Type::HeardFrom) && !b.heard(Type::HandRef));
+
+    // A session, over the VARA-style ports, as on data2g-host.
+    CHECK(a.link.call("KG9NI", now));
+    CHECK(run(air, a, b, [&] {
+        return a.link.sessionState() == HostLink::SessionState::Connected &&
+               b.link.sessionState() == HostLink::SessionState::Connected;
+    }));
+    CHECK(run(air, a, b, [&] { return a.reader.greeted() && b.reader.greeted(); }));
+
+    // Frames bigger than the modem's are cut short there and lost: what is
+    // left doesn't read as a frame, and the reader drops it.
+    FakeAir small;
+    FakeHost hostC(small), hostD(small);
+    hostC.setPlainKiss(64);
+    hostD.setPlainKiss(64);
+    Station c("SP2ONG", hostC), d("KG9NI", hostD);
+    CHECK(run(small, c, d, [&] { return c.link.plainKiss() && d.link.plainKiss(); }));
+    uint64_t cut = c.link.broadcast({longFrame}, "", now);    // 120-byte segments into 64
+    CHECK(run(small, c, d, [&] { return c.link.burstState(cut) == HostLink::BurstState::Sent; }));
+    run(small, c, d, [&] { return false; });
+    for (const auto& e : d.events)
+    {
+        std::vector<protocol::Record> records;
+        if (e.type == Type::Heard) CHECK(!protocol::decodeFrame(e.frame, records) || records.empty());
+    }
+}
+
 int main()
 {
     testTwoStations();
@@ -610,5 +671,6 @@ int main()
     testTheHostSaysNo();
     testReasonsAndTheIdleTimeout();
     testAShowOfHands();
+    testPlainKissModems();
     return ragtime_test::finish();
 }

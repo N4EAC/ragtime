@@ -61,6 +61,13 @@ std::vector<uint8_t> roundBytes(uint16_t round, uint8_t seed = 0)
 // A repair round's seed byte: its tag and channels never match a roll
 // call's, which has 0 there.
 constexpr uint8_t REPAIR_SEED = 0x01;
+// A plugin's window: 2, then the app's number and the round.
+constexpr uint8_t APP_SEED = 0x02;
+
+std::vector<uint8_t> appRoundBytes(uint16_t app, uint16_t round)
+{
+    return {APP_SEED, (uint8_t)(app >> 8), (uint8_t)(app & 0xFF), (uint8_t)(round >> 8), (uint8_t)(round & 0xFF)};
+}
 
 constexpr int SNR_LOWEST = -30;
 constexpr int SNR_HIGHEST = 32;
@@ -334,6 +341,64 @@ bool repairChannelFits(const std::string& call, uint16_t seal, int channel, int 
 int repairTag(const std::string& sender, uint16_t seal)
 {
     return hashOf(normalCallsign(sender), roundBytes(seal, REPAIR_SEED))[4];
+}
+
+// Plugins' Hands: version 2 | call 28 | value 32.
+uint64_t packAppHand(const AppHand& hand)
+{
+    std::string call = normalCallsign(hand.call);
+    if (call.empty()) return 0;
+    uint32_t field = 0;
+    if (std::optional<uint32_t> standard = packStandardCall(call)) field = *standard;
+    else field = HAND_HASH_BASE + handCallHash(call);
+    uint64_t out = (uint64_t)APP_HAND_VERSION << VERSION_SHIFT;
+    out |= (uint64_t)field << CALL_SHIFT;
+    out |= (uint64_t)hand.value;
+    return out & PAYLOAD_MASK;
+}
+
+std::optional<AppHand> unpackAppHand(uint64_t payload)
+{
+    payload &= PAYLOAD_MASK;
+    if ((int)((payload >> VERSION_SHIFT) & 7) != APP_HAND_VERSION) return std::nullopt;
+    AppHand hand;
+    uint32_t field = (uint32_t)((payload >> CALL_SHIFT) & 0x0FFFFFFF);
+    if (field < STANDARD_CALLS)
+    {
+        hand.call = unpackStandardCall(field);
+        if (hand.call.empty()) return std::nullopt;
+    }
+    else if (field >= HAND_HASH_BASE)
+    {
+        hand.hash = field - HAND_HASH_BASE;
+    }
+    else
+    {
+        return std::nullopt;
+    }
+    hand.value = (uint32_t)(payload & 0xFFFFFFFFu);
+    return hand;
+}
+
+int appHandChannel(const std::string& call, uint16_t app, uint16_t round, int channels)
+{
+    if (channels <= 0) return 0;
+    return (int)(firstWord(hashOf(normalCallsign(call), appRoundBytes(app, round))) % (uint32_t)channels);
+}
+
+bool appHandChannelFits(const std::string& call, uint16_t app, uint16_t round, int channel, int channels)
+{
+    for (int width : {8, 20, 40})
+    {
+        if (width > channels) break;
+        if (appHandChannel(call, app, round, width) == channel) return true;
+    }
+    return channels < 8 && appHandChannel(call, app, round, channels) == channel;
+}
+
+int appHandTag(const std::string& caller, uint16_t app, uint16_t round)
+{
+    return hashOf(normalCallsign(caller), appRoundBytes(app, round))[4];
 }
 
 } // namespace protocol

@@ -453,6 +453,43 @@ void testCodec()
 
 } // namespace
 
+// With no gears to list, the dialog offers the host's own modes: slowest
+// first, no ACK modes, none the host hasn't listed, none too wide.
+void testPickableModes()
+{
+    CHECK(picture::pickableModes({}, 0).empty());
+    std::vector<link::ModeInfo> offered = link::knownModes();
+    link::ModeInfo ack;
+    ack.name = "ack-4f";
+    ack.bandwidthHz = 2400;
+    ack.bytesPerCodeword = 4;
+    ack.maxCodewords = 1;
+    ack.secondsAtOne = ack.secondsAtMax = 1.0;
+    link::ModeInfo narrowAck = ack;
+    narrowAck.name = "n4-ack-8f";
+    link::ModeInfo noTimes = ack;
+    noTimes.name = "qpsk-untimed";
+    noTimes.secondsAtOne = noTimes.secondsAtMax = 0.0;
+    offered.push_back(ack);
+    offered.push_back(narrowAck);
+    offered.push_back(noTimes);
+
+    std::vector<link::ModeInfo> all = picture::pickableModes(offered, 0);
+    CHECK_EQ(all.size(), link::knownModes().size());
+    auto rate = [](const link::ModeInfo& m) { return (double)m.bytesPerCodeword * m.maxCodewords / m.secondsAtMax; };
+    for (size_t i = 0; i < all.size(); i++)
+    {
+        CHECK(all[i].name.find("ack-") == std::string::npos);
+        if (i > 0) CHECK(rate(all[i - 1]) <= rate(all[i]));
+    }
+
+    // The 500 Hz switch leaves out the wider ones.
+    std::vector<link::ModeInfo> narrow = picture::pickableModes(offered, 500);
+    CHECK(!narrow.empty());
+    CHECK(narrow.size() < all.size());
+    for (const link::ModeInfo& m : narrow) CHECK(m.bandwidthHz <= 500);
+}
+
 int main()
 {
     testFit();
@@ -460,6 +497,7 @@ int main()
     testOrient();
     testJpegOrientation();
     testAirtime();
+    testPickableModes();
     testNames();
     testCodec();
     return ragtime_test::finish();

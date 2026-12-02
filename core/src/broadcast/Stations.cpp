@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "ragtime/globus/Globe.h"
+#include "ragtime/radio/Bands.h"
 
 namespace ragtime
 {
@@ -30,6 +31,8 @@ constexpr ColumnName COLUMN_NAMES[COLUMN_COUNT] = {
     {Column::Key, "Key", "key"},
     {Column::Services, "Services", "services"},
     {Column::Snr, "SNR", "snr"},
+    {Column::Band, "Band", "band"},
+    {Column::Frequency, "Frequency", "frequency"},
 };
 
 const char* const DOT_FILLED = "\xe2\x97\x8f";  // ●
@@ -157,11 +160,20 @@ Station& Stations::touch(const std::string& call, uint64_t nowMs)
     return s;
 }
 
+Station& Stations::heardNow(const std::string& call, uint64_t nowMs)
+{
+    Station& s = touch(call, nowMs);
+    // Only the latest hearing names the dial: a record told late (a
+    // repair, say) leaves it.
+    if (nowMs >= s.lastHeardMs) s.dialHz = dialHz_;
+    return s;
+}
+
 bool Stations::heard(const std::string& call, uint64_t nowMs, std::optional<double> snr)
 {
     std::string normal = protocol::normalCallsign(call);
     if (normal.empty() || normal == me_) return false;
-    Station& s = touch(normal, nowMs);
+    Station& s = heardNow(normal, nowMs);
     if (!snr || !std::isfinite(*snr)) return true;
     // One burst, told twice: by its HEARD line and by the Hand reference
     // its frames came with, in either order, with the same figure.
@@ -213,7 +225,7 @@ void Stations::handCheckIn(const std::string& call, const std::string& locator, 
                            bool automatic, uint64_t nowMs)
 {
     if (call.empty() || call == me_) return;
-    Station& s = touch(call, nowMs);
+    Station& s = heardNow(call, nowMs);
     if (!s.helloHeard) s.takes = protocol::TAKES_ALL_V0;
     s.helloHeard = true;
     s.acceptsSessions = acceptsSessions;
@@ -230,7 +242,7 @@ void Stations::onRecord(const protocol::Record& record, uint64_t nowMs)
 {
     const std::string& call = record.header.callsign;
     if (call.empty() || call == me_) return;
-    Station& s = touch(call, nowMs);
+    Station& s = heardNow(call, nowMs);
 
     if (const protocol::Hello* hello = record.as<protocol::Hello>())
     {
@@ -372,6 +384,10 @@ std::string Stations::cell(const Station& s, Column column, uint64_t nowMs) cons
             return s.automatic ? "automatic" : std::string();
         case Column::Snr:
             return s.snrDb ? gearbox::formatDb(*s.snrDb) : std::string();
+        case Column::Band:
+            return s.dialHz != 0 ? radio::bandOf(s.dialHz) : std::string();
+        case Column::Frequency:
+            return s.dialHz != 0 ? radio::formatMHz(s.dialHz) : std::string();
     }
     return std::string();
 }
@@ -417,6 +433,13 @@ std::vector<const Station*> Stations::sorted(Column column, bool ascending, uint
                 return numbers(bearingDegrees(*a), bearingDegrees(*b));
             case Column::Services:
                 return (int)b->automatic - (int)a->automatic;
+            case Column::Band:
+            {
+                size_t x = radio::bandOrder(radio::bandOf(a->dialHz)), y = radio::bandOrder(radio::bandOf(b->dialHz));
+                return x < y ? -1 : (x > y ? 1 : 0);
+            }
+            case Column::Frequency:
+                return a->dialHz < b->dialHz ? -1 : (a->dialHz > b->dialHz ? 1 : 0);
         }
         return 0;
     };
@@ -433,6 +456,10 @@ std::vector<const Station*> Stations::sorted(Column column, bool ascending, uint
                 return !s->automatic;
             case Column::Snr:
                 return !s->snrDb.has_value();
+            case Column::Band:
+                return s->dialHz == 0 || radio::bandOf(s->dialHz).empty();
+            case Column::Frequency:
+                return s->dialHz == 0;
             default:
                 return false;
         }

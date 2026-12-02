@@ -56,6 +56,47 @@ The top nibble of `0xA0` says Ragtime, and the bottom one the protocol
 version, so a version 1 frame opens with `0xA1`. A receiver drops a frame
 whose first byte it doesn't know.
 
+### KISS without extensions
+
+A KISS modem that isn't Data2G (Mercury, say) answers `BCAST OPEN` with
+`WRONG`: it has none of Data2G's extensions to KISS, no groups, no
+ACKMODE and no `MODES` list, and its frames are its own size (Mercury's
+are its listen mode's frame less 3 bytes; in DATAC3, 123). The station
+then broadcasts on the modem's KISS port 0 itself, and sends no KISS
+commands there: Mercury takes command `0x02` (KISS P) for VARA's raw data
+and transmits it.
+
+Each broadcast frame (above, up to 255 bytes) goes as 1 to 15 KISS data
+frames (`0x00`, port 0), **segments**, each at most the modem's frame
+size as the operator sets it (Settings > Station, 120 bytes by default):
+
+| Bytes | Field | Meaning |
+| --- | --- | --- |
+| 0 | frame number | counts up for each frame the station sends, wrapping at 256 |
+| 1 | index, count | high nibble: this segment, from 0; low nibble: how many, 1 to 15 |
+| 2- | data | the frame's next bytes |
+
+The data of all the segments in order is the frame, cut into equal
+pieces of the segment size less 2, the last shorter. A receiver puts
+segments with the same number and count together, in any order, for up
+to a minute: a frame missing a segment is lost, as a D2G frame is with
+any of its codewords. A segment heard twice before its frame is whole
+starts that frame again. There is no marker and no check of Ragtime's
+own at this layer: the modem checks its own frames, and a frame that
+doesn't open with `0xA1` is dropped like any other (above), which is
+what becomes of other traffic on port 0. The header is never all zero,
+so no segment is either.
+
+A burst is **Sent** at the first `PTT OFF` after a `PTT ON` that came once
+it was written, or, from a modem that never says PTT, once its airtime
+and 10 s more have passed; **Not sent** as on data2g-host. The station
+lists one mode, `kiss`: a segment's data bytes a codeword and the
+segment's seconds (Settings > Station, 4 s by default) each, so seal
+windows, repairs and file estimates come out in the modem's airtime. It
+never sends `BCAST MODE`, has no gearshift, and has no Hands, so a check-in
+calls no roll call and a seal opens no Hand window. Only stations on the
+same kind of modem hear each other.
+
 ## Records
 
 Every record has the same outline:
@@ -80,7 +121,7 @@ length.
 
 | Type | Name | Body | Is an item? |
 | --- | --- | --- | --- |
-| `0x01` | Hello | version, flags, takes, [locator, [software]] | no |
+| `0x01` | Hello | version, flags, takes, [locator, [software, [apps]]] | no |
 | `0x02` | Status | state, [partner] | no |
 | `0x03` | RollCall | round, delay, channels, count, in | no |
 | `0x10` | Text | flags, [to], text | **yes** |
@@ -100,6 +141,7 @@ length.
 | `0x43` | RepairRequest | to, seal, seal digest, flags, items, items wanted, files | no |
 | `0x44` | ItemParity | seal, count, items, index, bytes | no |
 | `0x45` | SealRound | seal, delay, channels, flags | no |
+| `0x50` | App | app, flags, [to], [notice], [hands], data | no |
 
 `0x41` was Ragtime 0.1's RepairRequest, which listed the pieces missing.
 It is retired: a newer station skips it as a type it doesn't know, and
@@ -119,12 +161,14 @@ frame as a check-in.
 | takes | 1 | The records the sender takes. Bit 0: Text and Ack. Bit 1: Status. Bit 2: session files (FileOffer to FileCancel). Bit 3: broadcast files (FileAnnounce, FilePiece). Bit 4: Seal, RepairRequest, RepairRefused and ItemParity. Bit 5: Ping and Pong (0.2.0 on). Bit 6: Reaction (0.2.0 on). Version 0 sends `0x7F`, and sent `0x1F` before 0.2.0 |
 | locator | 4, optional | Maidenhead, packed (Fields); 0 for none |
 | software | 1 + n, optional | A short string, at most 64 bytes, such as `Ragtime 0.1.0` |
+| apps | 1 + 2n, optional | The plugins running here: a count, at most 16, then each one's app number (2 bytes; Apps, below). Sent only when there is one, with software before it (empty if need be) |
 
 A station never offers a file to one whose Hello lacks bit 2 of takes;
 the file ends Not taken.
 
-**RollCall** (`0x03`) rides beside its sender's Hello and asks every
-Ragtime that hears it to check in by Hand (Roll calls, below).
+**RollCall** (`0x03`) asks every Ragtime that hears it to check in by
+Hand (Roll calls, below). It goes alone in its frame; Ragtime 0.4 and
+earlier sent it beside the sender's Hello.
 
 | Field | Bytes | Meaning |
 | --- | --- | --- |
@@ -231,7 +275,16 @@ since its last seal.
 | previous | 12 | The previous seal's record digest; zeros before the first |
 | first item | 3 | The first item's sequence number |
 | count | 1 | Items listed, at most 255 |
-| digests | 12 each | The record digest of first item, first item + 1, and so on |
+| digests | 12 each | The record digest of first item, first item + 1, and so on; zeros for an item that never went, and for a sealed App record (below) |
+| apps | 1, when any follow | Sealed App records among the items: how many, then for each its place (1 byte, counted from 0 at first item), its app number (2) and its record digest (12) |
+
+A sealed App record (docs/PLUGINS.md, "Sealed sends") is listed with
+zeros in the digests and its own digest under apps. A receiver from
+before sealed App records reads the seal's fields and skips the rest, so
+to it the item never went and it never asks for one; a receiver that
+knows them takes the digest from apps, and asks for the record only when
+it runs that app's plugin. A seal with no sealed App record has no apps
+field, byte for byte as before.
 
 A file is listed once, by its FileAnnounce's digest, which covers its
 size, piece size and whole-file digest. There is no digest per piece:
@@ -296,7 +349,10 @@ lists (Parity, below).
 | bytes | the rest | The symbol, an even number of bytes |
 
 **SealRound** (`0x45`): rides with a Seal in one burst, which opens a
-Hand window for repair requests (Repairs by Hand, below).
+Hand window for repair requests (Repairs by Hand, below). It follows
+the Seal in the same frame when both fit, so a burst in an FSK mode,
+which carries one frame, has both; Ragtime 0.4 sent it in a frame of
+its own after the Seal.
 
 | Field | Bytes | Meaning |
 | --- | --- | --- |
@@ -329,8 +385,9 @@ s1 × 24 + s2 for a six-character one. 0 means none.
 A station numbers its own records, separately for its broadcasts and for
 each session:
 
-- An **item** (Text, FileOffer, FileAnnounce) takes the next number. The
-  first is 1; after `0xFFFFFF` it starts again at 1. 0 means no item yet.
+- An **item** (Text, FileOffer, FileAnnounce, and an App record sent
+  sealed) takes the next number. The first is 1; after `0xFFFFFF` it
+  starts again at 1. 0 means no item yet.
 - A **part of an item** (FileData, FilePiece) carries its item's number.
 - **Anything else** (Hello, Status, Ack, Reaction, the file answers, Seal,
   RepairRequest) carries the newest item's number, so a listener can see
@@ -560,7 +617,8 @@ into the window that burst's sender opened, so a station can't check in
 by Hand on its own: it answers someone's roll call.
 
 - **Calling.** Request roll call (Station > Request roll call, Ctrl+I)
-  sends the Hello and a RollCall in one frame, with a window over all our Hand channels (40,
+  sends a RollCall alone (19 bytes with a five-letter call, one codeword
+  in most modes), with a window over all our Hand channels (40,
   or 8 with the 500 Hz setting) `delay` after its burst, armed with
   `HAND LISTEN` before the burst can go. The tag that seeds the Hands'
   CRC is byte 4 of SHA-256 over net control's callsign, a zero byte and
@@ -759,18 +817,54 @@ the host's `MODES` lists them.
 - It seals its FileAnnounces, and its Texts only when the operator
   asks for it (Ragtime's "Seal my broadcast messages", off by default,
   because a seal costs a transmission of its own). Other records are
-  never sealed.
+  never sealed, except App records a plugin sends sealed (docs/PLUGINS.md,
+  "Sealed sends"), which are sealed whatever the chat setting.
 - It seals the items it has broadcast and not yet sealed: when nothing
   of its own is on the way and either the last item went 60 s ago or a
   file's first pass has just ended, and in any case once the oldest
   unsealed item is 10 minutes old.
+- **A chat seal rides with the next burst.** When the 60 s quiet makes a
+  seal due over items with no file among them (chat lines and sealed
+  App records), it doesn't key alone at once: it waits for the next
+  burst of ours (a line, a reaction, a Hello, a plugin's message) and
+  goes at its end, with its SealRound and Hand window where it would
+  have one alone, listing only the items before that burst. It goes
+  alone once nothing of ours has gone for 3 minutes, or 10 minutes
+  after its oldest item. Where the host does Hands and the burst can't
+  have the window (a roll call's or a plugin's), or the seal and round
+  don't fit, it doesn't ride. Nor does it ride in a burst that sends one
+  of its items again or fixes one (Edits), which it would list as it
+  was. Each ride saves a keying: on an FSK floor mode the head, a
+  control codeword and the key-up, about 5 s, plus a turn of the
+  channel.
+- **A seal not yet due rides free.** A burst's last codeword is padded
+  to its end. A burst of ours whose padding has room for the seal over
+  what is settled (not counting lines that can still be fixed, whose
+  seal would end the fix) carries it there, so it costs no airtime at
+  all. In the FSK modes, where a burst is one frame, the seal goes into
+  that frame; elsewhere in a frame of its own when that costs no more.
 - A seal lists a run of consecutive numbers. An item that never went (its
   burst was Not sent) is listed with a zero digest, so nobody asks for
   it; a run that starts with such items starts after them. A gap in the
   numbers (unsealed chat between files) ends a run, and the next run is
   another seal. A run too long for one frame goes as several seals, a
   frame each. The seals made at one time are packed into bursts together.
-- A seal burst that is Not sent goes again, three tries in all.
+- **A file's seal rides with its last pieces.** The seal over a file
+  (and over what else of ours is settled before it) goes in the burst
+  that ends the file's first pass, after its pieces, with its SealRound
+  where it would have one, when it fits in that burst (12 s at most):
+  in a frame of its own, or in the last piece's frame when that is
+  cheaper, which in an FSK mode is the only way (a short last piece).
+  The pieces come first, so a listener knows what it lacks when the seal
+  arrives, and nothing keys again for the seal straight after the file
+  (#185: on an empty channel a voice clip ended in a keying for its
+  pieces and another, at once, for its seal). A seal riding in a file's
+  burst may follow one riding in an earlier file's burst still waiting
+  to go, as bursts that yield keep their order. A last burst too full
+  for it is followed by the seal alone, as above.
+- A seal burst that is Not sent goes again, three tries in all; a seal
+  that rode in a file's burst goes again alone, and the pieces go again
+  without it.
 - When a seal burst is Sent, a **listening window** opens: 3 × the
   airtime of a one-codeword burst in its mode, plus 4 s (52 s in
   fsk16r25-r1/3, 13 s in qpsk-r1/3).
@@ -843,8 +937,9 @@ the host's `MODES` lists them.
   share one refusal, and the same refusal goes at most once in 10
   minutes. A request with no window open opens one for it.
 - A window with no requests ends the repairs, except that a seal over a
-  file goes again after it, at most twice more, in case the seal or a
-  request was lost (NORM's flush, repeated).
+  file goes again after it, once, in case the seal or a request was lost
+  (NORM's flush). A listener that loses both copies still asks, 3
+  minutes on (below, "No seal at all" and "A round's seal lost").
 - A request that comes with no window open (a listener that pressed
   Receive late) opens one, so others can join it.
 - A request under seal 0 is answered with the seal over each file it
@@ -863,7 +958,8 @@ the host's `MODES` lists them.
 - It keeps what it heard of each station (items, seals, and which files
   it heard pieces of) for 2 hours.
 - On a seal it works out what it lacks: items it never heard or heard
-  differently, how many pieces it lacks of files it is receiving (less
+  differently (a sealed App record only when it runs that app's
+  plugin), how many pieces it lacks of files it is receiving (less
   the parity pieces it holds), and a seal it missed (each seal names the
   previous one; the request then has the missed seal's number, a zero
   digest and flag bit 0). For each it asks a want sized for its loss
@@ -873,7 +969,9 @@ the host's `MODES` lists them.
   lost), or an older seal or item of that station. A station that just
   tuned in doesn't ask for what went before.
 - It waits a random time within the window less its own request's
-  airtime and 2 s, reckoned in its own mode. Requests it hears from
+  airtime and 2 s, reckoned in its own mode; with a Hand window heard
+  (a SealRound beside the seal, or a roll call), that wait starts when
+  the Hand window is over (Repairs by Hand, below). Requests it hears from
   others to the same station meanwhile speak for it, if their asker's
   gear is no faster than its own (both worked out on its own ladder from
   the two S/N figures; a figure missing counts as the gear in use): the
@@ -969,10 +1067,11 @@ An early version (Jeff, 2026-11-16; the plan is the doc "Repairs by
 Hand"): a station missing something under a seal asks for it with a
 Hand, 10.56 s at -19 dB, in place of a RepairRequest burst.
 
-- **The sender** sends a seal alone in its burst with a SealRound and a
-  Hand window over all its channels, 3 s after the burst. A seal that
-  won't fit one burst with the round, or a host with no Hands (no REF
-  yet), goes as before. The tag is byte 4 of SHA-256 over the sender's
+- **The sender** sends a seal with a SealRound, in one frame when they
+  fit, and a Hand window over all its channels, 3 s after the burst: a
+  burst of its own, or a burst of ours it rides in (Seals and repair,
+  above). A seal that won't fit one burst with the round, or a host with
+  no Hands (no REF yet), goes as before. The tag is byte 4 of SHA-256 over the sender's
   call, a `0x01` byte and the seal number, big-endian, so a roll call's
   Hand (seed `0x00`) never decodes as a repair Hand, nor the reverse.
 - **The listener** that heard the seal, lacks items or pieces of one
@@ -982,11 +1081,28 @@ Hand, 10.56 s at -19 dB, in place of a RepairRequest burst.
   window's channels. That Hand is its request: no RepairRequest goes
   for that lack unless the Hand doesn't go (refused or dropped), when
   it asks by burst as before. A lack wider than one Hand holds (the
-  seal itself, two files, over the caps below) asks by burst.
+  seal itself, an earlier seal, two files, over the caps below) asks by
+  burst.
+- **Not over the Hands.** A request burst keyed in the Hand window
+  would land tens of dB over the Hands in its passband, and no host
+  holds for them (a host holds its KISS bursts for a burst it hears
+  arriving or a CW ID, and a Hand has no header). So any station that
+  hears a SealRound, or a roll call, keeps its request bursts until
+  that window is over (the delay, 10.56 s and the 0.6 s search after it
+  heard the burst), then waits a random time within a listening window,
+  as after a seal (ragtime #185).
 - **The sender** takes each Hand that unpacks and sits in its call's
   channel as a RepairRequest for every item of the seal, with the
-  number of symbols wanted, and repairs as for any request. The repair
-  round keeps its normal window.
+  number of symbols wanted, and repairs as for any request. The
+  listening window stays open until the Hand window is over (the host's
+  `HAND END`), and then a normal listening window more, for the
+  requests by burst that waited for the Hands. A round with Hands in it
+  goes that much later. Without the first part, in a mode whose window is
+  shorter (3 one-codeword bursts and 4 s against 3 s, 10.56 s and the
+  0.6 s search), the window would end before the Hands came, the seal
+  would go again into the host's hold and key as the Hands ended, and
+  the round would wait a window more, while each station that asked by
+  Hand, hearing the seal again, asked by burst as well (ragtime #185).
 
 **What a repair Hand says.** 63 bits, most significant first:
 
@@ -1037,7 +1153,7 @@ asking by Hand over a seal sent again.
   Ack goes as soon as the station decodes the message. A reply typed
   while another station's burst was on air waits for it to end, then
   takes each of data2g-host's 1 s slots with probability (P + 1) / 256.
-  Ragtime sets KISS P to 191 as it connects (the host's own default is
+  Ragtime sets KISS P to 191 once the group opens (the host's own default is
   63): 75% a slot, so 94% of such replies go within two slots, inside
   the gap. The operator sees the estimate (pieces, airtime, when repairs end
   at the latest) before it goes; Ragtime refuses a file that would take
@@ -1286,6 +1402,116 @@ whole clip again once repair fills the holes.
 A receiver from 0.2 or before reads a voice message as a plain `.sot`
 file.
 
+## Apps
+
+Plugins (docs/PLUGINS.md) send their own bytes in App records. Ragtime
+never reads those bytes; it routes them by app number to the plugin, on
+D2G or in a ragchew, and shows their notices to people.
+
+**App** (`0x50`):
+
+| Field | Bytes | Meaning |
+| --- | --- | --- |
+| app | 2 | Which plugin (App numbers, below). Never 0 |
+| flags | 1 | Bit 0: a to follows. Bit 1: a notice follows. Bit 2: start wanted, a receiver with the plugin but not running starts it for this record. Bit 3: sealed (below). Bit 4: a Hand window follows ("Plugins' Hands", below). Other bits 0, and a receiver ignores any it doesn't know |
+| to | 2 to 8, when flagged | The station it is for, packed |
+| notice | 1 + n, when flagged | A short string, at most 48 bytes, shown to people: "invites K7ABC to tic-tac-toe" |
+| hands | 4, when flagged | The window: round (2, never 0), delay in tenths of a second (1, never 0) and channels (1, never 0). Never with bit 3 |
+| data | the rest | The plugin's bytes, any length from 0 |
+
+An App record is not an item: it carries the newest item's number, is
+never sealed and never repaired, unless it is sent **sealed** (bit 3,
+on D2G only). A sealed one is an item: it takes the next item number,
+the next seal lists it (with zeros, and its digest under the seal's
+apps), and a station running its plugin that lacks it asks for it as for
+a sealed Text, and gets it again or rebuilt from ItemParity. A station
+without the plugin passes it over. A plugin that needs its bytes to
+arrive seals them, does its own acknowledgements and retries, or uses a
+ragchew, whose stream is reliable. A sealed App record's bit is in its
+flags, so in its record digest.
+
+- **On D2G** App records go in Ragtime's bursts through the same queue,
+  gear and channel access as chat, packed into frames beside other
+  records. A to is a label, as on an addressed Text: every station
+  hears the record. A record never spans two frames, so data, to and
+  notice must fit the frame (docs/PLUGINS.md, "The largest message").
+- **In a ragchew** they go into the stream to the partner, ahead of file
+  data as Texts do. A to, if any, is the partner.
+- **A notice** shows as a line in the Broadcast or Session tab on every
+  Ragtime that hears it, with the plugin or without: "AG7EW invites K7ABC
+  to tic-tac-toe · Tic-tac-toe". A Ragtime without the plugin names it
+  from the table below and drops the data.
+- **Heard twice:** an App record with the same sender, seq, time and
+  body as one already heard is passed to its plugin once.
+- **Hello's apps** list the plugins running at the sender, so a ragchew
+  partner knows which plugins it can play with.
+
+### Plugins' Hands
+
+A plugin may ask the stations that hear one of its App records to
+answer it by Hand (docs/PLUGINS.md, "Hands"): who wants a game of
+chess, who votes for which answer. It is a roll call's window opened by
+a plugin, with 32 bits of the plugin's own in each Hand in place of the
+square and the S/N.
+
+- **The window.** The App record carries bit 4 and its window: a round
+  of the sender's own (never 0), the delay after the burst at which the
+  Hands go (3 to 20 s, in tenths), and the channels (the first 8, 20 or
+  40 of the sender's, no more than it has). It goes in a burst of its
+  own on D2G, never in a ragchew, never sealed and never repaired: a
+  window rebuilt a minute later is long closed. The sender arms it with
+  `HAND LISTEN` before the burst can go, as for a roll call. A station
+  has one window at a time (the host keeps one), shared by roll calls,
+  seal rounds and plugins: a plugin's waits until the others' are over,
+  and while it is open no roll call is called and a seal goes without
+  its SealRound.
+- **The tag** is byte 4 of SHA-256 over the sender's callsign, the byte
+  2, the app number and the round (both big-endian), so a plugin's
+  Hands never count in a roll call (byte 0), a seal round (byte 1) or
+  another plugin's window.
+- **Answering** is the plugin's to choose, with Ragtime's checks: only a
+  plugin running that app, allowed Hands by its operator, answers; one
+  Hand a window; not in a ragchew, nor while sending is held; only while
+  no other Hand of the station's waits to go (the host sends one at a
+  time); and only within the delay less a second of hearing the burst.
+  The Hand goes on the burst's reference `delay` after it, like a roll
+  call's answer.
+- **The channel** is the first 4 bytes of SHA-256 over the answering
+  station's callsign, the byte 2, the app number and the round,
+  big-endian, modulo the smaller of the window's channels and its own.
+- **The sender** takes each Hand that unpacks as a plugin's (below),
+  drops one whose call isn't in the channel that call would pick at 8,
+  20 or 40 channels (a false decode), one from its own call and a second
+  from a call heard already, and hands the rest to the plugin with the
+  S/N its host heard them at.
+
+**What a plugin's Hand says.** 63 bits, most significant first:
+
+| Field | Bits | Meaning |
+| --- | --- | --- |
+| version | 3 | 2 |
+| call | 28 | The answering station's callsign, as in a roll call's Hand: a standard callsign as a number, or `2^28 - 2^22` plus the 22-bit hash of any other |
+| value | 32 | The plugin's own: a game's number, a vote, a bit field of wants |
+
+A Hand of version 2 with a call number between the standard ones and the
+hashes is not ours: dropped. Version 1 is a repair round's ("Repairs by
+Hand").
+
+### App numbers
+
+Permanent and never reused. A new plugin asks for a number by a pull
+request to this table.
+
+| App | Name | Where |
+| --- | --- | --- |
+| 0 | never sent | |
+| 1 | Radio Arcade | https://github.com/tcarwash/radio_arcade |
+| 2 | Pixel QSO | https://github.com/tcarwash/pixelqso |
+| 3 | Telautograph (the whiteboard) | this repository, `plugins/python/telautograph/` |
+| 4 | Tic-tac-toe (the bench's game, PLUGINS.md "The bench's game") | this repository, `tests/TicTacToe.h` |
+| `0xF000` to `0xFFFE` | for trying things out, never in a released plugin (`0xF000`: the Hello example, `plugins/python/examples/hello/`) | |
+| `0xFFFF` | never sent | |
+
 ## Growing the protocol
 
 - A receiver skips a record of a type it doesn't know, by its length, and
@@ -1294,8 +1520,8 @@ file.
   fixed layout (Hello, Status, Ack, Ping, Pong, Reaction, FileOffer, FileAnswer,
   FileSaved, FileCancel, FileAnnounce, Seal, RepairRefused), so new
   fields go on the end.
-  Text, FileData, FilePiece, RepairRequest and ItemParity run to the end
-  of the record and can't grow that way.
+  Text, FileData, FilePiece, RepairRequest, ItemParity and App run to
+  the end of the record and can't grow that way.
 - A new text table takes a new coding number in Text's flags.
 - A change an old receiver would misread takes a new version: `0xA1`,
   and Hello's version 1.

@@ -1,8 +1,8 @@
 # libsotto for voice messages, built when configuring if no libsotto is
 # found (RAGTIME_BUILD_SOTTO, Linux and macOS).
 #
-# Ragtime loads libsotto at run time and never links it (LGPL through
-# Codec 2), so nothing here is linked: this only puts a libsotto where the
+# Ragtime loads libsotto at run time and never links it, so nothing here
+# is linked: this only puts a libsotto where the
 # program looks for one. packaging/build-sotto.sh builds it at the commit
 # pinned in packaging/sotto.sh into <build>/build-sotto/out, one folder
 # above build/app/ragtime and build/tests/..., where voice::Sotto looks
@@ -34,7 +34,7 @@ endif()
 
 set(_have "")
 if(APPLE AND RAGTIME_MACOS_SOTTO_DIR)
-    foreach(name libsotto.0.dylib libcodec2.1.2.dylib licences/sotto.txt licences/codec2.txt commit.txt)
+    foreach(name libsotto.0.dylib licences/sotto.txt licences/kissfft.txt commit.txt)
         if(NOT EXISTS "${RAGTIME_SOTTO_OUT}/${name}")
             message(FATAL_ERROR "Missing prebuilt codec file ${RAGTIME_SOTTO_OUT}/${name}; run packaging/macos/build-sotto.sh first")
         endif()
@@ -64,9 +64,13 @@ else()
     if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
         list(APPEND _sotto_env MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET})
     endif()
+    set(_sotto_recipe "${CMAKE_SOURCE_DIR}/packaging/build-sotto.sh")
+    if(APPLE)
+        set(_sotto_recipe "${CMAKE_SOURCE_DIR}/packaging/macos/build-sotto.sh")
+    endif()
     execute_process(
         COMMAND ${CMAKE_COMMAND} -E env ${_sotto_env}
-                bash -e ${CMAKE_SOURCE_DIR}/packaging/build-sotto.sh ${RAGTIME_SOTTO_OUT}
+                bash -e ${_sotto_recipe} ${RAGTIME_SOTTO_OUT}
         RESULT_VARIABLE _result
         OUTPUT_VARIABLE _output
         ERROR_VARIABLE _output)

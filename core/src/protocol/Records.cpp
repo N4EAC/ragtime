@@ -28,6 +28,12 @@ constexpr uint8_t REPAIR_WANT_SEAL = 0x01;
 constexpr int REPAIR_SNR_SHIFT = 1;
 constexpr uint8_t REPAIR_SNR_CODES = 127;
 
+constexpr uint8_t APP_TO = 0x01;
+constexpr uint8_t APP_NOTICE = 0x02;
+constexpr uint8_t APP_START = 0x04;
+constexpr uint8_t APP_SEALED = 0x08;
+constexpr uint8_t APP_HANDS = 0x10;
+
 constexpr uint32_t MAX_SEQ = 0xFFFFFF;
 
 bool putShortString(std::vector<uint8_t>& out, const std::string& text, size_t limit)
@@ -62,7 +68,13 @@ bool encodeBody(const Body& body, std::vector<uint8_t>& out, bool canonical)
                                         (b.automatic ? HELLO_AUTOMATIC : 0)));
                 out.push_back(b.takes);
                 putNumber(out, packLocator(b.locator), 4);
-                if (!b.software.empty() && !putShortString(out, b.software, 64)) return false;
+                if (b.apps.size() > MAX_HELLO_APPS) return false;
+                if ((!b.software.empty() || !b.apps.empty()) && !putShortString(out, b.software, 64)) return false;
+                if (!b.apps.empty())
+                {
+                    out.push_back((uint8_t)b.apps.size());
+                    for (uint16_t app : b.apps) putNumber(out, app, 2);
+                }
                 return true;
             }
             else if constexpr (std::is_same_v<T, RollCall>)
@@ -193,6 +205,18 @@ bool encodeBody(const Body& body, std::vector<uint8_t>& out, bool canonical)
                 putNumber(out, b.firstItem, 3);
                 out.push_back((uint8_t)b.items.size());
                 for (const Digest& d : b.items) putDigest(out, d);
+                // Sealed App records go on the end, which an older
+                // receiver skips; none, and the seal is as it always was.
+                if (b.apps.empty()) return true;
+                if (b.apps.size() > b.items.size()) return false;
+                out.push_back((uint8_t)b.apps.size());
+                for (const SealedApp& a : b.apps)
+                {
+                    if (a.index >= b.items.size()) return false;
+                    out.push_back(a.index);
+                    putNumber(out, a.app, 2);
+                    putDigest(out, a.digest);
+                }
                 return true;
             }
             else if constexpr (std::is_same_v<T, RepairRequest>)
@@ -245,6 +269,27 @@ bool encodeBody(const Body& body, std::vector<uint8_t>& out, bool canonical)
                 out.insert(out.end(), b.bytes.begin(), b.bytes.end());
                 return true;
             }
+            else if constexpr (std::is_same_v<T, App>)
+            {
+                if (b.app == APP_NONE || b.app == APP_RESERVED) return false;
+                // A window is for one burst: never sealed and repaired.
+                if (b.hands && (b.sealed || b.hands->round == 0 || b.hands->delayTenths == 0 || b.hands->channels == 0))
+                    return false;
+                putNumber(out, b.app, 2);
+                out.push_back((uint8_t)((b.to.empty() ? 0 : APP_TO) | (b.notice.empty() ? 0 : APP_NOTICE) |
+                                        (b.start ? APP_START : 0) | (b.sealed ? APP_SEALED : 0) |
+                                        (b.hands ? APP_HANDS : 0)));
+                if (!b.to.empty() && !putCallsign(out, b.to)) return false;
+                if (!b.notice.empty() && !putShortString(out, b.notice, MAX_APP_NOTICE)) return false;
+                if (b.hands)
+                {
+                    putNumber(out, b.hands->round, 2);
+                    out.push_back(b.hands->delayTenths);
+                    out.push_back(b.hands->channels);
+                }
+                out.insert(out.end(), b.data.begin(), b.data.end());
+                return true;
+            }
         },
         body);
 }
@@ -279,6 +324,18 @@ DecodeResult decodeBody(uint8_t type, Reader& in, Record& out)
             if (!in.done() && !in.u32(locator)) return DecodeResult::Malformed;
             b.locator = unpackLocator(locator);
             if (!in.done() && !in.shortString(b.software)) return DecodeResult::Malformed;
+            if (!in.done())
+            {
+                uint8_t count = 0;
+                if (!in.u8(count)) return DecodeResult::Malformed;
+                for (uint8_t i = 0; i < count; i++)
+                {
+                    uint16_t app = 0;
+                    if (!in.u16(app)) return DecodeResult::Malformed;
+                    if (b.apps.size() < MAX_HELLO_APPS) b.apps.push_back(app);
+                }
+                // Anything after is a later version's, left alone.
+            }
             return decoded(out, std::move(b));
         }
         case RecordType::Status:
@@ -421,6 +478,18 @@ DecodeResult decodeBody(uint8_t type, Reader& in, Record& out)
             {
                 if (!in.digest(d)) return DecodeResult::Malformed;
             }
+            // The sealed App records, when any follow.
+            uint8_t apps = 0;
+            if (in.u8(apps))
+            {
+                for (uint8_t i = 0; i < apps; i++)
+                {
+                    SealedApp a;
+                    if (!in.u8(a.index) || !in.u16(a.app) || !in.digest(a.digest) || a.index >= count)
+                        return DecodeResult::Malformed;
+                    b.apps.push_back(a);
+                }
+            }
             return decoded(out, std::move(b));
         }
         case RecordType::RepairRequest:
@@ -471,6 +540,26 @@ DecodeResult decodeBody(uint8_t type, Reader& in, Record& out)
             b.bytes = in.rest();
             return decoded(out, std::move(b));
         }
+        case RecordType::App:
+        {
+            App b;
+            uint8_t flags = 0;
+            if (!in.u16(b.app) || !in.u8(flags)) return DecodeResult::Malformed;
+            if (b.app == APP_NONE || b.app == APP_RESERVED) return DecodeResult::Malformed;
+            if ((flags & APP_TO) != 0 && !in.callsign(b.to)) return DecodeResult::Malformed;
+            if ((flags & APP_NOTICE) != 0 && !in.shortString(b.notice)) return DecodeResult::Malformed;
+            b.start = (flags & APP_START) != 0;
+            b.sealed = (flags & APP_SEALED) != 0;
+            if ((flags & APP_HANDS) != 0)
+            {
+                AppHands h;
+                if (!in.u16(h.round) || !in.u8(h.delayTenths) || !in.u8(h.channels)) return DecodeResult::Malformed;
+                if (b.sealed || h.round == 0 || h.delayTenths == 0 || h.channels == 0) return DecodeResult::Malformed;
+                b.hands = h;
+            }
+            b.data = in.rest();
+            return decoded(out, std::move(b));
+        }
     }
     Unknown b;
     b.type = type;
@@ -497,6 +586,30 @@ std::optional<double> repairSnr(uint8_t code)
 bool isItem(RecordType type)
 {
     return type == RecordType::Text || type == RecordType::FileOffer || type == RecordType::FileAnnounce;
+}
+
+bool isItem(const Record& record)
+{
+    if (const App* app = record.as<App>()) return app->sealed;
+    return isItem((RecordType)record.type());
+}
+
+Digest listedDigest(const Seal& seal, size_t index)
+{
+    for (const SealedApp& a : seal.apps)
+    {
+        if (a.index == index) return a.digest;
+    }
+    return index < seal.items.size() ? seal.items[index] : Digest{};
+}
+
+std::optional<uint16_t> sealedAppAt(const Seal& seal, size_t index)
+{
+    for (const SealedApp& a : seal.apps)
+    {
+        if (a.index == index) return a.app;
+    }
+    return std::nullopt;
 }
 
 bool isPartOfItem(RecordType type)
@@ -529,7 +642,8 @@ uint8_t Record::type() const
             else if constexpr (std::is_same_v<T, Seal>) return (uint8_t)RecordType::Seal;
             else if constexpr (std::is_same_v<T, RepairRequest>) return (uint8_t)RecordType::RepairRequest;
             else if constexpr (std::is_same_v<T, RepairRefused>) return (uint8_t)RecordType::RepairRefused;
-            else return (uint8_t)RecordType::ItemParity;
+            else if constexpr (std::is_same_v<T, ItemParity>) return (uint8_t)RecordType::ItemParity;
+            else return (uint8_t)RecordType::App;
         },
         body);
 }

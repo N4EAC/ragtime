@@ -98,6 +98,9 @@ void likelyNow()
         CHECK(kc2g->onNow);
         CHECK_EQ(kc2g->lastWorkedMs, T0 + 8 * DAY + 2 * HOUR);
         CHECK_EQ(workLine(*kc2g), std::string("At this hour 5 days, 17 m \xc2\xb7 worked 3"));
+        // With 17 m shown beside the call, the line leaves it out.
+        CHECK_EQ(workLine(*kc2g, "17 m"), std::string("At this hour 5 days \xc2\xb7 worked 3"));
+        CHECK_EQ(workLine(*kc2g, "20 m"), std::string("At this hour 5 days, 17 m \xc2\xb7 worked 3"));
         std::string tip = workTip(*kc2g, work, NOW);
         CHECK(tip.find("KC2G, on now") == 0);
         CHECK(tip.find("1500\xe2\x80\x93" "1800Z") != std::string::npos);
@@ -296,12 +299,52 @@ void clearedHistory()
     CHECK(all.size() > size_t(1)); // Clearing the view keeps archived entries.
 }
 
+// Each row names the band it was last on: its newest burst with the band
+// known, or its newest contact's when it was never heard on one; a line
+// with no band (the dial not read) never blanks it.
+void lastBands()
+{
+    RecentWork work = recentWork(net(), NOW, 14, "", WorkOrder::LikelyNow);
+    const WorkRow* kc2g = row(work, "KC2G");
+    const WorkRow* w1aw = row(work, "W1AW");
+    const WorkRow* k7abc = row(work, "K7ABC");
+    CHECK(kc2g != nullptr && w1aw != nullptr && k7abc != nullptr);
+    if (kc2g == nullptr || w1aw == nullptr || k7abc == nullptr) return;
+    CHECK_EQ(kc2g->lastBand, std::string("17 m"));
+    CHECK_EQ(w1aw->lastBand, std::string("20 m"));
+    // Never heard at this hour, so no band under the call: it goes beside it.
+    CHECK_EQ(k7abc->lastBand, std::string("40 m"));
+    CHECK(workTip(*k7abc, work, NOW).find(" ago. Last on 40 m.\n") != std::string::npos);
+
+    std::vector<PathEntry> all = {heard(NOW - 3 * HOUR, "KC2G", "40 m"), heard(NOW - 2 * HOUR, "KC2G", "17 m"),
+                                  heard(NOW - HOUR, "KC2G", ""),
+                                  // Later in the file, older by time.
+                                  heard(NOW - 4 * HOUR, "KC2G", "80 m")};
+    // Worked on a band, never heard on one; and worked with no band at all.
+    PathEntry contact = worked(NOW - HOUR, "N0CALL");
+    contact.band = "30 m";
+    all.push_back(contact);
+    all.push_back(heard(NOW - 2 * HOUR, "N0CALL", ""));
+    all.push_back(worked(NOW - HOUR, "K7ABC"));
+    work = recentWork(all, NOW, 14, "20 m", WorkOrder::LikelyNow);
+    kc2g = row(work, "KC2G");
+    const WorkRow* n0call = row(work, "N0CALL");
+    k7abc = row(work, "K7ABC");
+    CHECK(kc2g != nullptr && n0call != nullptr && k7abc != nullptr);
+    if (kc2g == nullptr || n0call == nullptr || k7abc == nullptr) return;
+    CHECK_EQ(kc2g->lastBand, std::string("17 m"));
+    CHECK_EQ(n0call->lastBand, std::string("30 m"));
+    CHECK(k7abc->lastBand.empty());
+    CHECK(workTip(*k7abc, work, NOW).find("Last on") == std::string::npos);
+}
+
 int main()
 {
     clearedHistory();
     likelyNow();
     locators();
     snrs();
+    lastBands();
     bandNow();
     orders();
     sessionsAndMidnight();
