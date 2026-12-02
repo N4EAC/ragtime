@@ -123,7 +123,7 @@ void GlobusPanel::setPathStrip(const ragtime::radio::PathStrip* strip, uint64_t 
     }
 }
 
-void GlobusPanel::setStations(const std::vector<std::pair<std::string, bool>>& stations)
+void GlobusPanel::setStations(const std::vector<GlobusView::Dot>& stations)
 {
     view_->setStations(stations);
 }

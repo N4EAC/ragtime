@@ -167,6 +167,13 @@ enum
 // The plugins' submenus on a callsign menu, clear of every other menu's ids.
 const int ID_PLUGIN_MENU = wxID_HIGHEST + 6000;
 const int ID_PLUGIN_MENU_LAST = ID_PLUGIN_MENU + 399;
+// The globe's menu: its own items, then the plugins' (docs/PLUGINS.md, "Globus").
+const int ID_GLOBUS_HEADER = wxID_HIGHEST + 6400;
+const int ID_GLOBUS_COPY = ID_GLOBUS_HEADER + 1;
+const int ID_GLOBUS_CENTRE = ID_GLOBUS_HEADER + 2;
+const int ID_GLOBUS_LAYER = ID_GLOBUS_HEADER + 10;  // the Layers list's ticks, up to 32
+const int ID_GLOBUS_MENU = ID_GLOBUS_HEADER + 50;
+const int ID_GLOBUS_MENU_LAST = ID_GLOBUS_MENU + 399;
 
 
 enum Tab
@@ -1517,10 +1524,10 @@ void MainFrame::refreshStations()
     stationsVersion_ = stations_.version();
     uint64_t now = HostConnection::nowMs();
     stationList_->refresh(now);
-    std::vector<std::pair<std::string, bool>> dots;
+    std::vector<GlobusView::Dot> dots;
     for (const broadcast::Station& s : stations_.stations())
     {
-        if (!s.locator.empty()) dots.push_back({s.locator, true});
+        if (!s.locator.empty()) dots.push_back({s.call, s.locator, true});
     }
     globus_->setStations(dots);
     stationPicked(pickedCall());
@@ -1624,6 +1631,12 @@ const radio::PathStrip& MainFrame::stripFor(const std::string& call, uint64_t no
 void MainFrame::stationMenu(const std::string& call, const std::string& from)
 {
     wxMenu menu;
+    fillStationMenu(menu, call, from);
+    PopupMenu(&menu);
+}
+
+void MainFrame::fillStationMenu(wxMenu& menu, const std::string& call, const std::string& from)
+{
     if (session_.active() && session_.peer() == call)
     {
         menu.Append(ID_STATION_LEAVE, session_.phase() == session::SessionChat::Phase::Calling
@@ -1700,6 +1713,155 @@ void MainFrame::stationMenu(const std::string& call, const std::string& from)
             wxTheClipboard->Close();
         }
     });
+}
+
+void MainFrame::refreshGlobusLayers()
+{
+    if (!plugins_) return;
+    std::vector<GlobusView::PluginLayer> shown;
+    for (const PluginHost::GlobusLayerOf& l : plugins_->globusLayers())
+    {
+        if (layerShown(l.plugin, l.layer->id, l.layer->visible)) shown.push_back({l.plugin, *l.layer});
+    }
+    globus_->view()->setPluginLayers(std::move(shown));
+}
+
+bool MainFrame::layerShown(const std::string& plugin, const std::string& layer, bool visible)
+{
+    auto choices = layerChoices_.find(plugin);
+    if (choices == layerChoices_.end()) choices = layerChoices_.emplace(plugin, pluginLayerChoices(plugin)).first;
+    auto choice = choices->second.find(layer);
+    // The operator's tick wins over the plugin's wish.
+    return choice != choices->second.end() ? choice->second : visible;
+}
+
+void MainFrame::globusMenu(const plugin::GlobusSpot& spot, const PluginHost::GlobusMarks& marks)
+{
+    wxMenu menu;
+    // The square under the pointer, and how far it is from here.
+    std::string header = spot.locator;
+    globus::LatLon home;
+    if (globus::locatorCentre(prefs_.locator, home))
+    {
+        long km = std::lround(globus::distanceKm(home, globus::LatLon{spot.lat, spot.lon}));
+        header += " \xc2\xb7 " + globus::withThousands(km) + " km";
+    }
+    menu.Append(ID_GLOBUS_HEADER, utf8(header));
+    menu.Enable(ID_GLOBUS_HEADER, false);
+    menu.AppendSeparator();
+    menu.Append(ID_GLOBUS_COPY, "Copy locator");
+    menu.Append(ID_GLOBUS_CENTRE, "Centre here");
+    // A station's dot here: its callsign menu, as in the station list.
+    if (!spot.station.empty())
+    {
+        auto* station = new wxMenu;
+        fillStationMenu(*station, spot.station, "globus");
+        menu.AppendSubMenu(station, utf8(spot.station));
+    }
+    // Layers: every plugin layer, with its plugin's name and a tick.
+    auto layers = std::make_shared<std::vector<std::pair<std::string, std::string>>>();   // plugin, layer
+    if (plugins_)
+    {
+        std::vector<PluginHost::GlobusLayerOf> all = plugins_->globusLayers();
+        if (!all.empty())
+        {
+            auto* list = new wxMenu;
+            for (const PluginHost::GlobusLayerOf& l : all)
+            {
+                int id = ID_GLOBUS_LAYER + (int)layers->size();
+                if (id >= ID_GLOBUS_MENU) break;
+                list->AppendCheckItem(id, utf8(l.name + ": " + l.layer->title));
+                list->Check(id, layerShown(l.plugin, l.layer->id, l.layer->visible));
+                layers->push_back({l.plugin, l.layer->id});
+            }
+            menu.AppendSubMenu(list, "Layers");
+        }
+    }
+    std::string locator = spot.locator;
+    globus::LatLon here{spot.lat, spot.lon};
+    menu.Bind(wxEVT_MENU, [this, locator, here, layers](wxCommandEvent& e) {
+        if (e.GetId() >= ID_GLOBUS_LAYER && e.GetId() < ID_GLOBUS_LAYER + (int)layers->size())
+        {
+            const auto& which = (*layers)[(size_t)(e.GetId() - ID_GLOBUS_LAYER)];
+            auto& choices = layerChoices_[which.first];
+            if (choices.empty()) choices = pluginLayerChoices(which.first);
+            choices[which.second] = e.IsChecked();
+            setPluginLayerChoices(which.first, choices);
+            refreshGlobusLayers();
+        }
+        else if (e.GetId() == ID_GLOBUS_COPY && wxTheClipboard->Open())
+        {
+            wxTheClipboard->SetData(new wxTextDataObject(utf8(locator)));
+            wxTheClipboard->Close();
+        }
+        else if (e.GetId() == ID_GLOBUS_CENTRE)
+        {
+            globus_->view()->centreOn(here);
+        }
+    });
+
+    // Each plugin's items for the globe.
+    std::vector<PluginHost::GlobusSubmenu> subs = plugins_ ? plugins_->globusSubmenus() : std::vector<PluginHost::GlobusSubmenu>();
+    if (!subs.empty()) menu.AppendSeparator();
+    bool connected = session_.phase() == session::SessionChat::Phase::Connected;
+    bool hostUp = host_ && host_->state() == HostConnection::State::Connected && link_.groupOpen();
+    int nextId = ID_GLOBUS_MENU;
+    for (const PluginHost::GlobusSubmenu& sub : subs)
+    {
+        bool partnerHas = false;
+        if (connected && !spot.station.empty() && session_.peer() == spot.station && session_.greeted())
+        {
+            const PluginHost::Plugin* p = nullptr;
+            for (const auto& pp : plugins_->plugins())
+                if (pp->manifest.id == sub.plugin) p = pp.get();
+            const auto& theirs = session_.theirHello().apps;
+            partnerHas = p != nullptr && std::find(theirs.begin(), theirs.end(), p->manifest.app) != theirs.end();
+        }
+        auto usable = [&](const plugin::MenuItem& item) {
+            switch (item.needs)
+            {
+                case plugin::MenuItem::Needs::Broadcast:
+                    return hostUp && !prefs_.callsign.empty();
+                case plugin::MenuItem::Needs::Session:
+                    return partnerHas;
+                case plugin::MenuItem::Needs::Station:
+                    return !spot.station.empty();
+                default:
+                    return true;
+            }
+        };
+        auto* m = new wxMenu;
+        auto actions = std::make_shared<std::map<int, std::string>>();
+        auto add = [&](wxMenu& into, const plugin::MenuItem& item, auto& self) -> void {
+            if (nextId > ID_GLOBUS_MENU_LAST) return;
+            if (!item.items.empty())
+            {
+                auto* inner = new wxMenu;
+                for (const plugin::MenuItem& i : item.items) self(*inner, i, self);
+                into.AppendSubMenu(inner, utf8(item.label));
+                return;
+            }
+            int id = nextId++;
+            (*actions)[id] = item.id;
+            if (item.check)
+            {
+                into.AppendCheckItem(id, utf8(item.label));
+                into.Check(id, *item.check);
+            }
+            else
+            {
+                into.Append(id, utf8(item.label));
+            }
+            into.Enable(id, !sub.greyed && usable(item));
+        };
+        for (const plugin::MenuItem& item : sub.items) add(*m, item, add);
+        std::string plugin = sub.plugin;
+        m->Bind(wxEVT_MENU, [this, actions, plugin, spot, marks](wxCommandEvent& e) {
+            auto it = actions->find(e.GetId());
+            if (it != actions->end() && plugins_) plugins_->globusInvoke(plugin, it->second, spot, marks);
+        });
+        menu.AppendSubMenu(m, utf8(sub.name) + (sub.greyed ? " (not answering)" : ""));
+    }
     PopupMenu(&menu);
 }
 
@@ -5196,7 +5358,25 @@ void MainFrame::setupPlugins()
         }
     };
     h.appsChanged = [this]() { pluginAppsChanged(); };
+    // Several changes at once are drawn once.
+    h.globusChanged = [this]() {
+        if (globusLayersDue_) return;
+        globusLayersDue_ = true;
+        CallAfter([this]() {
+            globusLayersDue_ = false;
+            refreshGlobusLayers();
+        });
+    };
     plugins_ = std::make_unique<PluginHost>(std::move(h));
+    // The globe's clicks, hover and menu, to the plugins.
+    GlobusView* view = globus_->view();
+    view->onClick([this](const GlobusView::Pointer& p) {
+        if (plugins_) plugins_->globusClicked(p.spot, p.marks);
+    });
+    view->onHover([this](const GlobusView::Pointer& p) {
+        if (plugins_) plugins_->globusHovered(p.spot, p.marks);
+    });
+    view->onMenu([this](const GlobusView::Pointer& p) { globusMenu(p.spot, p.marks); });
     chat_.setPluginHands([this]() { return plugins_ && plugins_->handWaiting(); },
                          [this]() { return plugins_ && plugins_->windowOpen(); });
     pluginTabs_ = std::make_unique<PluginTabs>(tabs_, [this](const std::string& id) -> plugin::Link* {

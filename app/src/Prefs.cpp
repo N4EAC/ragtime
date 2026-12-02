@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <locale>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -665,6 +666,27 @@ bool pluginHands(const std::string& id)
 void setPluginHands(const std::string& id, bool hands)
 {
     saveBool(pluginKey(id, "Hands").c_str(), hands);
+}
+
+std::map<std::string, bool> pluginLayerChoices(const std::string& id)
+{
+    // Layer ids have no spaces: one line of "+id" (ticked) and "-id"
+    // (unticked), a space between.
+    std::istringstream in(loadString(pluginKey(id, "Layers").c_str(), ""));
+    std::map<std::string, bool> choices;
+    std::string word;
+    while (in >> word)
+    {
+        if (word.size() > 1 && (word[0] == '+' || word[0] == '-')) choices[word.substr(1)] = word[0] == '+';
+    }
+    return choices;
+}
+
+void setPluginLayerChoices(const std::string& id, const std::map<std::string, bool>& choices)
+{
+    std::string line;
+    for (const auto& c : choices) line += (line.empty() ? "" : " ") + std::string(c.second ? "+" : "-") + c.first;
+    saveString(pluginKey(id, "Layers").c_str(), line);
 }
 
 std::string spellingWordsPath()
