@@ -117,8 +117,8 @@ build and independent settings are for macOS.
 Ragtime is MIT licensed; see [LICENSE](LICENSE). Original Ragtime by
 Jeff Baitis (AG7EW), upstream macOS port by Tim Vetter, macOS edition
 maintenance by Eduardo (N4EAC). The bundled **voice codec**, not a modem,
-is sotto v3.8 at `e707134`, with v3.10 encoder improvements. Its Codec 2
-dependency is LGPL-2.1; the app carries the codec libraries and licences
-and loads them at runtime.
+is sotto v3.8 at `da438c7`, with v3.10 encoder improvements. It uses the
+MIT sinusoidal core and BSD-3-Clause kissFFT. The app carries the library
+and notices and loads it at runtime; Codec2 is no longer required.
 
 See [CHANGELOG.md](CHANGELOG.md) for this edition's changes.
