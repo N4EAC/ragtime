@@ -79,7 +79,7 @@ Result:
 | `hands` | boolean | Whether it may use Hands (Hands, below): its manifest asks for them and the operator lets it |
 | `tabs` | boolean | Whether this Ragtime shows plugins' tabs (Tabs, below). A Ragtime without them leaves it out |
 | `cards` | boolean | Whether this Ragtime shows cards in chat (`chat.card`, below). A Ragtime without them leaves it out |
-| `globus` | boolean | Whether this Ragtime takes layers, clicks and menu items on Globus (Globus, below). A Ragtime without them leaves it out |
+| `globus` | boolean | Whether this Ragtime takes layers, clicks, hover and menu items on Globus (Globus, below). A Ragtime without them leaves it out |
 | `theme` | object | Light or dark, and the theme's colours (Light and dark, below) |
 
 An `api` Ragtime doesn't speak gets error `-32003`, and Ragtime says so
@@ -801,10 +801,10 @@ when the plugin stops.
 
 `tab.bell` (notification) is the system's beep: no, that can't be done.
 
-## Globus: layers, clicks and the globe's menu
+## Globus: layers, clicks, hover and the globe's menu
 
 A plugin may draw on Globus, the globe in the pane at the right of
-Ragtime's window, hear where the operator clicks on it, and put items on
+Ragtime's window, hear where the operator clicks or points on it, and put items on
 the menu the globe gives on a right-click. Ragtime keeps the globe: it
 turns, zooms and lights it as ever, and draws what the plugin gives it
 in its place on the earth. The plugin never sees the screen, the spin
@@ -882,6 +882,11 @@ mark or not. A plugin listens while it has a layer with `clicks: true`,
 or after `globus.listen` (request) with `on: true` (and stops with
 `on: false`). A plugin that only draws hears nothing.
 
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `on` | boolean | Hear clicks (`globus.clicked`) |
+| `hover` | boolean, optional | Hear the pointer too (`globus.hover`, below), default false |
+
 `globus.clicked` (notification):
 
 | Field | Type | Meaning |
@@ -897,6 +902,30 @@ between them. A drag turns the globe and sends nothing, a double-click
 zooms as before and sends nothing more, and a click off the disc, in
 space, sends nothing. Every plugin listening hears the same click. It
 counts as the operator using the plugin (Budget).
+
+### Hover: `globus.hover`
+
+A plugin that asked with `globus.listen`'s `hover: true` hears where the
+pointer rests on the globe, on a mark or not, while the Globus pane is
+shown. `globus.hover` (notification) has the fields `globus.clicked`
+has but the keys (`lat`, `lon`, `locator`, `mark`, `station`), or
+`off: true` and nothing else when the pointer leaves the disc or the
+pane.
+
+It comes when something under the pointer changes, not with every
+movement: the pointer into another 6-character square, or onto or off
+a mark or a station's dot. At most 10 a second; when they come faster
+the latest wins, so the place the pointer stopped at is always sent.
+While the globe is dragged round nothing is sent, and when the drag
+ends the place now under the pointer is. Hover doesn't count as the
+operator using the plugin (Budget): moving the mouse across the window
+isn't asking for anything.
+
+A plugin may answer a hover by drawing a layer again, to light up a
+region or show a path from here to there; Ragtime draws it as soon as
+it comes, so keep such a layer small. A mark's `tip` needs no hover:
+Ragtime shows it by itself, with no round trip, beside its own tooltip
+of the locator and distance.
 
 ### The globe's menu
 
@@ -926,16 +955,19 @@ right-click sends no `globus.clicked`.
 ### In the Python package
 
 `globus_layer(layer, title, marks, visible=True, clicks=False)`,
-`globus_remove(layer)`, `globus_listen(on=True)` and
+`globus_remove(layer)`, `globus_listen(on=True, hover=False)` and
 `set_globus_menu(items)`; `on_globus_click(click)` gets a `GlobusClick`
 (`lat`, `lon`, `locator`, `shift`, `ctrl`, `alt`, `mark`, `station`),
+`on_globus_hover(hover)` a `GlobusHover` (the same but the keys, and
+`off`),
 and `on_menu`'s `source` is `"globus"` for the globe's menu, with the
 place in its params. `ragtime_plugin.globus` makes the marks
 (`point(at, label)`, `path(a, b)`, `line(points)`, `area(points)`,
 `ring(at, km)`, `square(locator)`) and the places (`place("CN85pm")`,
 `place(45.5, -122.6)`). `FakeRagtime` keeps the layers as Ragtime would
 (`globus_layers`), checks them as Ragtime does, and plays the operator
-with `globus_click(lat, lon)` and `globus_menu(item, lat, lon)`.
+with `globus_click(lat, lon)`, `globus_hover(lat, lon)`,
+`globus_hover_off()` and `globus_menu(item, lat, lon)`.
 
 ## Keeping in touch and stopping
 
