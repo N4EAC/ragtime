@@ -587,7 +587,18 @@ into the APK, so rebuild it after changing them.
   station's one window is shared by roll calls, seal rounds and plugins
   (`Switchboard` holds a plugin's, `HostLink::windowBusy`); the manifest
   asks (`"hands": true`) and Settings > Plugins' May raise hands lets
-  it. Tic-tac-toe is only the bench's game.
+  it. Since 2026-12-02 (Jeff, with Tyler) a plugin may draw on Globus
+  (PLUGINS.md "Globus"): `globus.layer` (up to 4 layers, 500 marks and
+  2,000 places: points, great-circle paths and lines, areas, rings in
+  km and grid squares, read and hit-tested in `plugin/Globus.h`, drawn
+  by `GlobusView` over the land and under Ragtime's own marks), hear
+  clicks anywhere on the globe and the pointer over it
+  (`globus.listen`, `globus.clicked`, `globus.hover`, at most 10 a
+  second through `plugin::HoverGate`), and put items on the globe's
+  new right-click menu (`menu.set_globus`; the menu has Copy locator,
+  Centre here, a station's callsign menu and Layers, the operator's
+  ticks kept per plugin in `/Plugins/<id>/Layers`). Nothing of it goes
+  on the air. Tic-tac-toe is only the bench's game.
 - KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
   name in docs and the window, `PlainKiss` in code): a KISS modem that
   isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with

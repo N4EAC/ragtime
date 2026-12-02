@@ -1166,6 +1166,35 @@ std::vector<Outline> fillOutlines(const std::vector<Ring>& all, const View& view
 
 } // namespace
 
+std::vector<Outline> nearRuns(const std::vector<Vec3>& points, const View& view, const Window& window)
+{
+    std::vector<Outline> lines;
+    addNearRuns(lines, points, view, window);
+    return lines;
+}
+
+std::vector<Outline> areaOutlines(const std::vector<Vec3>& points, const View& view, const Window& window)
+{
+    if (points.size() < 3) return {};
+    Ring ring;
+    ring.points = points;
+    Vec3 sum;
+    for (const Vec3& p : points) sum = plus(sum, p);
+    ring.centre = length(sum) > 1e-9 ? normalized(sum) : points.front();
+    for (const Vec3& p : points) ring.reach = std::max(ring.reach, angleOf(ring.centre, p));
+    // Clockwise seen from outside the globe, over its middle: each edge
+    // turns the wrong way round the centre.
+    double turning = 0.0;
+    for (size_t i = 0; i < points.size(); i++)
+    {
+        const Vec3& a = points[i];
+        const Vec3& b = points[(i + 1) % points.size()];
+        turning += dot(cross(a, b), ring.centre);
+    }
+    ring.clockwise = turning < 0.0;
+    return fillOutlines({ring}, view, window);
+}
+
 std::vector<Outline> landOutlines(const View& view, const Window& window)
 {
     return fillOutlines(rings(), view, window);

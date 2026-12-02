@@ -2,6 +2,8 @@
 #define RAGTIME_GLOBUS_VIEW_H
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,6 +14,7 @@
 
 #include "ragtime/globus/Globe.h"
 #include "ragtime/globus/Sun.h"
+#include "ragtime/plugin/Globus.h"
 
 class wxGraphicsContext;
 
@@ -30,9 +33,43 @@ class wxGraphicsContext;
 // A station picked in Recent work blinks yellow, so it stands out from the
 // red dots of the stations heard. The locator of the subsquare under the
 // pointer shows in the lower right corner.
+//
+// Plugins draw on it too (docs/PLUGINS.md, "Globus"): their layers go over
+// the land and the sunlight and under the path and the dots. A click (a
+// press and release with the globe not turned between), the pointer
+// moving over it and a right-click are handed up with where on the earth
+// they are, the station's dot there and each plugin's mark there.
 class GlobusView : public wxWindow
 {
 public:
+    // A station's dot: its callsign, square, and whether the square is
+    // current.
+    struct Dot
+    {
+        std::string call;
+        std::string locator;
+        bool current = true;
+        bool operator==(const Dot& o) const { return call == o.call && locator == o.locator && current == o.current; }
+    };
+
+    // A plugin's layer, to draw.
+    struct PluginLayer
+    {
+        std::string plugin;     // its id
+        ragtime::plugin::GlobusLayer layer;
+    };
+
+    // Where the pointer is: spot as a plugin hears it (no mark), the topmost
+    // mark with an id under it for each plugin (plugin id: layer, mark id),
+    // and where in the window.
+    struct Pointer
+    {
+        ragtime::plugin::GlobusSpot spot;
+        std::map<std::string, std::pair<std::string, std::string>> marks;
+        std::string tip;        // the topmost plugin mark's tip there
+        wxPoint at;
+    };
+
     explicit GlobusView(wxWindow* parent, wxWindowID id = wxID_ANY);
 
     // Our locator, and the picked station's, either possibly empty, with
@@ -45,7 +82,19 @@ public:
 
     // The squares of the other stations in the station list, each with
     // whether it is current: red dots, faint for an old square.
-    void setStations(const std::vector<std::pair<std::string, bool>>& stations);
+    void setStations(const std::vector<Dot>& stations);
+
+    // The plugins' layers the operator lets show, bottom first.
+    void setPluginLayers(std::vector<PluginLayer> layers);
+
+    // A click on the globe; the pointer over it, moved to something new
+    // (spot.off when it leaves); a right-click on it.
+    void onClick(std::function<void(const Pointer&)> callback) { onClick_ = std::move(callback); }
+    void onHover(std::function<void(const Pointer&)> callback) { onHover_ = std::move(callback); }
+    void onMenu(std::function<void(const Pointer&)> callback) { onMenu_ = std::move(callback); }
+
+    // Where the globe is looking, to roll there (Centre here).
+    void centreOn(const ragtime::globus::LatLon& at);
 
     // The moment the globe is lit for, in seconds since 1970 UTC.
     void setTime(std::int64_t unixSeconds);
@@ -63,6 +112,18 @@ private:
     void OnMouseMove(wxMouseEvent& event);
     void OnCaptureLost(wxMouseCaptureLostEvent& event);
     void OnMouseLeave(wxMouseEvent& event);
+    void OnRightUp(wxMouseEvent& event);
+
+    // What is under a point of the window as the globe is now: false off
+    // the globe.
+    bool pointerAt(const wxPoint& at, const wxMouseEvent* keys, Pointer& out);
+    // Tells onHover_ when what is under the pointer changed.
+    void hoverChanged();
+    // The plugins' marks as the view shows them, worked out again when the
+    // view or the layers change.
+    const std::vector<std::vector<ragtime::plugin::MarkOnScreen>>& marksOnScreen(const ragtime::globus::View& view);
+    void drawPluginLayers(wxGraphicsContext* gc, const ragtime::globus::View& view);
+    void drawTip(wxGraphicsContext* gc);
 
     // The locator under the pointer as the globe is now, or "" off it.
     std::string hovered() const;
@@ -94,8 +155,31 @@ private:
     bool stationCurrent_ = true;
     ragtime::globus::LatLon homeAt_;
     ragtime::globus::LatLon stationAt_;
-    std::vector<std::pair<std::string, bool>> stations_;
-    std::vector<std::pair<ragtime::globus::LatLon, bool>> dots_;
+    std::vector<Dot> stations_;
+    struct Placed
+    {
+        std::string call;
+        ragtime::globus::LatLon at;
+        bool current = true;
+    };
+    std::vector<Placed> dots_;
+
+    std::vector<PluginLayer> layers_;
+    std::vector<std::vector<ragtime::plugin::MarkOnScreen>> drawn_;   // per layer, per mark
+    ragtime::globus::View drawnView_;
+    ragtime::globus::Window drawnWindow_;
+    bool drawnFresh_ = false;
+
+    std::function<void(const Pointer&)> onClick_;
+    std::function<void(const Pointer&)> onHover_;
+    std::function<void(const Pointer&)> onMenu_;
+    // A press on the globe that may be a click: where, and whether the
+    // pointer has gone too far from it since.
+    bool pressed_ = false;
+    bool pressMoved_ = false;
+    wxPoint pressAt_;
+    std::string hoverKey_;          // what onHover_ last heard
+    std::string tipShown_;          // a plugin mark's tip under the pointer
     double pathDrawn_ = 1.0;        // how much of the path is drawn so far, 0 to 1
 
     // The picked station's dot blinking, and which half of the blink it is in.

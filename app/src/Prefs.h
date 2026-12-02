@@ -2,6 +2,7 @@
 #define RAGTIME_PREFS_H
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -200,6 +201,11 @@ void setPluginSeals(const std::string& id, bool seals);
 // Whether a plugin whose manifest asks for Hands may use them.
 bool pluginHands(const std::string& id);
 void setPluginHands(const std::string& id, bool hands);
+// The plugin's layers on Globus the operator ticked (true) or unticked
+// (false) in the Layers list, by layer id: the choice lasts across
+// restarts, whatever the plugin's own visible says.
+std::map<std::string, bool> pluginLayerChoices(const std::string& id);
+void setPluginLayerChoices(const std::string& id, const std::map<std::string, bool>& choices);
 
 // The spell checker's own words (text::parseWordList): beside the --config
 // file (<config>.words.txt), or appDataDir()/words.txt.

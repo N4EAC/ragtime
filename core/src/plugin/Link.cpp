@@ -300,6 +300,7 @@ void Link::handleRequest(const Message& m, uint64_t nowMs)
     else if (m.method == "transport.get") answer(m.id, transportValue(nowMs));
     else if (m.method == "menu.set") menuSet(m, false);
     else if (m.method == "menu.set_for") menuSet(m, true);
+    else if (m.method == "menu.set_globus" || m.method.compare(0, 7, "globus.") == 0) globusMethod(m);
     else if (m.method == "chat.note") chatNote(m, nowMs);
     else if (m.method == "chat.card") chatCard(m, nowMs);
     else if (m.method == "session.request_call") requestCall(m);
@@ -419,6 +420,8 @@ void Link::hello(const Message& m)
     // It has tabs and cards (docs/PLUGINS.md, "Tabs", "Cards in chat").
     r.set("tabs", json::Value::of(true));
     r.set("cards", json::Value::of(true));
+    // Layers, clicks, hover and menu items on Globus (docs/PLUGINS.md, "Globus").
+    r.set("globus", json::Value::of(true));
     r.set("theme", themeValue(theme_));
     answer(m.id, r);
 }
@@ -570,6 +573,135 @@ void Link::menuSet(const Message& m, bool forStation)
     }
     answer(m.id, obj());
     if (callbacks_.menuChanged) callbacks_.menuChanged();
+}
+
+void Link::globusMethod(const Message& m)
+{
+    std::string why;
+    if (m.method == "globus.layer")
+    {
+        GlobusLayer layer;
+        if (!parseGlobusLayer(m.params, layer, why) || !globus_.set(std::move(layer), why))
+        {
+            refuse(m.id, INVALID_PARAMS, why);
+            return;
+        }
+    }
+    else if (m.method == "globus.remove")
+    {
+        const std::string* layer = m.params.stringAt("layer");
+        if (layer == nullptr)
+        {
+            refuse(m.id, INVALID_PARAMS, "layer missing");
+            return;
+        }
+        globus_.remove(*layer);
+    }
+    else if (m.method == "globus.listen")
+    {
+        std::optional<bool> on = m.params.boolAt("on");
+        const json::Value* hover = m.params.member("hover");
+        if (!on || (hover != nullptr && !hover->isBool()))
+        {
+            refuse(m.id, INVALID_PARAMS, "on must be true or false, and hover too when given");
+            return;
+        }
+        globusClicks_ = *on;
+        bool hears = hover != nullptr && hover->boolean;
+        if (hears != globusHover_) hoverGate_.reset();
+        globusHover_ = hears;
+    }
+    else if (m.method == "menu.set_globus")
+    {
+        const json::Value* items = m.params.member("items");
+        std::vector<MenuItem> parsed;
+        if (items == nullptr)
+        {
+            refuse(m.id, INVALID_PARAMS, "items missing");
+            return;
+        }
+        if (!parseMenuItems(*items, parsed, why, true))
+        {
+            refuse(m.id, INVALID_PARAMS, why);
+            return;
+        }
+        globusMenu_ = std::move(parsed);
+    }
+    else
+    {
+        refuse(m.id, METHOD_NOT_FOUND, "no method " + m.method);
+        return;
+    }
+    answer(m.id, obj());
+    if (callbacks_.globusChanged) callbacks_.globusChanged();
+}
+
+namespace
+{
+
+// A spot's place, and what is there, in a notification's params.
+void putSpot(json::Value& v, const GlobusSpot& spot)
+{
+    v.set("lat", json::Value::of(spot.lat));
+    v.set("lon", json::Value::of(spot.lon));
+    v.set("locator", json::Value::of(spot.locator));
+    if (!spot.markId.empty())
+    {
+        json::Value mark = json::Value::object();
+        mark.set("layer", json::Value::of(spot.markLayer));
+        mark.set("id", json::Value::of(spot.markId));
+        v.set("mark", mark);
+    }
+}
+
+} // namespace
+
+void Link::globusClicked(const GlobusSpot& spot, uint64_t nowMs)
+{
+    if (!hearsGlobusClicks() || spot.off) return;
+    outbox_.operatorActive(nowMs);
+    json::Value v = obj();
+    putSpot(v, spot);
+    v.set("shift", json::Value::of(spot.shift));
+    v.set("ctrl", json::Value::of(spot.ctrl));
+    v.set("alt", json::Value::of(spot.alt));
+    if (!spot.station.empty()) v.set("station", json::Value::of(spot.station));
+    notify("globus.clicked", v);
+    setConditions(conditions_, mode_, nowMs);
+}
+
+void Link::globusHovered(const GlobusSpot& spot, uint64_t nowMs)
+{
+    if (!hearsGlobusHover()) return;
+    if (std::optional<GlobusSpot> now = hoverGate_.offer(spot, nowMs)) sendHover(*now);
+}
+
+void Link::sendHover(const GlobusSpot& spot)
+{
+    json::Value v = obj();
+    if (spot.off)
+    {
+        v.set("off", json::Value::of(true));
+    }
+    else
+    {
+        putSpot(v, spot);
+        if (!spot.station.empty()) v.set("station", json::Value::of(spot.station));
+    }
+    notify("globus.hover", v);
+}
+
+void Link::globusMenuInvoked(const std::string& item, const GlobusSpot& spot, uint64_t nowMs)
+{
+    outbox_.operatorActive(nowMs);
+    if (!started_) return;
+    json::Value v = obj();
+    v.set("item", json::Value::of(item));
+    v.set("call", json::Value::of(spot.station));
+    v.set("from", json::Value::of("globus"));
+    putSpot(v, spot);
+    notify("menu.invoked", v);
+    setConditions(conditions_, mode_, nowMs);
 }
 
 void Link::chatNote(const Message& m, uint64_t nowMs)
@@ -941,6 +1073,11 @@ void Link::tick(uint64_t nowMs)
     outbox_.tick(nowMs);
     flushChanges();
     if (!started_ || stopping_) return;
+    // A hover that waited out HOVER_GAP_MS.
+    if (globusHover_)
+    {
+        if (std::optional<GlobusSpot> spot = hoverGate_.due(nowMs)) sendHover(*spot);
+    }
     // Card updates that waited out CARD_UPDATE_MS.
     for (auto it = cardsHeld_.begin(); it != cardsHeld_.end();)
     {
