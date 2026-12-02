@@ -260,6 +260,8 @@ void ReplayHost::accept()
         closeFd(command_);
         command_ = fresh;
         commandIn_.clear();
+        // A recording is no air of today's: Ragtime spots nothing here.
+        send(command_, "BENCH ragtime_fake_air --replay\r");
         if (current_ >= segments_.size())
         {
             log(0, "Ragtime connected, but the recording has played to its end");

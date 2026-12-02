@@ -58,6 +58,12 @@ modem. Current features include:
   Ubuntu, `hunspell-en-us`), the Windows spell checker, the Mac's own.
   Settings > Spelling turns it off, picks the language and edits your
   words. With no dictionary, nothing is underlined.
+- Spotting (Settings > Spotting, off until ticked): the Data2G stations
+  Ragtime hears are reported to [PSKReporter](https://pskreporter.info)
+  as mode DATA2G, at the rig's dial, as WSJT-X and fldigi report theirs.
+  "Show who hears me" reads PSKReporter's live feed for spots of your
+  callsign, so a station that hears you goes into Recent work even if it
+  never answers (docs/PSKREPORTER.md).
 - Voice messages, coded with [sotto](https://github.com/baitisj/sotto),
   Jeff's vocoder: 300 bytes for each second of speech at 2,400 bit/s,
   150 at 1,200, 75 at 600 or 50 at 400, every rate with sotto's
@@ -343,6 +349,10 @@ with its own `--config` file and ports 8110 and 8310 talks to the first.
 `ragtime_fake_air --plain-kiss` plays modems that aren't Data2G, as
 Mercury is: Ragtime broadcasts KISS without extensions on them.
 
+`ragtime_fake_air --pskr 14739` plays PSKReporter, its reports and its
+live feed, on 127.0.0.1 (docs/PSKREPORTER.md, "On the bench"); Ragtime
+never reports to the real one from the bench.
+
 A tester's report (Help > Save a report) plays back the same way:
 `ragtime_fake_air --replay flight/` gives a Ragtime the host's side of
 the recording, at the spacing the tester saw (docs/FLIGHT_RECORDER.md).
@@ -471,6 +481,7 @@ Messages are signed, never encrypted, as Part 97 requires.
 | [docs/PLUGINS.md](docs/PLUGINS.md) | The plugin API: installing a plugin, the JSON-RPC wire, App records, and the Python package |
 | [docs/GEARBOX.md](docs/GEARBOX.md) | The gearshift: how a Data2G mode is picked from the Submode Map |
 | [docs/PICTURE_CODEC.md](docs/PICTURE_CODEC.md) | Cool-chic pictures: the bitstream and how it is decoded |
+| [docs/PSKREPORTER.md](docs/PSKREPORTER.md) | Spotting: what is reported to PSKReporter and by which rules, reading the live feed, and the bench's PSKReporter |
 | [docs/FLIGHT_RECORDER.md](docs/FLIGHT_RECORDER.md) | The flight recorder, Help > Save a report, and replaying a recording on the bench |
 | [CLAUDE.md](CLAUDE.md) | Working notes and ground rules for contributors |
 
@@ -492,6 +503,12 @@ MIT. See [LICENSE](LICENSE).
 - Eduardo (N4EAC, [@N4EAC](https://github.com/N4EAC)): the hot
   frequencies dropdown on the dial, and the Apple Clang fix for the
   picture preview.
+
+### Spotting
+
+Data from [PSK Reporter](https://pskreporter.info) by Philip Gladstone.
+Live spots from [mqtt.pskreporter.info](https://mqtt.pskreporter.info)
+by Tom Fanning M0LTE.
 
 ### Voice
 

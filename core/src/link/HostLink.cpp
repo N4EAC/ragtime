@@ -209,6 +209,7 @@ void HostLink::commandDown(uint64_t nowMs)
     }
     busy_ = false;
     data2g_ = false;
+    bench_ = false;
     lastMode_.clear();
     lastDataMode_.clear();
     txPower_.reset();
@@ -689,6 +690,9 @@ void HostLink::onLine(const std::string& line, uint64_t nowMs)
             emit(e);
             break;
         }
+        case Type::Bench:
+            bench_ = true;
+            break;
         case Type::Cqframe:
         case Type::Other:
             break;

@@ -16,6 +16,7 @@
 #include "Pictures.h"
 #include "Prefs.h"
 #include "SettingsDialog.h"
+#include "SpotConnection.h"
 #include "VoiceCards.h"
 #include "ragtime/broadcast/BroadcastChat.h"
 #include "ragtime/broadcast/BroadcastLog.h"
@@ -334,6 +335,10 @@ private:
     // segments when the operator asks, a line in the path log for every
     // burst heard, and the watch list's bells.
     void applyRadioPrefs();
+    // Spotting to PSKReporter, and its feed (Settings > Spotting).
+    void applySpotting();
+    void spotHeard(const ragtime::radio::PathEntry& entry);
+    void takeFeedSpots();
     void onDial();
     void showDial();
     // The operator picked hz on the dial (how: "list", "custom", "wheel").
@@ -413,6 +418,7 @@ private:
     ragtime::gearbox::Gearshift gearshift_;
     std::unique_ptr<HostConnection> host_;
     std::unique_ptr<RigControl> rig_;
+    std::unique_ptr<SpotConnection> spots_;
     std::unique_ptr<DialMenu> dialMenu_;
     ragtime::radio::PathLog pathLog_;
     ragtime::broadcast::WatchList watch_;

@@ -370,6 +370,9 @@ public:
     // The host took DATA2G ON, so CLEANTXBUFFER answers in host byte
     // offsets and a session's bytes can be cut.
     bool data2g() const { return data2g_; }
+    // The host is the bench's fake one (it said BENCH), not data2g-host:
+    // nothing it gives is from the air, so nothing is spotted.
+    bool bench() const { return bench_; }
     bool canCut() const { return data2g_ && commandUp_ && session_ == SessionState::Connected; }
     // CLEANTXBUFFER upto: the host drops what it holds of our session
     // bytes before host offset upto that it hasn't sent. The answer comes
@@ -505,6 +508,7 @@ private:
     bool ptt_ = false;
     bool busy_ = false;
     bool data2g_ = false;
+    bool bench_ = false;
     std::string lastMode_;
     std::string lastDataMode_;
     std::optional<double> txPower_;
