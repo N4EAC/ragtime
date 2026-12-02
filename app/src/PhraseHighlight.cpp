@@ -19,13 +19,59 @@ wxColour phraseColour(const wxColour& background)
     return blendColour(background, wxColour(0x2e, 0xa0, 0x4a), 0.22);
 }
 
+#if defined(__WXMSW__)
+// While the line is empty wx shows its hint as grey text (a rich edit has no
+// native hint), and GetValue() is empty though the control isn't.
+bool showingHint(wxTextCtrl* entry)
+{
+    return entry->GetValue().empty() && entry->GetLastPosition() > 0;
+}
+
+// The theme's colours for the line, and for its text unless the hint is up.
+void themeColours(wxTextCtrl* entry)
+{
+    const wxColour background = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
+    const wxColour text = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
+    if (entry->GetBackgroundColour() != background) entry->SetBackgroundColour(background);
+    if (!showingHint(entry) && entry->GetForegroundColour() != text) entry->SetForegroundColour(text);
+}
+#endif
+
 } // namespace
+
+void followThemeEntry(wxTextCtrl* entry)
+{
+#if !defined(__WXMSW__)
+    (void)entry;
+#else
+    themeColours(entry);
+    entry->Bind(wxEVT_SYS_COLOUR_CHANGED, [entry](wxSysColourChangedEvent& e) {
+        e.Skip();
+        // After wx has had its turn with the control.
+        entry->CallAfter([entry]() {
+            themeColours(entry);
+            if (showingHint(entry)) return;
+            // The phrase tints come back with the next key; until then the
+            // whole line in the new colours rather than the old tints.
+            wxTextAttr plain;
+            plain.SetBackgroundColour(entry->GetBackgroundColour());
+            plain.SetTextColour(entry->GetForegroundColour());
+            entry->SetStyle(0, entry->GetLastPosition(), plain);
+            entry->Refresh();
+        });
+    });
+#endif
+}
 
 void highlightPhrases(wxTextCtrl* entry, const std::string& utf8,
                       const std::vector<ragtime::text::HamText::PhraseSpan>& spans,
                       const std::vector<ragtime::text::WordSpan>& misspelled)
 {
     const wxColour red = badText();
+#if defined(__WXMSW__)
+    // The line's colours first, so plain text and tints are of one theme.
+    themeColours(entry);
+#endif
     const wxColour tint = phraseColour(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW));
 #if defined(__WXGTK3__)
     // A single-line wxTextCtrl is a GtkEntry. Pango counts in bytes of the
@@ -60,8 +106,15 @@ void highlightPhrases(wxTextCtrl* entry, const std::string& utf8,
 #else
     // Positions count the line's own characters, not bytes.
     auto position = [&utf8](size_t byte) { return (long)wxString::FromUTF8(utf8.data(), byte).length(); };
+#if defined(__WXMSW__)
+    // Nothing to style while the hint is up: it is the control's own text.
+    if (showingHint(entry)) return;
+#endif
     wxTextAttr plain;
     plain.SetBackgroundColour(entry->GetBackgroundColour());
+#if defined(__WXMSW__)
+    plain.SetTextColour(entry->GetForegroundColour());
+#endif
     plain.SetFontUnderlined(wxTEXT_ATTR_UNDERLINE_NONE);
     entry->SetStyle(0, entry->GetLastPosition(), plain);
     wxTextAttr phrase;
