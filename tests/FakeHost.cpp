@@ -228,7 +228,10 @@ void FakeHost::writeTo(Port& port, const std::vector<uint8_t>& bytes)
 void FakeHost::serviceCommand()
 {
     bool had = command_.client >= 0;
+    int before = command_.client;
     service(command_.listener, command_.client, command_.in);
+    // A bench host says so, so Ragtime never spots what it hears here.
+    if (command_.client >= 0 && command_.client != before) reply("BENCH ragtime_fake_air");
     if (had && command_.client < 0)
     {
         lineIn_.clear();

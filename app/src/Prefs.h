@@ -69,6 +69,14 @@ struct StationPrefs
     // known (needs a rig).
     bool usSegmentsOnly = false;
     VoicePrefs voice;
+    // Settings > Spotting (docs/PSKREPORTER.md), both off by default: send
+    // the stations heard to PSKReporter, and read who hears us from its
+    // MQTT feed. Our locator goes as Settings has it, or cut to its four
+    // characters; the antenna is free text.
+    bool spotReport = false;
+    bool spotFeed = false;
+    bool spotFourCharLocator = false;
+    std::string spotAntenna;
 
     bool readsDial() const { return rig.source != ragtime::radio::RigSource::None; }
 };
@@ -265,6 +273,19 @@ constexpr const char* VOICE_DECK_LEVELLER = "/Voice/Deck/LevellerTenthsDb";
 constexpr const char* VOICE_DECK_RATE = "/Voice/Deck/RateBitsPerSecond";
 // The most airtime a clip should take: the deck's bar turns red past it.
 constexpr const char* VOICE_MAX_AIR = "/Voice/MaxAirSeconds";
+// Spotting to PSKReporter (Settings > Spotting).
+constexpr const char* SPOT_REPORT = "/Spotting/Report";
+constexpr const char* SPOT_FEED = "/Spotting/Feed";
+constexpr const char* SPOT_FOUR_CHAR_LOCATOR = "/Spotting/FourCharLocator";
+constexpr const char* SPOT_ANTENNA = "/Spotting/Antenna";
+// No window sets these: for development and the bench. Test marks every
+// report a test and sends it to PSKReporter's test listener; the hosts
+// and ports point elsewhere, as at the bench's fake PSKReporter.
+constexpr const char* SPOT_TEST = "/Spotting/Test";
+constexpr const char* SPOT_REPORT_HOST = "/Spotting/ReportHost";
+constexpr const char* SPOT_REPORT_PORT = "/Spotting/ReportPort";
+constexpr const char* SPOT_FEED_HOST = "/Spotting/FeedHost";
+constexpr const char* SPOT_FEED_PORT = "/Spotting/FeedPort";
 } // namespace keys
 
 #endif

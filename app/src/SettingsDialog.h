@@ -33,7 +33,7 @@ class wxSpinCtrlDouble;
 class wxStaticText;
 class wxTextCtrl;
 
-// Settings, in three tabs.
+// Settings, in four tabs.
 //
 // Station: the callsign and locator Ragtime sends, where data2g-host is,
 // where files go (the received folder, and the stations whose files are
@@ -53,6 +53,10 @@ class wxTextCtrl;
 // each (three seconds recorded, what the level says, played back; a chime),
 // and the speaker's volume.
 //
+// Spotting: report the stations heard to PSKReporter, and show who hears
+// us from its MQTT feed (docs/PSKREPORTER.md), both off by default; our
+// locator in full or as four characters, the antenna, and how it is going.
+//
 // Small enough for a 1366x768 screen.
 class SettingsDialog : public wxDialog
 {
@@ -62,6 +66,7 @@ public:
         Station,
         Rig,
         Voice,
+        Spotting,
     };
 
     // gears: the gearshift's ladder, most robust first, as (Data2G's mode,
@@ -80,6 +85,9 @@ public:
     ~SettingsDialog() override;
 
     StationPrefs prefs() const;
+    // How spotting is going, for the Spotting tab: "Sent 12 stations,
+    // the last at 16:04Z; the next in 3 minutes."
+    void setSpotStatus(const std::string& status);
     // Once the dialog has closed: with OK, sends the TX level if the last
     // turn hasn't gone yet; with Cancel, puts back the level it opened
     // with. It is the host's, never kept in Ragtime's settings.
@@ -91,6 +99,7 @@ private:
                           std::optional<double> txLevel);
     wxWindow* rigPage(wxNotebook* book, const StationPrefs& prefs);
     wxWindow* voicePage(wxNotebook* book, const StationPrefs& prefs);
+    wxWindow* spottingPage(wxNotebook* book, const StationPrefs& prefs);
     void startVoice();
     void onVoiceTimer();
     void showVoiceDevices(const ragtime::audio::VoiceStatus& status);
@@ -137,6 +146,14 @@ private:
     std::vector<std::string> floorModes_;   // repairFloor_'s, in order; "" first
     wxCheckBox* repairCap_ = nullptr;
     wxSpinCtrl* repairCapMinutes_ = nullptr;
+
+    // Spotting.
+    wxCheckBox* spotReport_ = nullptr;
+    wxCheckBox* spotFeed_ = nullptr;
+    wxCheckBox* spotFourChar_ = nullptr;
+    wxTextCtrl* spotAntenna_ = nullptr;
+    wxStaticText* spotNeeds_ = nullptr;
+    wxStaticText* spotStatus_ = nullptr;
 
     // Rig.
     wxRadioButton* noRig_ = nullptr;

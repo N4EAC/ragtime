@@ -46,6 +46,7 @@ add_executable(ragtime WIN32
     src/PathsDialog.cpp
     src/DialMenu.cpp
     src/RigConnection.cpp
+    src/SpotConnection.cpp
     src/RigControl.cpp
     src/Html.cpp
     src/PhraseHighlight.cpp

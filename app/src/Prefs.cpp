@@ -130,6 +130,10 @@ StationPrefs loadStationPrefs()
     p.voice.speaker = readString(keys::VOICE_SPEAKER, "");
     p.voice.volumeDb = std::min(std::max(config().ReadDouble(keys::VOICE_VOLUME, 0.0), VOICE_VOLUME_MIN_DB),
                                 VOICE_VOLUME_MAX_DB);
+    p.spotReport = config().ReadBool(keys::SPOT_REPORT, p.spotReport);
+    p.spotFeed = config().ReadBool(keys::SPOT_FEED, p.spotFeed);
+    p.spotFourCharLocator = config().ReadBool(keys::SPOT_FOUR_CHAR_LOCATOR, p.spotFourCharLocator);
+    p.spotAntenna = readString(keys::SPOT_ANTENNA, p.spotAntenna);
     return p;
 }
 
@@ -158,6 +162,10 @@ void saveStationPrefs(const StationPrefs& p)
     config().Write(keys::VOICE_MICROPHONE, wxString::FromUTF8(p.voice.microphone));
     config().Write(keys::VOICE_SPEAKER, wxString::FromUTF8(p.voice.speaker));
     config().Write(keys::VOICE_VOLUME, p.voice.volumeDb);
+    config().Write(keys::SPOT_REPORT, p.spotReport);
+    config().Write(keys::SPOT_FEED, p.spotFeed);
+    config().Write(keys::SPOT_FOUR_CHAR_LOCATOR, p.spotFourCharLocator);
+    config().Write(keys::SPOT_ANTENNA, wxString::FromUTF8(p.spotAntenna));
     config().Flush();
 }
 

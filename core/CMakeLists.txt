@@ -77,6 +77,12 @@ add_library(ragtime_core STATIC
     src/radio/RigSettings.cpp
     src/radio/TxMeters.cpp
     src/radio/AutoAlc.cpp
+    # Spotting to PSKReporter (IPFIX datagrams) and reading who hears us
+    # from its MQTT feed: src/spot/ (docs/PSKREPORTER.md).
+    src/spot/Feed.cpp
+    src/spot/Ipfix.cpp
+    src/spot/Mqtt.cpp
+    src/spot/Spotter.cpp
     # The flight recorder: the host link on disk, for reports and --replay.
     src/link/FlightRecorder.cpp
     # The Ear: the spectrum, and finding data2g-host's sound card in

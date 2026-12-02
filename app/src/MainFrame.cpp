@@ -109,6 +109,7 @@ enum
     ID_STATION_SETTINGS,
     ID_RIG_SETTINGS,
     ID_VOICE_SETTINGS,
+    ID_SPOTTING_SETTINGS,
     ID_PLUGINS_SETTINGS,
     ID_CLEAR_SWR_TRIP,
     ID_NARROW,
@@ -368,6 +369,9 @@ MainFrame::MainFrame()
     loadFilesLog();
     applyPrefs(true);
     applyRadioPrefs();
+    spots_ = std::make_unique<SpotConnection>(
+        [this](const std::string& line) { host_->recorder().note(line, HostConnection::nowMs()); });
+    applySpotting();
     setupPlugins();
     // After the seals: a part read back asks for its repairs under them.
     broadcastFiles_.setPartsFolder(broadcastPartsDir(), HostConnection::nowMs());
@@ -422,6 +426,8 @@ MainFrame::MainFrame()
         // data2g-host keeps its TX level after we go: what Auto ALC took
         // off goes back.
         if (std::optional<double> back = autoAlc_.restore()) sendTxLevel(*back, "Ragtime closed");
+        // What is queued for PSKReporter goes, and the feed is told goodbye.
+        spots_->quit(HostConnection::nowMs());
         // Unkeyed and closed before anything else.
         rig_->stop();
         host_->recorder().note("Ragtime closed", HostConnection::nowMs());
@@ -541,6 +547,8 @@ void MainFrame::buildMenus()
     settings->Append(ID_STATION_SETTINGS, "&Station...\tCtrl+,");
     settings->Append(ID_RIG_SETTINGS, "&Rig...");
     settings->Append(ID_VOICE_SETTINGS, "&Voice...", "The microphone and speaker for voice messages");
+    settings->Append(ID_SPOTTING_SETTINGS, "Spo&tting...",
+                     "Reporting the stations you hear to PSKReporter, and who hears you");
     settings->Append(ID_PLUGINS_SETTINGS, "&Plugins...", "The plugins Ragtime runs: on or off, whether they may send, "
                                                          "and what they wrote");
     settings->Append(ID_CLEAR_SWR_TRIP, "&Clear the SWR trip...",
@@ -584,6 +592,7 @@ void MainFrame::buildMenus()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(); }, ID_STATION_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::Rig); }, ID_RIG_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::Voice); }, ID_VOICE_SETTINGS);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::Spotting); }, ID_SPOTTING_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showPluginsDialog(); }, ID_PLUGINS_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { clearSwrTrip(); }, ID_CLEAR_SWR_TRIP);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(rig_ && rig_->swrTripped()); }, ID_CLEAR_SWR_TRIP);
@@ -670,7 +679,9 @@ void MainFrame::buildMenus()
         info.SetVersion(versionString());
         info.SetDescription("A plain chat and file-transfer client for Data2G.\n"
                             "Welcome to the D2G net. Sometimes we ragchew.\n\n"
-                            "Ragtime talks to a data2g-host you run; it never starts one."
+                            "Ragtime talks to a data2g-host you run; it never starts one.\n\n"
+                            "Spotting: data from PSK Reporter by Philip Gladstone. Live spots from "
+                            "mqtt.pskreporter.info by Tom Fanning M0LTE."
                             + (ragtime::image::available() ? "\n\nPictures: " + utf8(ragtime::image::versions())
                                                            : wxString()));
         info.SetLicence("MIT");
@@ -1075,6 +1086,7 @@ void MainFrame::showSettings(SettingsDialog::Page page)
         sendTxLevel(dB, "set in Settings");
     };
     SettingsDialog dialog(this, prefs_, gears, openRig, page, link_.txPower(), setTxLevel);
+    dialog.setSpotStatus(spots_->status(HostConnection::nowMs()));
     std::optional<double> base = autoAlc_.base();
     autoAlc_.hold(true);
     bool ok = dialog.ShowModal() == wxID_OK;
@@ -1092,6 +1104,7 @@ void MainFrame::showSettings(SettingsDialog::Page page)
     if (ear_) ear_->setHost(prefs_.host, prefs_.commandPort);
     // A rig already open the same way stays open.
     applyRadioPrefs();
+    applySpotting();
 }
 
 //-------------------------------------------------------------------------
@@ -1311,6 +1324,10 @@ void MainFrame::onClock()
         pathLog_.trim(now);
         trimmedMs_ = now;
     }
+    spots_->setBench(link_.bench());
+    if (std::optional<uint64_t> hz = rig_->dialHz()) spots_->dial(*hz, now);
+    spots_->tick(now);
+    takeFeedSpots();
     updatePathSnr(now);
     seals_.setMode(broadcastMode());
     seals_.setLadder(gearshift_.ladder());
@@ -4907,6 +4924,57 @@ void MainFrame::logPath(const std::string& call, std::optional<double> snr, bool
     e.session = session;
     e.locator = locatorOf(call);
     pathLog_.add(e);
+    if (!pathLog_.problem().empty()) note_ = pathLog_.problem();
+    spotHeard(e);
+}
+
+void MainFrame::applySpotting()
+{
+    SpotConnection::Settings s;
+    s.report = prefs_.spotReport;
+    s.feed = prefs_.spotFeed;
+    // For development and the bench only: no window sets these.
+    s.test = loadBool(keys::SPOT_TEST, false);
+    s.reportHost = loadString(keys::SPOT_REPORT_HOST, s.test ? spot::TEST_HOST : spot::REPORT_HOST);
+    s.reportPort = loadInt(keys::SPOT_REPORT_PORT, s.test ? spot::TEST_PORT : spot::REPORT_PORT);
+    s.feedHost = loadString(keys::SPOT_FEED_HOST, spot::FEED_HOST);
+    s.feedPort = loadInt(keys::SPOT_FEED_PORT, spot::FEED_PORT);
+    spot::Receiver r;
+    r.callsign = prefs_.callsign;
+    r.locator = globus::tidyLocator(prefs_.locator);
+    if (prefs_.spotFourCharLocator && r.locator.size() > 4) r.locator = r.locator.substr(0, 4);
+    r.software = software();
+    r.antenna = prefs_.spotAntenna;
+    spots_->apply(s, r, HostConnection::nowMs());
+}
+
+void MainFrame::spotHeard(const radio::PathEntry& e)
+{
+    // Only Data2G on the air: a KISS modem without extensions is something else.
+    if (!spots_ || link_.plainKiss() || e.worked || e.locatorOnly || e.heardBy) return;
+    spot::Heard h;
+    h.atMs = e.atMs;
+    h.call = e.call;
+    h.snrDb = e.snrDb;
+    h.dialHz = e.dialHz;
+    // The rig's mode, when it is being read (the Ear, the gearshift);
+    // else taken as USB below 30 MHz.
+    if (std::optional<radio::RigFilter> f = rig_->filter()) h.sideband = spot::sidebandOf(f->mode);
+    h.locator = e.locator;
+    spots_->heard(h);
+}
+
+void MainFrame::takeFeedSpots()
+{
+    for (const spot::FeedSpot& s : spots_->takeFeedSpots())
+    {
+        std::optional<radio::PathEntry> e = spot::heardByEntry(s, prefs_.callsign);
+        if (!e) continue;
+        pathLog_.add(*e);
+        host_->recorder().note("PSKReporter feed: " + e->call + " heard us on " + (e->band.empty() ? "?" : e->band)
+                                   + (e->snrDb ? " at " + gearbox::formatDb(*e->snrDb) : std::string()),
+                               HostConnection::nowMs());
+    }
     if (!pathLog_.problem().empty()) note_ = pathLog_.problem();
 }
 

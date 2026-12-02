@@ -338,6 +338,10 @@ CommandEvent parseCommandLine(const std::string& line)
     {
         event.type = CommandEvent::Type::Wrong;
     }
+    else if (verb == "BENCH")
+    {
+        event.type = CommandEvent::Type::Bench;
+    }
     else if ((verb == "PTT" || verb == "BUSY") && w.size() == 2 && (arg1 == "ON" || arg1 == "OFF"))
     {
         event.type = verb == "PTT" ? CommandEvent::Type::Ptt : CommandEvent::Type::Busy;
