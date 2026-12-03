@@ -45,6 +45,7 @@
 #ifndef RAGTIME_LINK_HOST_LINK_H
 #define RAGTIME_LINK_HOST_LINK_H
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -189,12 +190,23 @@ public:
     static constexpr uint64_t ABORT_WAIT_MS = 15 * 1000;
     // SN is asked at most this often.
     static constexpr uint64_t SN_GAP_MS = 5 * 1000;
-    // A burst that yields (a file's pieces, a repair round) waits this long
+    // A burst that yields (a file's pieces, a repair round, plugins' App
+    // records) waits this long
     // after our last burst went, of any kind, so another station can answer
     // it. Counted from the host's Sent, about half a second before PTT OFF;
     // the far end's reply is seen here only once its header decodes, about
     // a second after it keys.
     static constexpr uint64_t YIELD_GAP_MS = 4000;
+    // ... counted from PTT OFF too, when the host reports it, whichever is
+    // later, and never while our PTT is on. Then each yielding burst waits
+    // a further 0 to YIELD_SLOTS - 1 slots of YIELD_SLOT_MS, drawn when it
+    // is queued: two stations whose bursts collided end them together, and
+    // with the same wait they handed the host their next on the same clear
+    // channel, which sends at once, and collided again (Spud's reports,
+    // 2026-12-03: pairs of collisions 4 to 5 s apart). A slot is longer
+    // than the second or so a host takes to hear another station key.
+    static constexpr uint64_t YIELD_SLOT_MS = 1500;
+    static constexpr int YIELD_SLOTS = 3;
     // KISS P, sent as the ports connect: a burst of ours that waited on
     // BUSY (a reply typed while another station's burst was on air) takes
     // each 1 s slot after it with probability (P + 1) / 256. data2g-host's
@@ -259,7 +271,8 @@ public:
     // group's mode as it stands). Returns its id; 0 for no frames. The
     // label says what it is, for the status bar: "seal", "QRV", or the
     // start of a message (snippet()). A burst that yields waits YIELD_GAP_MS
-    // after our last burst was sent, and while a yield hold runs; bursts
+    // after our last burst was sent (or PTT OFF), plus its spread (below
+    // YIELD_SLOTS), and while a yield hold runs; bursts
     // that don't yield go ahead of it, and those that do keep their order.
     // It is Queued while it waits.
     uint64_t broadcast(const std::vector<std::vector<uint8_t>>& frames, const std::string& mode, uint64_t nowMs,
@@ -275,9 +288,10 @@ public:
     };
     // The same, with a window armed before the burst can go (handListen).
     // 0, with nothing queued, if the window can't be had: no host, bad
-    // numbers, or another window pending.
+    // numbers, or another window pending. One that yields waits as above
+    // before its window is asked for.
     uint64_t broadcast(const std::vector<std::vector<uint8_t>>& frames, const std::string& mode, uint64_t nowMs,
-                       const std::string& label, const HandWindow& window);
+                       const std::string& label, const HandWindow& window, bool yields = false);
     // Drops a burst still queued; false once the host has it.
     bool cancel(uint64_t id);
     BurstState burstState(uint64_t id) const;
@@ -301,6 +315,9 @@ public:
     uint64_t yieldHold() const { return yieldHoldMs_; }
     // When our last burst was sent (0: none yet).
     uint64_t lastSentMs() const { return lastSentMs_; }
+    // How many slots a yielding burst's extra wait is drawn from
+    // (YIELD_SLOTS; 1: none), for tests that count the gap exactly.
+    void setYieldSlots(int slots) { yieldSlots_ = std::max(1, slots); }
 
     // Pause sending: queued bursts stay queued. One the host has goes on.
     void setPaused(bool paused, uint64_t nowMs);
@@ -417,6 +434,7 @@ private:
         std::vector<uint16_t> tags;     // written, not yet acknowledged
         uint64_t unsentMs = 0;          // time with the host, no session up
         bool yields = false;
+        uint64_t spreadMs = 0;          // a yielding burst's extra wait (YIELD_SLOT_MS)
         // A Hand window after it (handListen): asked before it is written.
         struct Listen
         {
@@ -436,6 +454,7 @@ private:
     void answered(bool ok, uint64_t nowMs);
     void pump(uint64_t nowMs);
     bool mayGo(const Burst& burst, uint64_t nowMs) const;
+    uint64_t drawSpread(uint64_t nowMs);
     void writeBurst(Burst& burst);
     void assignTags(Burst& burst);
     void listenAnswered(bool ok);
@@ -522,6 +541,9 @@ private:
     bool paused_ = false;
     uint64_t lastMs_ = 0;
     uint64_t lastSentMs_ = 0;           // our last burst Sent
+    uint64_t lastPttOffMs_ = 0;         // the host's last PTT OFF
+    int yieldSlots_ = YIELD_SLOTS;
+    uint32_t spreadSeed_ = 0;           // for spreadMs; 0: not seeded yet
     uint64_t yieldHoldMs_ = 0;          // yielding bursts wait until then
 
     SessionState session_ = SessionState::None;

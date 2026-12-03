@@ -131,7 +131,7 @@ int main()
         CHECK(run(air, both, [&] { return b.row("news.bin", "b").flag("receive"); }));
         CHECK_EQ(b.row("news.bin", "b").text("via"), std::string("Broadcast"));
         CHECK(b.client.action("file-receive", b.row("news.bin", "b").text("key"), now));
-        CHECK(run(air, both, [&] { return b.row("news.bin", "bh").flag("checked"); }));
+        CHECK(run(air, both, [&] { return b.row("news.bin", "bh").flag("checked"); }, 15000));
         CHECK(contents(folderB + "/received/news.bin") == news);
         // Its card is in Broadcast on both sides.
         CHECK(a.client.snapshot(now).find("news.bin") != std::string::npos);

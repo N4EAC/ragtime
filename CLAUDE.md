@@ -537,7 +537,13 @@ into the APK, so rebuild it after changing them.
   Games' moves go at once (Jeff, 2026-11-30): `plugin::Outbox` lets a
   send within 10 s of the operator, or (operator present) within 10 s
   of a message sent to us by name, skip the 30 s gap between unasked
-  bursts; airtime is counted in full either way.
+  bursts; airtime is counted in full either way. Since 2026-12-03
+  (Spud's report: two stations playing Radio Arcade keyed together) a
+  burst of App records yields as a file's does (`BroadcastChat::sendApps`,
+  `HostLink::YIELD_GAP_MS`), so the far end's answer has the channel, a
+  Hands one too; and every yielding burst counts the gap from PTT OFF as
+  well as Sent and waits a random 0 to 2 slots of `YIELD_SLOT_MS` more,
+  so two stations that collided don't collide again in step.
   A notice line's plugin name is a link while that plugin is on (Jeff,
   2026-11-30): a click shows its tab and sends `notice.opened` with the
   record's bytes (`plugin::Notice`, kept on the chat's Note row), so
