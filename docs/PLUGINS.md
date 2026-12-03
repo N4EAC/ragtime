@@ -223,6 +223,16 @@ is made, addressed to the other player, and not gather moves to send
 later: Ragtime puts what several plugins let go at once into one burst
 already.
 
+"At once" still leaves the far end room to answer: on D2G a burst of
+App records goes no sooner than 4 s after our last burst was sent, as
+a file's pieces do, and a chat line the operator types goes ahead of
+it (PROTOCOL.md, "Apps"). A message ready the moment the last one goes
+waits those few seconds, so the other player's answer, which goes as
+soon as it hears ours, never has our next burst keyed over it. Without
+the wait two stations playing a game keyed together again and again:
+data2g-host holds a burst while it hears a signal, but just after
+transmitting it can miss the start of the far end's.
+
 What several plugins let go at once shares one burst, and a message
 with `ride_s` shares a chat line's (below); otherwise an App record
 goes in a burst of its own. `transport`'s `budget` says how many

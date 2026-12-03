@@ -189,7 +189,8 @@ public:
     static constexpr uint64_t ABORT_WAIT_MS = 15 * 1000;
     // SN is asked at most this often.
     static constexpr uint64_t SN_GAP_MS = 5 * 1000;
-    // A burst that yields (a file's pieces, a repair round) waits this long
+    // A burst that yields (a file's pieces, a repair round, plugins' App
+    // records) waits this long
     // after our last burst went, of any kind, so another station can answer
     // it. Counted from the host's Sent, about half a second before PTT OFF;
     // the far end's reply is seen here only once its header decodes, about

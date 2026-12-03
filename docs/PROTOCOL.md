@@ -1141,7 +1141,8 @@ asking by Hand over a seal sent again.
 - The first pass goes one burst at a time, so others can get a word
   in: the announce, then the pieces, with the announce again ahead of
   every 20 pieces. A burst Not sent goes once more.
-- **Room to answer.** A file's burst (and a repair round's) yields: it
+- **Room to answer.** A file's burst (and a repair round's, and a
+  plugin's App records', "Apps" below) yields: it
   goes no sooner than 4 s after any burst of ours was sent, a chat line
   included, while our own messages may go ahead of it. 4 s is counted
   from the host's Sent, about half a second before its PTT goes off; a
@@ -1432,7 +1433,11 @@ flags, so in its record digest.
 
 - **On D2G** App records go in Ragtime's bursts through the same queue,
   gear and channel access as chat, packed into frames beside other
-  records. A to is a label, as on an addressed Text: every station
+  records. A burst of them yields as a file's does ("Room to answer"
+  under Broadcast files): no sooner than 4 s after any burst of ours was
+  sent, so the station it answered can answer in turn, and a chat line
+  typed meanwhile goes ahead of it. One with a Hand window doesn't
+  wait. A to is a label, as on an addressed Text: every station
   hears the record. A record never spans two frames, so data, to and
   notice must fit the frame (docs/PLUGINS.md, "The largest message").
 - **In a ragchew** they go into the stream to the partner, ahead of file
