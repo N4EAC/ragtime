@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "ragtime/json/Json.h"
+#include "ragtime/plugin/Globus.h"
 #include "ragtime/plugin/Manifest.h"
 #include "ragtime/plugin/Menu.h"
 #include "ragtime/plugin/Outbox.h"
@@ -156,6 +157,9 @@ public:
         std::function<void(const Card& card)> chatCard;
         // The plugin's menu changed.
         std::function<void()> menuChanged;
+        // Its layers on Globus, whether it listens there, or its items on
+        // the globe's menu changed (docs/PLUGINS.md, "Globus").
+        std::function<void()> globusChanged;
 
         // Tabs (docs/PLUGINS.md, "Tabs"). A tab opened, or what it holds
         // changed: `opened` the first time; `focus` when the plugin asks
@@ -255,6 +259,23 @@ public:
     // buttons (card.clicked).
     void cardClicked(const std::string& tab, const std::string& id, const std::string& button, uint64_t nowMs);
 
+    // Globus (docs/PLUGINS.md, "Globus"). Its layers; whether it hears
+    // clicks and hover there; its items on the globe's menu.
+    const GlobusLayers& globusLayers() const { return globus_; }
+    bool hearsGlobusClicks() const { return started_ && (globusClicks_ || globus_.wantsClicks()); }
+    bool hearsGlobusHover() const { return started_ && globusHover_; }
+    const std::vector<MenuItem>& globusMenu() const { return globusMenu_; }
+    // A click on the globe (globus.clicked), sent when it listens; it
+    // counts as the operator using the plugin.
+    void globusClicked(const GlobusSpot& spot, uint64_t nowMs);
+    // The pointer over the globe, or off it (globus.hover), sent when it
+    // listens and what is under the pointer changed, at most one in
+    // HOVER_GAP_MS (the latest goes at tick()).
+    void globusHovered(const GlobusSpot& spot, uint64_t nowMs);
+    // An item of its picked on the globe's menu: menu.invoked from
+    // "globus", with the place and the station there.
+    void globusMenuInvoked(const std::string& item, const GlobusSpot& spot, uint64_t nowMs);
+
     // Tabs. What each open tab holds, as the plugin last said, with the
     // operator's choices since.
     const std::map<std::string, TabLayout>& tabs() const { return tabs_; }
@@ -304,6 +325,8 @@ private:
     void hello(const Message& m);
     void send(const Message& m, uint64_t nowMs);
     void menuSet(const Message& m, bool forStation);
+    void globusMethod(const Message& m);
+    void sendHover(const GlobusSpot& spot);
     void chatNote(const Message& m, uint64_t nowMs);
     void chatCard(const Message& m, uint64_t nowMs);
     void showCard(Card card, uint64_t nowMs);
@@ -332,6 +355,11 @@ private:
     Callbacks callbacks_;
     Outbox outbox_;
     PluginMenu menu_;
+    GlobusLayers globus_;
+    bool globusClicks_ = false;     // globus.listen on
+    bool globusHover_ = false;      // globus.listen hover
+    std::vector<MenuItem> globusMenu_;
+    HoverGate hoverGate_;
 
     std::string name_;
     std::string version_;

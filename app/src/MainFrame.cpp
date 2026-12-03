@@ -115,6 +115,7 @@ enum
     ID_RIG_SETTINGS,
     ID_VOICE_SETTINGS,
     ID_SOFT_TNC_SETTINGS,
+    ID_SPOTTING_SETTINGS,
     ID_PLUGINS_SETTINGS,
     ID_CLEAR_SWR_TRIP,
     ID_NARROW,
@@ -177,6 +178,13 @@ enum
 // The plugins' submenus on a callsign menu, clear of every other menu's ids.
 const int ID_PLUGIN_MENU = wxID_HIGHEST + 6000;
 const int ID_PLUGIN_MENU_LAST = ID_PLUGIN_MENU + 399;
+// The globe's menu: its own items, then the plugins' (docs/PLUGINS.md, "Globus").
+const int ID_GLOBUS_HEADER = wxID_HIGHEST + 6400;
+const int ID_GLOBUS_COPY = ID_GLOBUS_HEADER + 1;
+const int ID_GLOBUS_CENTRE = ID_GLOBUS_HEADER + 2;
+const int ID_GLOBUS_LAYER = ID_GLOBUS_HEADER + 10;  // the Layers list's ticks, up to 32
+const int ID_GLOBUS_MENU = ID_GLOBUS_HEADER + 50;
+const int ID_GLOBUS_MENU_LAST = ID_GLOBUS_MENU + 399;
 
 
 enum Tab
@@ -403,6 +411,9 @@ MainFrame::MainFrame()
     loadFilesLog();
     applyPrefs(true);
     applyRadioPrefs();
+    spots_ = std::make_unique<SpotConnection>(
+        [this](const std::string& line) { host_->recorder().note(line, HostConnection::nowMs()); });
+    applySpotting();
     setupPlugins();
     // After the seals: a part read back asks for its repairs under them.
     broadcastFiles_.setPartsFolder(broadcastPartsDir(), HostConnection::nowMs());
@@ -457,6 +468,8 @@ MainFrame::MainFrame()
         // data2g-host keeps its TX level after we go: what Auto ALC took
         // off goes back.
         if (std::optional<double> back = autoAlc_.restore()) sendTxLevel(*back, "Ragtime closed");
+        // What is queued for PSKReporter goes, and the feed is told goodbye.
+        spots_->quit(HostConnection::nowMs());
         // Unkeyed and closed before anything else.
         rig_->stop();
         host_->recorder().note("Ragtime closed", HostConnection::nowMs());
@@ -583,6 +596,8 @@ void MainFrame::buildMenus()
     settings->Append(ID_SOFT_TNC_SETTINGS, "Soft &TNC...", "Connect to an external Data2G Soft TNC");
     settings->Append(ID_RIG_SETTINGS, "&Rig...");
     settings->Append(ID_VOICE_SETTINGS, "&Voice...", "The microphone and speaker for voice messages");
+    settings->Append(ID_SPOTTING_SETTINGS, "Spo&tting...",
+                     "Reporting the stations you hear to PSKReporter, and who hears you");
     settings->Append(ID_PLUGINS_SETTINGS, "&Plugins...", "The plugins Ragtime runs: on or off, whether they may send, "
                                                          "and what they wrote");
     settings->Append(ID_CLEAR_SWR_TRIP, "&Clear the SWR trip...",
@@ -628,6 +643,7 @@ void MainFrame::buildMenus()
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::SoftTnc); }, ID_SOFT_TNC_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::Rig); }, ID_RIG_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::Voice); }, ID_VOICE_SETTINGS);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { showSettings(SettingsDialog::Page::Spotting); }, ID_SPOTTING_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { showPluginsDialog(); }, ID_PLUGINS_SETTINGS);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { clearSwrTrip(); }, ID_CLEAR_SWR_TRIP);
     Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& e) { e.Enable(rig_ && rig_->swrTripped()); }, ID_CLEAR_SWR_TRIP);
@@ -740,7 +756,8 @@ void MainFrame::buildMenus()
 #endif
         if (ragtime::image::available()) description += "\n\nPictures: " + utf8(ragtime::image::versions());
         description += "\n\nLicense: MIT";
-        description += "\n\nDevelopers\nJeff Baitis, AG7EW\nTim Vetter\nEduardo, N4EAC";
+        description += "\n\nDevelopers\nJeff Baitis, AG7EW\nTim Vetter\nEduardo, N4EAC\nLarry O'Cull";
+        description += "\n\nSpotting: PSK Reporter by Philip Gladstone; live feed by Tom Fanning, M0LTE.";
         info.SetDescription(description);
         info.SetWebSite("https://github.com/N4EAC/ragtime");
         wxAboutBox(info, this);
@@ -1148,6 +1165,7 @@ void MainFrame::showSettings(SettingsDialog::Page page)
         sendTxLevel(dB, "set in Settings");
     };
     SettingsDialog dialog(this, prefs_, gears, openRig, page, link_.txPower(), setTxLevel);
+    dialog.setSpotStatus(spots_->status(HostConnection::nowMs()));
     std::optional<double> base = autoAlc_.base();
     autoAlc_.hold(true);
     bool ok = dialog.ShowModal() == wxID_OK;
@@ -1166,6 +1184,7 @@ void MainFrame::showSettings(SettingsDialog::Page page)
     if (ear_) ear_->setHost(prefs_.hostAddress(), prefs_.commandPort);
     // A rig already open the same way stays open.
     applyRadioPrefs();
+    applySpotting();
 }
 
 //-------------------------------------------------------------------------
@@ -1385,6 +1404,10 @@ void MainFrame::onClock()
         pathLog_.trim(now);
         trimmedMs_ = now;
     }
+    spots_->setBench(link_.bench());
+    if (std::optional<uint64_t> hz = rig_->dialHz()) spots_->dial(*hz, now);
+    spots_->tick(now);
+    takeFeedSpots();
     updatePathSnr(now);
     seals_.setMode(broadcastMode());
     seals_.setLadder(gearshift_.ladder());
@@ -1591,10 +1614,10 @@ void MainFrame::refreshStations()
     stationsVersion_ = stations_.version();
     uint64_t now = HostConnection::nowMs();
     stationList_->refresh(now);
-    std::vector<std::pair<std::string, bool>> dots;
+    std::vector<GlobusView::Dot> dots;
     for (const broadcast::Station& s : stations_.stations())
     {
-        if (!s.locator.empty()) dots.push_back({s.locator, true});
+        if (!s.locator.empty()) dots.push_back({s.call, s.locator, true});
     }
     globus_->setStations(dots);
     stationPicked(pickedCall());
@@ -1698,6 +1721,12 @@ const radio::PathStrip& MainFrame::stripFor(const std::string& call, uint64_t no
 void MainFrame::stationMenu(const std::string& call, const std::string& from)
 {
     wxMenu menu;
+    fillStationMenu(menu, call, from);
+    PopupMenu(&menu);
+}
+
+void MainFrame::fillStationMenu(wxMenu& menu, const std::string& call, const std::string& from)
+{
     if (session_.active() && session_.peer() == call)
     {
         menu.Append(ID_STATION_LEAVE, session_.phase() == session::SessionChat::Phase::Calling
@@ -1774,6 +1803,155 @@ void MainFrame::stationMenu(const std::string& call, const std::string& from)
             wxTheClipboard->Close();
         }
     });
+}
+
+void MainFrame::refreshGlobusLayers()
+{
+    if (!plugins_) return;
+    std::vector<GlobusView::PluginLayer> shown;
+    for (const PluginHost::GlobusLayerOf& l : plugins_->globusLayers())
+    {
+        if (layerShown(l.plugin, l.layer->id, l.layer->visible)) shown.push_back({l.plugin, *l.layer});
+    }
+    globus_->view()->setPluginLayers(std::move(shown));
+}
+
+bool MainFrame::layerShown(const std::string& plugin, const std::string& layer, bool visible)
+{
+    auto choices = layerChoices_.find(plugin);
+    if (choices == layerChoices_.end()) choices = layerChoices_.emplace(plugin, pluginLayerChoices(plugin)).first;
+    auto choice = choices->second.find(layer);
+    // The operator's tick wins over the plugin's wish.
+    return choice != choices->second.end() ? choice->second : visible;
+}
+
+void MainFrame::globusMenu(const plugin::GlobusSpot& spot, const PluginHost::GlobusMarks& marks)
+{
+    wxMenu menu;
+    // The square under the pointer, and how far it is from here.
+    std::string header = spot.locator;
+    globus::LatLon home;
+    if (globus::locatorCentre(prefs_.locator, home))
+    {
+        long km = std::lround(globus::distanceKm(home, globus::LatLon{spot.lat, spot.lon}));
+        header += " \xc2\xb7 " + globus::withThousands(km) + " km";
+    }
+    menu.Append(ID_GLOBUS_HEADER, utf8(header));
+    menu.Enable(ID_GLOBUS_HEADER, false);
+    menu.AppendSeparator();
+    menu.Append(ID_GLOBUS_COPY, "Copy locator");
+    menu.Append(ID_GLOBUS_CENTRE, "Centre here");
+    // A station's dot here: its callsign menu, as in the station list.
+    if (!spot.station.empty())
+    {
+        auto* station = new wxMenu;
+        fillStationMenu(*station, spot.station, "globus");
+        menu.AppendSubMenu(station, utf8(spot.station));
+    }
+    // Layers: every plugin layer, with its plugin's name and a tick.
+    auto layers = std::make_shared<std::vector<std::pair<std::string, std::string>>>();   // plugin, layer
+    if (plugins_)
+    {
+        std::vector<PluginHost::GlobusLayerOf> all = plugins_->globusLayers();
+        if (!all.empty())
+        {
+            auto* list = new wxMenu;
+            for (const PluginHost::GlobusLayerOf& l : all)
+            {
+                int id = ID_GLOBUS_LAYER + (int)layers->size();
+                if (id >= ID_GLOBUS_MENU) break;
+                list->AppendCheckItem(id, utf8(l.name + ": " + l.layer->title));
+                list->Check(id, layerShown(l.plugin, l.layer->id, l.layer->visible));
+                layers->push_back({l.plugin, l.layer->id});
+            }
+            menu.AppendSubMenu(list, "Layers");
+        }
+    }
+    std::string locator = spot.locator;
+    globus::LatLon here{spot.lat, spot.lon};
+    menu.Bind(wxEVT_MENU, [this, locator, here, layers](wxCommandEvent& e) {
+        if (e.GetId() >= ID_GLOBUS_LAYER && e.GetId() < ID_GLOBUS_LAYER + (int)layers->size())
+        {
+            const auto& which = (*layers)[(size_t)(e.GetId() - ID_GLOBUS_LAYER)];
+            auto& choices = layerChoices_[which.first];
+            if (choices.empty()) choices = pluginLayerChoices(which.first);
+            choices[which.second] = e.IsChecked();
+            setPluginLayerChoices(which.first, choices);
+            refreshGlobusLayers();
+        }
+        else if (e.GetId() == ID_GLOBUS_COPY && wxTheClipboard->Open())
+        {
+            wxTheClipboard->SetData(new wxTextDataObject(utf8(locator)));
+            wxTheClipboard->Close();
+        }
+        else if (e.GetId() == ID_GLOBUS_CENTRE)
+        {
+            globus_->view()->centreOn(here);
+        }
+    });
+
+    // Each plugin's items for the globe.
+    std::vector<PluginHost::GlobusSubmenu> subs = plugins_ ? plugins_->globusSubmenus() : std::vector<PluginHost::GlobusSubmenu>();
+    if (!subs.empty()) menu.AppendSeparator();
+    bool connected = session_.phase() == session::SessionChat::Phase::Connected;
+    bool hostUp = host_ && host_->state() == HostConnection::State::Connected && link_.groupOpen();
+    int nextId = ID_GLOBUS_MENU;
+    for (const PluginHost::GlobusSubmenu& sub : subs)
+    {
+        bool partnerHas = false;
+        if (connected && !spot.station.empty() && session_.peer() == spot.station && session_.greeted())
+        {
+            const PluginHost::Plugin* p = nullptr;
+            for (const auto& pp : plugins_->plugins())
+                if (pp->manifest.id == sub.plugin) p = pp.get();
+            const auto& theirs = session_.theirHello().apps;
+            partnerHas = p != nullptr && std::find(theirs.begin(), theirs.end(), p->manifest.app) != theirs.end();
+        }
+        auto usable = [&](const plugin::MenuItem& item) {
+            switch (item.needs)
+            {
+                case plugin::MenuItem::Needs::Broadcast:
+                    return hostUp && !prefs_.callsign.empty();
+                case plugin::MenuItem::Needs::Session:
+                    return partnerHas;
+                case plugin::MenuItem::Needs::Station:
+                    return !spot.station.empty();
+                default:
+                    return true;
+            }
+        };
+        auto* m = new wxMenu;
+        auto actions = std::make_shared<std::map<int, std::string>>();
+        auto add = [&](wxMenu& into, const plugin::MenuItem& item, auto& self) -> void {
+            if (nextId > ID_GLOBUS_MENU_LAST) return;
+            if (!item.items.empty())
+            {
+                auto* inner = new wxMenu;
+                for (const plugin::MenuItem& i : item.items) self(*inner, i, self);
+                into.AppendSubMenu(inner, utf8(item.label));
+                return;
+            }
+            int id = nextId++;
+            (*actions)[id] = item.id;
+            if (item.check)
+            {
+                into.AppendCheckItem(id, utf8(item.label));
+                into.Check(id, *item.check);
+            }
+            else
+            {
+                into.Append(id, utf8(item.label));
+            }
+            into.Enable(id, !sub.greyed && usable(item));
+        };
+        for (const plugin::MenuItem& item : sub.items) add(*m, item, add);
+        std::string plugin = sub.plugin;
+        m->Bind(wxEVT_MENU, [this, actions, plugin, spot, marks](wxCommandEvent& e) {
+            auto it = actions->find(e.GetId());
+            if (it != actions->end() && plugins_) plugins_->globusInvoke(plugin, it->second, spot, marks);
+        });
+        menu.AppendSubMenu(m, utf8(sub.name) + (sub.greyed ? " (not answering)" : ""));
+    }
     PopupMenu(&menu);
 }
 
@@ -4999,6 +5177,57 @@ void MainFrame::logPath(const std::string& call, std::optional<double> snr, bool
     e.locator = locatorOf(call);
     pathLog_.add(e);
     if (!pathLog_.problem().empty()) note_ = pathLog_.problem();
+    spotHeard(e);
+}
+
+void MainFrame::applySpotting()
+{
+    SpotConnection::Settings s;
+    s.report = prefs_.spotReport;
+    s.feed = prefs_.spotFeed;
+    // For development and the bench only: no window sets these.
+    s.test = loadBool(keys::SPOT_TEST, false);
+    s.reportHost = loadString(keys::SPOT_REPORT_HOST, s.test ? spot::TEST_HOST : spot::REPORT_HOST);
+    s.reportPort = loadInt(keys::SPOT_REPORT_PORT, s.test ? spot::TEST_PORT : spot::REPORT_PORT);
+    s.feedHost = loadString(keys::SPOT_FEED_HOST, spot::FEED_HOST);
+    s.feedPort = loadInt(keys::SPOT_FEED_PORT, spot::FEED_PORT);
+    spot::Receiver r;
+    r.callsign = prefs_.callsign;
+    r.locator = globus::tidyLocator(prefs_.locator);
+    if (prefs_.spotFourCharLocator && r.locator.size() > 4) r.locator = r.locator.substr(0, 4);
+    r.software = software();
+    r.antenna = prefs_.spotAntenna;
+    spots_->apply(s, r, HostConnection::nowMs());
+}
+
+void MainFrame::spotHeard(const radio::PathEntry& e)
+{
+    // Only Data2G on the air: a KISS modem without extensions is something else.
+    if (!spots_ || link_.plainKiss() || e.worked || e.locatorOnly || e.heardBy) return;
+    spot::Heard h;
+    h.atMs = e.atMs;
+    h.call = e.call;
+    h.snrDb = e.snrDb;
+    h.dialHz = e.dialHz;
+    // The rig's mode, when it is being read (the Ear, the gearshift);
+    // else taken as USB below 30 MHz.
+    if (std::optional<radio::RigFilter> f = rig_->filter()) h.sideband = spot::sidebandOf(f->mode);
+    h.locator = e.locator;
+    spots_->heard(h);
+}
+
+void MainFrame::takeFeedSpots()
+{
+    for (const spot::FeedSpot& s : spots_->takeFeedSpots())
+    {
+        std::optional<radio::PathEntry> e = spot::heardByEntry(s, prefs_.callsign);
+        if (!e) continue;
+        pathLog_.add(*e);
+        host_->recorder().note("PSKReporter feed: " + e->call + " heard us on " + (e->band.empty() ? "?" : e->band)
+                                   + (e->snrDb ? " at " + gearbox::formatDb(*e->snrDb) : std::string()),
+                               HostConnection::nowMs());
+    }
+    if (!pathLog_.problem().empty()) note_ = pathLog_.problem();
 }
 
 bool MainFrame::addressedToUs(const protocol::Record& record) const
@@ -5287,7 +5516,25 @@ void MainFrame::setupPlugins()
         }
     };
     h.appsChanged = [this]() { pluginAppsChanged(); };
+    // Several changes at once are drawn once.
+    h.globusChanged = [this]() {
+        if (globusLayersDue_) return;
+        globusLayersDue_ = true;
+        CallAfter([this]() {
+            globusLayersDue_ = false;
+            refreshGlobusLayers();
+        });
+    };
     plugins_ = std::make_unique<PluginHost>(std::move(h));
+    // The globe's clicks, hover and menu, to the plugins.
+    GlobusView* view = globus_->view();
+    view->onClick([this](const GlobusView::Pointer& p) {
+        if (plugins_) plugins_->globusClicked(p.spot, p.marks);
+    });
+    view->onHover([this](const GlobusView::Pointer& p) {
+        if (plugins_) plugins_->globusHovered(p.spot, p.marks);
+    });
+    view->onMenu([this](const GlobusView::Pointer& p) { globusMenu(p.spot, p.marks); });
     chat_.setPluginHands([this]() { return plugins_ && plugins_->handWaiting(); },
                          [this]() { return plugins_ && plugins_->windowOpen(); });
     pluginTabs_ = std::make_unique<PluginTabs>(tabs_, [this](const std::string& id) -> plugin::Link* {

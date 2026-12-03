@@ -125,6 +125,13 @@ into the APK, so rebuild it after changing them.
   repairs by Hand, repair gear per station, desktop notifications and
   the hot-frequency dial. It chats and repairs with 0.3.1 (SealRound is
   skipped there, and 0.3.1 asks for repairs by burst).
+  0.5.0-beta adds plugins (Telautograph, tabs, cards, Hands, Globus),
+  KISS without extensions, spelling, Search, history kept for good,
+  PSKReporter spotting, leaner seals, band and dial on roll calls and
+  the station list, and dark mode on Windows (wxWidgets 3.3.4 there;
+  Larry O'Cull's, GitHub `ldocull`, PRs #243 and #246). It chats and
+  repairs with 0.4.0 (App records are skipped there, and a sealed App
+  record reads as an item that never went).
 - The macOS port (2026-11-20) is Tim Vetter's (GitHub `finitor`), brought
   in with his commits as he wrote them: the Cocoa build (wxWidgets
   3.2.11 on the Mac, `-DRAGTIME_BUILD_WX=ON`), the app bundle
@@ -299,6 +306,20 @@ into the APK, so rebuild it after changing them.
   Rig, off by default, `radio::SwrTrip`) sends the host ABORT and holds
   sending until the operator clears it; with Hamlib it also unkeys the
   rig and sets its power to 0 (through rigctld it sets no power).
+- Spotting (2026-12-02, Jeff's ask; docs/PSKREPORTER.md): Settings >
+  Spotting reports the Data2G stations heard to PSKReporter (IPFIX by
+  UDP, pskdev's rules: a batch every 5 to 6 minutes, a station once an
+  hour per band) and, its own box, reads the live MQTT feed at
+  mqtt.pskreporter.info for spots of us, which go into the path log as
+  `heardby` lines (Recent work, no strips). Both off by default. The mode
+  is `DATA2G` (Andrew: ADIF DYNAMIC/DATA2G, but PSKReporter must see
+  DATA2G), the software "Ragtime <version>", the frequency the rig's dial
+  plus 1500 Hz on USB: no dial, no spot. `core/src/spot/` (`Ipfix`,
+  `Spotter`, `Mqtt`, `Feed`), `app/src/SpotConnection`. The bench's hosts
+  send an unasked `BENCH` line (`HostLink::bench()`), and then nothing
+  is reported to the real PSKReporter; `ragtime_fake_air --pskr PORT`
+  plays one (`tests/FakePskReporter`), reached through hidden
+  `/Spotting/ReportHost`, `ReportPort`, `FeedHost`, `FeedPort` keys.
 - The flight recorder (2026-10-25, idea 2 of "Ideas before
   signatures"): `link::FlightRecorder` keeps every command line, KISS
   frame and session byte count to and from the host, with millisecond
@@ -523,7 +544,13 @@ into the APK, so rebuild it after changing them.
   Games' moves go at once (Jeff, 2026-11-30): `plugin::Outbox` lets a
   send within 10 s of the operator, or (operator present) within 10 s
   of a message sent to us by name, skip the 30 s gap between unasked
-  bursts; airtime is counted in full either way.
+  bursts; airtime is counted in full either way. Since 2026-12-03
+  (Spud's report: two stations playing Radio Arcade keyed together) a
+  burst of App records yields as a file's does (`BroadcastChat::sendApps`,
+  `HostLink::YIELD_GAP_MS`), so the far end's answer has the channel, a
+  Hands one too; and every yielding burst counts the gap from PTT OFF as
+  well as Sent and waits a random 0 to 2 slots of `YIELD_SLOT_MS` more,
+  so two stations that collided don't collide again in step.
   A notice line's plugin name is a link while that plugin is on (Jeff,
   2026-11-30): a click shows its tab and sends `notice.opened` with the
   record's bytes (`plugin::Notice`, kept on the chat's Note row), so
@@ -587,7 +614,18 @@ into the APK, so rebuild it after changing them.
   station's one window is shared by roll calls, seal rounds and plugins
   (`Switchboard` holds a plugin's, `HostLink::windowBusy`); the manifest
   asks (`"hands": true`) and Settings > Plugins' May raise hands lets
-  it. Tic-tac-toe is only the bench's game.
+  it. Since 2026-12-02 (Jeff, with Tyler) a plugin may draw on Globus
+  (PLUGINS.md "Globus"): `globus.layer` (up to 4 layers, 500 marks and
+  2,000 places: points, great-circle paths and lines, areas, rings in
+  km and grid squares, read and hit-tested in `plugin/Globus.h`, drawn
+  by `GlobusView` over the land and under Ragtime's own marks), hear
+  clicks anywhere on the globe and the pointer over it
+  (`globus.listen`, `globus.clicked`, `globus.hover`, at most 10 a
+  second through `plugin::HoverGate`), and put items on the globe's
+  new right-click menu (`menu.set_globus`; the menu has Copy locator,
+  Centre here, a station's callsign menu and Layers, the operator's
+  ticks kept per plugin in `/Plugins/<id>/Layers`). Nothing of it goes
+  on the air. Tic-tac-toe is only the bench's game.
 - KISS without extensions (2026-11-29, issue #171, Jeff's ask; the
   name in docs and the window, `PlainKiss` in code): a KISS modem that
   isn't Data2G (Mercury, read from its source) answers `BCAST OPEN` with
@@ -715,14 +753,14 @@ into the APK, so rebuild it after changing them.
 
 | Path | What |
 | --- | --- |
-| `core/` | `ragtime_core`, the socket-free library: no wx, no sockets in the engines, all unit-tested. Headers in `core/include/ragtime/`, sources in `core/src/`, one subfolder per area: `protocol/`, `link/`, `text/`, `files/` (package B; G adds `FileRows`, `FileTraffic`), `globus/` (C), `gearbox/` (D), `broadcast/` (E, with `BroadcastLog`; H adds `Airtime`, `Seals`, `BroadcastFiles`), `session/` (F, and `SessionLog`; `StreamLog` for cuts), `history/` (the chat logs' rolled files, read back a page at a time), `search/` (the Search tab's search over the logs), `radio/` (the dial from rigctld, the US data segments, the path log, Recent work, the rig settings, the PTT follower and the hot frequencies), `picture/` (inline pictures with no codec: the image, DPID downscaling, EXIF orientation, what fits a number of seconds), `ear/` (the Ear's spectrum, finding data2g-host's sound card in PipeWire's graph, the host's process by its port, Data2G's passbands, the filter's edges from the noise, the filter model, its trials and Calibrate), `voice/` (the `.sot` voice file, the pitch strip, voice airtime; and the voice chain from the microphone to sotto: high-pass, leveller, limiter, resampler, P.56 and the Level check, with the noise reducer handed in; the microphones and speakers with the radio's card left out, and the microphone Test's verdict; no codec). Add sources to `core/CMakeLists.txt` |
+| `core/` | `ragtime_core`, the socket-free library: no wx, no sockets in the engines, all unit-tested. Headers in `core/include/ragtime/`, sources in `core/src/`, one subfolder per area: `protocol/`, `link/`, `text/`, `files/` (package B; G adds `FileRows`, `FileTraffic`), `globus/` (C), `gearbox/` (D), `broadcast/` (E, with `BroadcastLog`; H adds `Airtime`, `Seals`, `BroadcastFiles`), `session/` (F, and `SessionLog`; `StreamLog` for cuts), `history/` (the chat logs' rolled files, read back a page at a time), `search/` (the Search tab's search over the logs), `radio/` (the dial from rigctld, the US data segments, the path log, Recent work, the rig settings, the PTT follower and the hot frequencies), `picture/` (inline pictures with no codec: the image, DPID downscaling, EXIF orientation, what fits a number of seconds), `ear/` (the Ear's spectrum, finding data2g-host's sound card in PipeWire's graph, the host's process by its port, Data2G's passbands, the filter's edges from the noise, the filter model, its trials and Calibrate), `voice/` (the `.sot` voice file, the pitch strip, voice airtime; and the voice chain from the microphone to sotto: high-pass, leveller, limiter, resampler, P.56 and the Level check, with the noise reducer handed in; the microphones and speakers with the radio's card left out, and the microphone Test's verdict; no codec), `spot/` (PSKReporter: the IPFIX datagrams, the spotting rules, an MQTT client with no sockets and the feed's spots). Add sources to `core/CMakeLists.txt` |
 | `denoise/` | `ragtime_denoise`: RNNoise as the voice chain's `voice::Denoiser` (`denoise::makeRnNoise`). RNNoise 0.1.1 (BSD-3) is fetched with git at configure time and its C built here without our warning flags; `-DFETCHCONTENT_SOURCE_DIR_RNNOISE=<checkout>` builds offline, and `-DRAGTIME_RNNOISE=OFF` gives a stand-in that makes none |
 | `audio/` | `ragtime_audio`: `audio::VoiceAudio`, voice's microphone and speaker (PipeWire or WASAPI, never the radio's card); `audio::EarAudio`, the Ear's listener, PipeWire loaded with `dlopen` (never linked) on its own thread, or on Windows WASAPI in shared mode (`WasapiEar.cpp`) on a thread of its own; `processListeningOn` (the host's process by its port: /proc, or Windows' TCP table); on macOS Core Audio, from `platform/macos/`; with `-DRAGTIME_PIPEWIRE=OFF` stand-ins that say the Ear can't listen and voice can't record |
 | `platform/macos/` | The Mac's own code (Tim Vetter's port): Core Audio voice and Ear (`CoreAudioVoice.mm`, `CoreAudioEar.mm`, devices, the radio's devices left out by the modem processes using them), the microphone permission, `/dev/cu.*` serial ports and where sotto's dylib is looked for. The audio and rig libraries pick these sources only on Apple (`docs/MACOS.md`) |
 | `platform/android/` | The Android app's native half (Tim Vetter's port), socket-free: `AndroidClient` (the engines behind one snapshot and string actions; `AndroidFiles.cpp`, `AndroidGear.cpp` and `AndroidPictures.*` are its files, gearshift and picture coding) and `DemoAir` (demo mode's net: `tests/FakeHost.*` and made-up stations, stepped on a thread of its own). Built into `libragtime_jni.so` by `android/app/src/main/cpp/`, and into the `tests/android/` tests on the desktop |
 | `image/` | `ragtime_image`: the picture codecs, `image::load` (JPEG 2000, WebP, HEIF from disk), `image::encode` and `image::decode` (JPEG 2000 only, from the air). Kept out of core (no codecs there); with `-DRAGTIME_PICTURES=OFF` a stand-in that says pictures can't be made or shown. `cmake/BuildImageLibs.cmake` builds the four libraries statically for Windows (`-DRAGTIME_BUILD_IMAGE_LIBS=ON`) |
 | `rig/` | `ragtime_rig`: `rig::HamlibRig`, the rig opened with Hamlib on a thread of its own, Hamlib's rig list and the serial ports. Kept out of core (no ports there); with `-DRAGTIME_HAMLIB=OFF` a stand-in that says Hamlib is missing |
-| `app/` | The wxWidgets app (`app/src/`). It draws and wires; logic goes in core. `MainFrame` is the one main window and owns the engines; `HostConnection` (data2g-host) and `RigConnection` (rigctld: questions, and the Ear's filter settings) are the only code with sockets, and `RigControl` holds the rig as Settings > Rig has it; `Prefs` holds every wxConfig key, and `appDataDir()` is where Ragtime keeps its own files (never wx's `GetUserDataDir()`: on Linux that is `~/.Ragtime`, the settings file); `app/src/globus/` is the Globus pane (`GlobusPanel`, `GlobusView`, `GlobusToggle`) |
+| `app/` | The wxWidgets app (`app/src/`). It draws and wires; logic goes in core. `MainFrame` is the one main window and owns the engines; `HostConnection` (data2g-host) and `RigConnection` (rigctld: questions, and the Ear's filter settings) and `SpotConnection` (PSKReporter's UDP and its MQTT feed) are the only code with sockets, and `RigControl` holds the rig as Settings > Rig has it; `Prefs` holds every wxConfig key, and `appDataDir()` is where Ragtime keeps its own files (never wx's `GetUserDataDir()`: on Linux that is `~/.Ragtime`, the settings file); `app/src/globus/` is the Globus pane (`GlobusPanel`, `GlobusView`, `GlobusToggle`) |
 | `android/` | The Android app, a Gradle project of its own (`android/README.md`): Kotlin and Compose in `app/src/main/java/org/ragtime/radio/` (`MainActivity` draws the four views, `RadioModel` owns the worker and the state, `HostTransport` the sockets, `RadioService` the foreground service, `NativeCore` the JNI calls), the JNI library in `app/src/main/cpp/` (`Jni.cpp`, with a CMake of its own over core, `ragtime_image` and `platform/android/`), device tests in `app/src/androidTest/` and JVM tests in `app/src/test/`. The top-level CMake build never enters it |
 | `plugins/` | Code for plugins, which run outside Ragtime: `python/ragtime_plugin/` (the Python package, `Plugin` and `FakeRagtime`; standard library only, Python 3.8 or later), its tests in `python/tests/` (ctest `ragtime_python_plugin_sdk_test`) `python/examples/hello/` (the Hello template plugin, with its `plugin.json`), and `python/telautograph/` (Telautograph, the whiteboard: `telautograph/` its code, `tests/` ctest's `ragtime_telautograph_test`, README.md its bytes) |
 | `tests/` | ctest unit tests for core, plain executables on `tests/Check.h` (`CHECK`, `CHECK_EQ`). Add one with `ragtime_test(<name> <source>)` in `tests/CMakeLists.txt`. `FakeHost.*` is a fake data2g-host on loopback sockets (POSIX, so its test and the bench build only `if(UNIX)`); `FakeAirMain.cpp` is the bench `ragtime_fake_air`, and `ReplayHost.*` its `--replay`; `VoiceSynth.h` makes synthetic voices for the voice tests, and `VoiceChainMain.cpp` is `ragtime_voice_chain` (a WAV through the voice chain); `ChatListTest.cpp`, `KeptRowsListTest.cpp`, `RecentWorkPaneTest.cpp` and `PictureReaderTest.cpp` are the wx tests, on real windows (`ragtime_widget_test` in `app/CMakeLists.txt`); `macos/` has the Mac's own tests (Core Audio, sotto in a bundle, the app quitting cleanly); `android/` has the Android adapter's tests (`ragtime_android_*_test`: the client, files, the gearshift, pictures and demo mode on fake hosts, with no phone; `Phone.h` is their pretend phone), built `if(UNIX)` |
@@ -818,7 +856,10 @@ from host A or B is answered on its second try, and each host says
 each bot at its own strength; `--no-snr` plays a host from before Data2G
 PR #98; `--lose-headers PCT` loses that share of the burst headers
 hosts A and B hear, so the HEARD line names no call and the SNR comes
-on the frames' Hand reference. `--rig PORT` plays a rigctld for the dial (14.105 MHz, or
+on the frames' Hand reference. `--pskr PORT` plays PSKReporter on
+loopback, its UDP reports printed decoded and its MQTT feed on the same
+TCP port, a bot hearing each subscriber now and then
+(docs/PSKREPORTER.md, "On the bench"). `--rig PORT` plays a rigctld for the dial (14.105 MHz, or
 `--dial HZ`; `--dial-hop` moves it outside the data segments one minute
 in three; `--rig-vfo` plays a rigctld started with `--vfo`;
 `--rig-yaesu` plays a Yaesu, with no PBT and the notch in Hz (`+l

@@ -232,6 +232,8 @@ struct CommandEvent
         HandEnd,        // the window is over (or never opened, from a host before EXPIRED)
         HandExpired,    // HAND END EXPIRED: an armed window gave up, its burst not gone
                         // in 30 s (Data2G PR #201, merged at fc69e77)
+        Bench,          // BENCH: the bench's fake host (ragtime_fake_air), never
+                        // data2g-host, says so when the command port connects
     } type = Type::Other;
 
     bool on = false;

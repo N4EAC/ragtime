@@ -880,6 +880,7 @@ void testBurstsThatYield()
 {
     const uint64_t gap = HostLink::YIELD_GAP_MS;
     HostLink link = opened(0);
+    link.setYieldSlots(1);  // the gap alone, counted exactly
     // A chat line goes, and is sent at 1000.
     uint64_t chat = link.broadcast({{0xA0, 1}}, "", 100, "hi");
     ackTags(link, 2, tagsWritten(link, 2), 1000);
@@ -1116,6 +1117,71 @@ void testHands()
     CHECK(!down.handSend(1, 1, 3.0, 0, 1, 0) && !down.handCancel(0));
 }
 
+// The gap counts from PTT OFF when that comes after Sent, nothing yields
+// while our PTT is on, and each yielding burst waits a further whole
+// number of slots, drawn apart from another station's.
+void testYieldAfterPttAndSpread()
+{
+    const uint64_t gap = HostLink::YIELD_GAP_MS;
+    HostLink link = opened(0);
+    link.setYieldSlots(1);
+    uint64_t chat = link.broadcast({{0xA0, 1}}, "", 100, "hi");
+    say(link, "PTT ON\r", 200);
+    ackTags(link, 2, tagsWritten(link, 2), 1000);
+    CHECK(link.burstState(chat) == BurstState::Sent);
+    uint64_t piece = link.broadcast({{0xA0, 2}}, "", 1100, "piece", true);
+    // Still keyed past the gap from Sent: it waits.
+    link.tick(1000 + gap);
+    CHECK(link.takeKissOutput().empty());
+    say(link, "PTT OFF\r", 1700);
+    link.tick(1700 + gap - 1);
+    CHECK(link.takeKissOutput().empty());
+    link.tick(1700 + gap);
+    CHECK_EQ(tagsWritten(link, 2).size(), (size_t)1);
+    CHECK(link.burstState(piece) == BurstState::Sending);
+
+    // The spread: whole slots, 0 to YIELD_SLOTS - 1 of them, and two
+    // stations don't wait alike.
+    auto waits = [&](const std::string& call) {
+        std::vector<uint64_t> out;
+        HostLink other({call, true, false});
+        other.commandUp(0);
+        say(other, "OK\rOK\rWRONG\rOK\rOK\rBCAST PORT 2\rOK\r", 0);
+        other.takeKissOutput();
+        uint64_t t = 1000;
+        for (int i = 0; i < 12; i++)
+        {
+            other.broadcast({{0xA0, (uint8_t)(i + 1)}}, "", t, "first");
+            ackTags(other, 2, tagsWritten(other, 2), t + 500);
+            uint64_t sentAt = t + 500;
+            other.broadcast({{0xA0, 0x7F}}, "", sentAt + 100, "next", true);
+            uint64_t at = sentAt + gap;
+            std::vector<uint16_t> next;
+            for (;; at += 100)
+            {
+                other.tick(at);
+                next = tagsWritten(other, 2);
+                if (!next.empty() || at > sentAt + gap + 10000) break;
+            }
+            out.push_back(at - (sentAt + gap));
+            ackTags(other, 2, next, at + 500);
+            t = at + 60000;
+        }
+        return out;
+    };
+    std::vector<uint64_t> a = waits("AG7EW");
+    std::vector<uint64_t> b = waits("K7MHI");
+    bool spread = false;
+    for (size_t i = 0; i < a.size(); i++)
+    {
+        CHECK_EQ(a[i] % HostLink::YIELD_SLOT_MS, (uint64_t)0);
+        CHECK(a[i] < (uint64_t)HostLink::YIELD_SLOTS * HostLink::YIELD_SLOT_MS);
+        if (a[i] != a[0]) spread = true;
+    }
+    CHECK(spread);
+    CHECK(a != b);
+}
+
 int main()
 {
     testTheOpening();
@@ -1131,6 +1197,7 @@ int main()
     testDroppedAndPortLost();
     testPauseSending();
     testBurstsThatYield();
+    testYieldAfterPttAndSpread();
     testCallingAndLeaving();
     testAbortTransmit();
     testCuts();

@@ -30,6 +30,7 @@ add_library(ragtime_core STATIC
     # Plugins (docs/PLUGINS.md): their JSON-RPC, manifests, menus, and the
     # outbox with its send states and airtime budget.
     src/plugin/Base64.cpp
+    src/plugin/Globus.cpp
     src/plugin/Install.cpp
     src/plugin/Link.cpp
     src/plugin/Manifest.cpp
@@ -77,6 +78,12 @@ add_library(ragtime_core STATIC
     src/radio/RigSettings.cpp
     src/radio/TxMeters.cpp
     src/radio/AutoAlc.cpp
+    # Spotting to PSKReporter (IPFIX datagrams) and reading who hears us
+    # from its MQTT feed: src/spot/ (docs/PSKREPORTER.md).
+    src/spot/Feed.cpp
+    src/spot/Ipfix.cpp
+    src/spot/Mqtt.cpp
+    src/spot/Spotter.cpp
     # The flight recorder: the host link on disk, for reports and --replay.
     src/link/FlightRecorder.cpp
     # The Ear: the spectrum, and finding data2g-host's sound card in

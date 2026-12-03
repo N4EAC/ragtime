@@ -243,6 +243,8 @@ void PluginHost::setState(Plugin& p, State state)
     if (p.state == state) return;
     p.state = state;
     if (hooks_.changed) hooks_.changed();
+    // Started, its layers may show; stopped, they go.
+    if (hooks_.globusChanged) hooks_.globusChanged();
 }
 
 void PluginHost::setOn(const std::string& id, bool on)
@@ -337,6 +339,9 @@ plugin::Link::Callbacks PluginHost::callbacksFor(Plugin& p)
     };
     cb.menuChanged = [this]() {
         if (hooks_.changed) hooks_.changed();
+    };
+    cb.globusChanged = [this]() {
+        if (hooks_.globusChanged) hooks_.globusChanged();
     };
     // Tabs: to the notebook, with the plugin's id.
     std::string id = p.manifest.id;
@@ -795,6 +800,79 @@ void PluginHost::invoke(const std::string& id, const std::string& item, const st
         return;
     }
     p->link->menuInvoked(item, call, from, HostConnection::nowMs());
+}
+
+std::vector<PluginHost::GlobusLayerOf> PluginHost::globusLayers() const
+{
+    std::vector<GlobusLayerOf> out;
+    for (const auto& p : plugins_)
+    {
+        if (p->process == nullptr || !p->link || !p->link->started() || p->state == State::Stopping) continue;
+        std::string name = p->manifest.name.empty() ? p->manifest.id : p->manifest.name;
+        for (const plugin::GlobusLayer& layer : p->link->globusLayers().all())
+            out.push_back({p->manifest.id, name, &layer});
+    }
+    return out;
+}
+
+namespace
+{
+
+plugin::GlobusSpot withMark(plugin::GlobusSpot spot, const std::string& id, const PluginHost::GlobusMarks& marks)
+{
+    auto it = marks.find(id);
+    if (it != marks.end())
+    {
+        spot.markLayer = it->second.first;
+        spot.markId = it->second.second;
+    }
+    return spot;
+}
+
+} // namespace
+
+void PluginHost::globusClicked(const plugin::GlobusSpot& spot, const GlobusMarks& marks)
+{
+    uint64_t now = HostConnection::nowMs();
+    for (auto& p : plugins_)
+    {
+        if (p->process == nullptr || !p->link || !p->link->hearsGlobusClicks()) continue;
+        p->link->globusClicked(withMark(spot, p->manifest.id, marks), now);
+    }
+}
+
+void PluginHost::globusHovered(const plugin::GlobusSpot& spot, const GlobusMarks& marks)
+{
+    uint64_t now = HostConnection::nowMs();
+    for (auto& p : plugins_)
+    {
+        if (p->process == nullptr || !p->link || !p->link->hearsGlobusHover()) continue;
+        p->link->globusHovered(withMark(spot, p->manifest.id, marks), now);
+    }
+}
+
+std::vector<PluginHost::GlobusSubmenu> PluginHost::globusSubmenus() const
+{
+    std::vector<GlobusSubmenu> out;
+    for (const auto& p : plugins_)
+    {
+        if (p->process == nullptr || !p->link || !p->link->started() || p->link->globusMenu().empty()) continue;
+        GlobusSubmenu sub;
+        sub.plugin = p->manifest.id;
+        sub.name = p->manifest.name.empty() ? p->manifest.id : p->manifest.name;
+        sub.greyed = p->state == State::NotAnswering;
+        sub.items = p->link->globusMenu();
+        out.push_back(std::move(sub));
+    }
+    return out;
+}
+
+void PluginHost::globusInvoke(const std::string& id, const std::string& item, const plugin::GlobusSpot& spot,
+                              const GlobusMarks& marks)
+{
+    Plugin* p = find(id);
+    if (p == nullptr || !p->link || !p->link->started()) return;
+    p->link->globusMenuInvoked(item, withMark(spot, id, marks), HostConnection::nowMs());
 }
 
 void PluginHost::showWindow(const std::string& id)

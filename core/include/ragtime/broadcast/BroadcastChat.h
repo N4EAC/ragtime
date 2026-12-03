@@ -447,7 +447,11 @@ public:
     // or nothing that could be coded. seqs, when given, gets each one's
     // number in order (0 for one that couldn't be coded).
     // window, when given, is a plugin's Hand window after the burst
-    // (docs/PLUGINS.md, "Hands"): 0 if it can't be had.
+    // (docs/PLUGINS.md, "Hands"): 0 if it can't be had, and no Hello goes
+    // with it. The burst yields (HostLink::YIELD_GAP_MS): it goes no
+    // sooner than 4 s after our last burst was sent, so the station that
+    // burst went to has the channel for its answer, and a chat line typed
+    // meanwhile goes ahead of it.
     uint64_t sendApps(const std::vector<protocol::App>& apps, const std::string& mode, uint64_t nowMs,
                       const std::string& label, std::vector<uint32_t>* seqs = nullptr,
                       const link::HostLink::HandWindow* window = nullptr);
@@ -558,9 +562,11 @@ private:
     std::deque<Message>::iterator placeFor(const Message& m);
     void flushAcks(const std::string& mode, uint64_t nowMs);
     // Hands frames to HostLink as one burst, with our reactions waiting
-    // packed in after them.
+    // packed in after them. yields: it waits its turn as a file's does
+    // (HostLink::YIELD_GAP_MS), for plugins' App records.
     uint64_t broadcast(std::vector<std::vector<uint8_t>> frames, const std::string& mode, uint64_t nowMs,
-                       const std::string& label, const link::HostLink::HandWindow* window = nullptr);
+                       const std::string& label, const link::HostLink::HandWindow* window = nullptr,
+                       bool yields = false);
     // Roll calls (docs/PROTOCOL.md, "Roll calls").
     void answerRollCall(const protocol::Record& record, const protocol::RollCall& roll,
                         const std::optional<link::HandRef>& ref, uint64_t nowMs);

@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <wx/frame.h>
@@ -15,6 +16,7 @@
 #include "Pictures.h"
 #include "Prefs.h"
 #include "SettingsDialog.h"
+#include "SpotConnection.h"
 #include "VoiceCards.h"
 #include "ragtime/broadcast/BroadcastChat.h"
 #include "ragtime/broadcast/BroadcastLog.h"
@@ -29,6 +31,7 @@
 #include "ragtime/files/SessionFiles.h"
 #include "ragtime/gearbox/Gearbox.h"
 #include "ragtime/link/HostLink.h"
+#include "ragtime/plugin/Globus.h"
 #include "ragtime/radio/AutoAlc.h"
 #include "ragtime/radio/PathLog.h"
 #include "ragtime/radio/RecentWork.h"
@@ -136,6 +139,16 @@ private:
     void stationPicked(const std::string& call);
     // from: "stations", "recent", "chat", "hands" or "other", as plugins hear it.
     void stationMenu(const std::string& call, const std::string& from = "other");
+    // The callsign menu's items, with what they do, in a menu of its own.
+    void fillStationMenu(wxMenu& menu, const std::string& call, const std::string& from);
+    // Globus and the plugins (docs/PLUGINS.md, "Globus"): their layers as
+    // the operator lets them show, and the globe's menu with its Layers
+    // list.
+    void refreshGlobusLayers();
+    // Whether a plugin's layer shows: the operator's tick, else the plugin's wish.
+    bool layerShown(const std::string& plugin, const std::string& layer, bool visible);
+    void globusMenu(const ragtime::plugin::GlobusSpot& spot,
+                    const std::map<std::string, std::pair<std::string, std::string>>& marks);
     // Plugins: started with the window; their submenus on a callsign's
     // menu; and what the ragchew brings them.
     void setupPlugins();
@@ -322,6 +335,10 @@ private:
     // segments when the operator asks, a line in the path log for every
     // burst heard, and the watch list's bells.
     void applyRadioPrefs();
+    // Spotting to PSKReporter, and its feed (Settings > Spotting).
+    void applySpotting();
+    void spotHeard(const ragtime::radio::PathEntry& entry);
+    void takeFeedSpots();
     void onDial();
     void showDial();
     // The operator picked hz on the dial (how: "list", "custom", "wheel").
@@ -401,6 +418,7 @@ private:
     ragtime::gearbox::Gearshift gearshift_;
     std::unique_ptr<HostConnection> host_;
     std::unique_ptr<RigControl> rig_;
+    std::unique_ptr<SpotConnection> spots_;
     std::unique_ptr<DialMenu> dialMenu_;
     ragtime::radio::PathLog pathLog_;
     ragtime::broadcast::WatchList watch_;
@@ -450,6 +468,8 @@ private:
     int64_t lastClockMs_ = 0;   // steady clock, at the last clock tick
 
     bool globusOn_ = true;
+    bool globusLayersDue_ = false;      // refreshGlobusLayers() called after
+    std::map<std::string, std::map<std::string, bool>> layerChoices_;  // plugin: layer: ticked
     int listWidth_ = 300;       // the station list beside Globus
     int tableWidth_ = 640;      // the station table, Globus off
     int globusWidth_ = 320;

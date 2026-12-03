@@ -84,7 +84,8 @@ RecentWork recentWork(const std::vector<PathEntry>& entries, uint64_t nowMs, siz
             g.locatorMs = e.atMs;
         }
         if (e.locatorOnly) continue;
-        if (e.snrDb && e.atMs >= g.snrMs)
+        // A heard-by line's S/N is ours at the station, not its at ours.
+        if (e.snrDb && !e.heardBy && e.atMs >= g.snrMs)
         {
             g.snrDb = e.snrDb;
             g.snrMs = e.atMs;

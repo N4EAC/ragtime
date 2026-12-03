@@ -15,9 +15,11 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <wx/event.h>
@@ -60,6 +62,10 @@ public:
         std::function<void()> appsChanged;
         // Something Settings > Plugins shows changed.
         std::function<void()> changed;
+        // A plugin's layers on Globus, its listening there or its items on
+        // the globe's menu changed, or a plugin with them started or
+        // stopped (docs/PLUGINS.md, "Globus").
+        std::function<void()> globusChanged;
     };
 
     enum class State
@@ -176,6 +182,33 @@ public:
     void invoke(const std::string& plugin, const std::string& item, const std::string& call,
                 const std::string& from);
     void showWindow(const std::string& plugin);
+
+    // Globus (docs/PLUGINS.md, "Globus"). The running plugins' layers, in
+    // the order they started and drew them.
+    struct GlobusLayerOf
+    {
+        std::string plugin;     // its id
+        std::string name;
+        const ragtime::plugin::GlobusLayer* layer = nullptr;
+    };
+    std::vector<GlobusLayerOf> globusLayers() const;
+    // Each plugin's own mark under the pointer: plugin id, (layer, mark id).
+    using GlobusMarks = std::map<std::string, std::pair<std::string, std::string>>;
+    // A click on the globe, and the pointer over it (spot.off when it left),
+    // to each plugin listening, with its own mark there.
+    void globusClicked(const ragtime::plugin::GlobusSpot& spot, const GlobusMarks& marks);
+    void globusHovered(const ragtime::plugin::GlobusSpot& spot, const GlobusMarks& marks);
+    // The globe's menu: a submenu per running plugin with items for it.
+    struct GlobusSubmenu
+    {
+        std::string plugin;
+        std::string name;
+        bool greyed = false;
+        std::vector<ragtime::plugin::MenuItem> items;
+    };
+    std::vector<GlobusSubmenu> globusSubmenus() const;
+    void globusInvoke(const std::string& plugin, const std::string& item, const ragtime::plugin::GlobusSpot& spot,
+                      const GlobusMarks& marks);
     // A card of a plugin's clicked: its picture (button "") or a button.
     void cardClicked(const std::string& plugin, const std::string& tab, const std::string& id,
                      const std::string& button);

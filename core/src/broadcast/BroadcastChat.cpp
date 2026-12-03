@@ -1101,7 +1101,10 @@ uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const s
     if (settings_.callsign.empty() || apps.empty()) return 0;
     uint32_t time = seconds(nowMs);
     std::vector<protocol::Record> records;
-    bool hello = helloDue(nowMs);
+    // Not ahead of a Hand window's record: the window is armed on the
+    // burst's first frame, which the Hello could take alone (as with a
+    // roll call, it rides in our next burst instead).
+    bool hello = window == nullptr && helloDue(nowMs);
     if (hello) records.push_back(helloRecord(time));
     std::vector<protocol::Record> items;
     size_t coded = 0;
@@ -1123,7 +1126,12 @@ uint64_t BroadcastChat::sendApps(const std::vector<protocol::App>& apps, const s
     if (coded == 0) return 0;
     std::vector<std::vector<uint8_t>> frames = packFrames(records);
     if (frames.empty()) return 0;
-    uint64_t burst = broadcast(std::move(frames), mode, nowMs, label, window);
+    // A plugin can have its next message ready as its last goes, and the
+    // far end its answer as soon as it hears that: without the gap both
+    // keyed together, the far end's start unheard here while our host
+    // listened again after transmitting (Spud's reports, 2026-12-03).
+    // With a Hand window too: the window waits with it.
+    uint64_t burst = broadcast(std::move(frames), mode, nowMs, label, window, true);
     if (burst != 0 && hello)
     {
         helloSent_ = true;
@@ -1598,7 +1606,7 @@ std::vector<BroadcastChat::ReactionNote> BroadcastChat::takeReactionNotes()
 }
 
 uint64_t BroadcastChat::broadcast(std::vector<std::vector<uint8_t>> frames, const std::string& mode, uint64_t nowMs,
-                                  const std::string& label, const link::HostLink::HandWindow* window)
+                                  const std::string& label, const link::HostLink::HandWindow* window, bool yields)
 {
     // Our reactions waiting, in frames of their own after the burst's: a
     // frame is cut where a codeword ends anyway, so they cost what they
@@ -1649,10 +1657,10 @@ uint64_t BroadcastChat::broadcast(std::vector<std::vector<uint8_t>> frames, cons
     }
     const link::HostLink::HandWindow* w = window != nullptr ? window : sealWindow ? &*sealWindow : nullptr;
     std::string shown = sealRode ? what + ", sealed" : what;
-    uint64_t burst = w != nullptr ? link_.broadcast(frames, mode, nowMs, shown, *w)
-                                  : link_.broadcast(frames, mode, nowMs, shown);
+    uint64_t burst = w != nullptr ? link_.broadcast(frames, mode, nowMs, shown, *w, yields)
+                                  : link_.broadcast(frames, mode, nowMs, shown, yields);
     if (sealRode) sealRode_(burst);
-    if (sealRode && burst == 0 && sealWindow) burst = link_.broadcast(own, mode, nowMs, what);
+    if (sealRode && burst == 0 && sealWindow) burst = link_.broadcast(own, mode, nowMs, what, yields);
     if (burst == 0 || taken.empty()) return burst;
     reactionBursts_[burst] = taken;
     for (const auto& t : taken) reactionsOut_[t.first] = t.second;

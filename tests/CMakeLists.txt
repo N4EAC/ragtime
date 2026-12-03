@@ -21,6 +21,7 @@ target_sources(ragtime_android_client_test PRIVATE ${PROJECT_SOURCE_DIR}/platfor
 target_link_libraries(ragtime_android_client_test PRIVATE ragtime_image)
 target_include_directories(ragtime_android_client_test PRIVATE ${PROJECT_SOURCE_DIR}/platform/android)
 ragtime_test(ragtime_sha256_test Sha256Test.cpp)
+ragtime_test(ragtime_spot_test SpotTest.cpp)
 ragtime_test(ragtime_plain_kiss_test PlainKissTest.cpp)
 ragtime_test(ragtime_parity_test ParityTest.cpp)
 ragtime_test(ragtime_ham_text_test HamTextTest.cpp)
@@ -31,6 +32,7 @@ ragtime_test(ragtime_protocol_test ProtocolTest.cpp)
 ragtime_test(ragtime_plugin_test PluginTest.cpp)
 ragtime_test(ragtime_plugin_air_test PluginAirTest.cpp)
 ragtime_test(ragtime_plugin_hands_test PluginHandsTest.cpp)
+ragtime_test(ragtime_plugin_globus_test PluginGlobusTest.cpp)
 ragtime_test(ragtime_plugin_install_test PluginInstallTest.cpp)
 ragtime_test(ragtime_plugin_tab_test PluginTabTest.cpp)
 ragtime_test(ragtime_tictactoe_test TicTacToeTest.cpp)
@@ -104,10 +106,12 @@ if(UNIX)
     target_link_libraries(ragtime_android_demo_test PRIVATE Threads::Threads ragtime_image)
     # A flight recording played back to a HostLink on loopback.
     ragtime_test(ragtime_replay_test ReplayTest.cpp ReplayHost.cpp FakeHost.cpp)
+    # The bench's PSKReporter: reports in by UDP, the feed out by MQTT.
+    ragtime_test(ragtime_fake_pskr_test FakePskReporterTest.cpp FakePskReporter.cpp)
 
     # The bench: fake hosts on 8100/8300 and 8110/8310 and a few bot
     # stations, for trying the app without Data2G. Not a test.
-    add_executable(ragtime_fake_air FakeAirMain.cpp FakeHost.cpp ReplayHost.cpp)
+    add_executable(ragtime_fake_air FakeAirMain.cpp FakeHost.cpp ReplayHost.cpp FakePskReporter.cpp)
     target_link_libraries(ragtime_fake_air PRIVATE ragtime_core)
     ragtime_warnings(ragtime_fake_air)
 endif()

@@ -22,9 +22,9 @@ contain, start, or bundle a Data2G modem. The separately maintained
 
 ![Ragtime macOS main window](docs/screenshots/ragtime-macos-main.png)
 
-## Current build — 2026-12-02
+## Latest local build — 2026-12-03
 
-Includes Ragtime upstream `8e33a5c` and sotto `da438c7`. Verified with an
+Includes Ragtime **0.5.0-beta**, upstream `ef6cd5f` and sotto `da438c7`. Verified with an
 external Data2G 0.6.0 HF host (`770c594`). No modem is bundled. Data2G 0.6.0
 uses protocol 16 and cannot communicate on air with 0.5.x stations.
 About is under Help and includes the build date and component revisions.
@@ -52,6 +52,15 @@ About is under Help and includes the build date and component revisions.
 Keep the KISS, command and session data ports distinct. Only one client
 should control the same external modem. Running the bundled and external
 editions together is supported with separate modem ports and audio devices.
+
+## Ragtime 0.5.0 integration
+
+Includes upstream optional PSKReporter spotting (off by default), plugin layers
+and interactions on Globus, and burst scheduling measured from PTT-off.
+See [spotting](docs/PSKREPORTER.md) and [plugins](docs/PLUGINS.md).
+Our macOS frequency controls, persistent Clear, logs and separate app settings
+remain available. The bundled edition retains Data2G 0.6.0 HF and its monitor;
+the standalone edition connects to an external Soft TNC.
 
 ## Preserved macOS features
 

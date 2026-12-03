@@ -592,6 +592,7 @@ BroadcastPage::BroadcastPage(wxWindow* parent, const BroadcastChat& chat)
     editStrip_->Hide();
 
     compose_ = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER | PHRASE_ENTRY_STYLE);
+    followThemeEntry(compose_);
     compose_->SetHint("Message to everyone on D2G; start with @CALL for one station");
     compose_->SetMaxLength((unsigned long)MAX_TYPED);
     // A floppy disk rather than "File...", to save room (Jeff, 2026-10-23).

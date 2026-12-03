@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <string>
+#include <vector>
 
 #include <wx/button.h>
 #include <wx/checkbox.h>
@@ -126,7 +127,8 @@ SettingsDialog::SettingsDialog(wxWindow* parent, const StationPrefs& prefs,
     book->AddPage(rigPage(book, prefs), "Rig");
     book->AddPage(voicePage(book, prefs), "Voice");
     book->AddPage(softTncPage(book, prefs, txLevel), "Soft TNC");
-    book->SetSelection(static_cast<size_t>(page));
+    book->AddPage(spottingPage(book, prefs), "Spotting");
+    book->SetSelection(page == Page::Spotting ? book->GetPageCount() - 1 : static_cast<size_t>(page));
     // Voice's audio opens only once its tab is looked at.
     if (page == Page::Voice) CallAfter([this] { startVoice(); });
     book->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& event) {
@@ -178,6 +180,8 @@ SettingsDialog::SettingsDialog(wxWindow* parent, const StationPrefs& prefs,
     port_->Bind(wxEVT_COMBOBOX, changed);
     backend_->Bind(wxEVT_TEXT, changed);
     keyRig_->Bind(wxEVT_CHECKBOX, changed);
+    spotReport_->Bind(wxEVT_CHECKBOX, changed);
+    spotFeed_->Bind(wxEVT_CHECKBOX, changed);
     ptt_->Bind(wxEVT_CHOICE, changed);
     pttPort_->Bind(wxEVT_TEXT, changed);
     testButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { test(); });
@@ -879,6 +883,78 @@ void SettingsDialog::onRigctldTimer()
 // Voice
 //-------------------------------------------------------------------------
 
+//-------------------------------------------------------------------------
+// Spotting
+//-------------------------------------------------------------------------
+
+wxWindow* SettingsDialog::spottingPage(wxNotebook* book, const StationPrefs& prefs)
+{
+    auto* page = new wxPanel(book);
+    auto quiet = [this](wxWindow* parent, const char* text) {
+        auto* t = new wxStaticText(parent, wxID_ANY, wxString::FromUTF8(text));
+        t->SetForegroundColour(secondaryText());
+        t->Wrap(FromDIP(560));
+        return t;
+    };
+
+    auto* report = new wxStaticBoxSizer(wxVERTICAL, page, "PSKReporter");
+    wxWindow* box = report->GetStaticBox();
+    spotReport_ = new wxCheckBox(box, wxID_ANY, "Report the stations I hear to PSKReporter");
+    spotReport_->SetValue(prefs.spotReport);
+    spotReport_->SetToolTip("Every Data2G station Ragtime decodes is reported to pskreporter.info, at most once an "
+                            "hour per band, in one batch every 5 to 6 minutes, as WSJT-X and fldigi do. The mode "
+                            "shows as DATA2G, and Ragtime as the software.");
+    report->Add(spotReport_, 0, wxALL, 6);
+    report->Add(quiet(box, "Your callsign, your locator and the stations you hear, with their frequency, S/N and "
+                           "square, are published on pskreporter.info for anyone to see. Never what anyone said."),
+                0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    spotFourChar_ = new wxCheckBox(box, wxID_ANY, "Send only the first four characters of my locator");
+    spotFourChar_->SetValue(prefs.spotFourCharLocator);
+    spotFourChar_->SetToolTip("CN87 instead of CN87ux: about 100 by 200 km instead of 5 by 10. Other stations' "
+                              "locators are always sent as four characters.");
+    report->Add(spotFourChar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    auto* antennaRow = new wxBoxSizer(wxHORIZONTAL);
+    antennaRow->Add(new wxStaticText(box, wxID_ANY, "Antenna"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    spotAntenna_ = new wxTextCtrl(box, wxID_ANY, wxString::FromUTF8(prefs.spotAntenna));
+    spotAntenna_->SetHint("optional, such as EFHW at 30 ft");
+    spotAntenna_->SetMaxLength(64);
+    antennaRow->Add(spotAntenna_, 1, wxALIGN_CENTER_VERTICAL);
+    report->Add(antennaRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
+    auto* feed = new wxStaticBoxSizer(wxVERTICAL, page, "Who hears me");
+    box = feed->GetStaticBox();
+    spotFeed_ = new wxCheckBox(box, wxID_ANY, "Show who hears me, from PSKReporter's live feed");
+    spotFeed_->SetValue(prefs.spotFeed);
+    spotFeed_->SetToolTip("Ragtime listens to mqtt.pskreporter.info for spots of your callsign. A station that "
+                          "reports hearing your Data2G bursts goes into the path log and Recent work, even if it "
+                          "never sends a burst back. The feed learns your callsign and address from the "
+                          "subscription.");
+    feed->Add(spotFeed_, 0, wxALL, 6);
+    feed->Add(quiet(box, "Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by "
+                         "Tom Fanning M0LTE."),
+              0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
+    spotNeeds_ = new wxStaticText(page, wxID_ANY, "");
+    spotNeeds_->SetForegroundColour(badText());
+    spotStatus_ = new wxStaticText(page, wxID_ANY, "");
+    spotStatus_->SetForegroundColour(secondaryText());
+
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(report, 0, wxEXPAND | wxALL, 6);
+    sizer->Add(feed, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    sizer->Add(spotNeeds_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    sizer->Add(spotStatus_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    page->SetSizer(sizer);
+    return page;
+}
+
+void SettingsDialog::setSpotStatus(const std::string& status)
+{
+    spotStatus_->SetLabel(wxString::FromUTF8(status));
+    spotStatus_->Wrap(FromDIP(560));
+    spotStatus_->GetParent()->Layout();
+}
+
 wxWindow* SettingsDialog::voicePage(wxNotebook* book, const StationPrefs& prefs)
 {
     auto* page = new wxPanel(book);
@@ -1312,6 +1388,10 @@ StationPrefs SettingsDialog::prefs() const
     p.voice.microphone = pickedMicrophone();
     p.voice.speaker = pickedSpeaker();
     p.voice.volumeDb = volume_->GetValue();
+    p.spotReport = spotReport_->GetValue();
+    p.spotFeed = spotFeed_->GetValue();
+    p.spotFourCharLocator = spotFourChar_->GetValue();
+    p.spotAntenna = typed(spotAntenna_);
     return p;
 }
 
@@ -1349,6 +1429,27 @@ void SettingsDialog::check()
     pttPort_->Enable(keying && (ptt == radio::PttMethod::Dtr || ptt == radio::PttMethod::Rts));
     // The segment check needs the dial.
     usSegmentsOnly_->Enable(rigctld || hamlib);
+    // Spotting needs the callsign, the locator and the dial.
+    bool reporting = spotReport_->GetValue();
+    spotFourChar_->Enable(reporting);
+    spotAntenna_->Enable(reporting);
+    std::string needs;
+    if (reporting || spotFeed_->GetValue())
+    {
+        std::vector<std::string> missing;
+        if (protocol::normalCallsign(typed(callsign_)).empty()) missing.push_back("your callsign (Station)");
+        if (globus::tidyLocator(typed(locator_)).empty()) missing.push_back("your locator (Station)");
+        if (reporting && !rigctld && !hamlib) missing.push_back("the dial, from rigctld or Hamlib (Rig)");
+        for (size_t i = 0; i < missing.size(); i++)
+            needs += (i == 0 ? "Waiting for " : i + 1 == missing.size() ? " and " : ", ") + missing[i];
+        if (!needs.empty()) needs += ".";
+    }
+    if (spotNeeds_->GetLabel() != wxString::FromUTF8(needs))
+    {
+        spotNeeds_->SetLabel(wxString::FromUTF8(needs));
+        spotNeeds_->Wrap(FromDIP(560));
+        spotNeeds_->GetParent()->Layout();
+    }
 
     wxString problem;
     if (typed(host_).empty()) problem = "Enter the external Soft TNC address.";

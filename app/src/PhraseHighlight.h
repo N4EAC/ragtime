@@ -23,6 +23,13 @@ void highlightPhrases(wxTextCtrl* entry, const std::string& utf8,
                       const std::vector<ragtime::text::HamText::PhraseSpan>& spans,
                       const std::vector<ragtime::text::WordSpan>& misspelled = {});
 
+// Keeps an entry line in the theme's colours as light and dark switch. On
+// Windows the line is a rich edit control, which wxWidgets 3.3 recolours
+// for dark mode only while it has no colours of its own, and the
+// highlighting and the hint give it some. Elsewhere this does nothing.
+// Call once, after making the line.
+void followThemeEntry(wxTextCtrl* entry);
+
 // The style an entry line needs for highlightPhrases(), beside its own.
 #ifdef __WXMSW__
 constexpr long PHRASE_ENTRY_STYLE = wxTE_RICH2;
