@@ -125,6 +125,13 @@ into the APK, so rebuild it after changing them.
   repairs by Hand, repair gear per station, desktop notifications and
   the hot-frequency dial. It chats and repairs with 0.3.1 (SealRound is
   skipped there, and 0.3.1 asks for repairs by burst).
+  0.5.0-beta adds plugins (Telautograph, tabs, cards, Hands, Globus),
+  KISS without extensions, spelling, Search, history kept for good,
+  PSKReporter spotting, leaner seals, band and dial on roll calls and
+  the station list, and dark mode on Windows (wxWidgets 3.3.4 there;
+  Larry O'Cull's, GitHub `ldocull`, PRs #243 and #246). It chats and
+  repairs with 0.4.0 (App records are skipped there, and a sealed App
+  record reads as an item that never went).
 - The macOS port (2026-11-20) is Tim Vetter's (GitHub `finitor`), brought
   in with his commits as he wrote them: the Cocoa build (wxWidgets
   3.2.11 on the Mac, `-DRAGTIME_BUILD_WX=ON`), the app bundle
