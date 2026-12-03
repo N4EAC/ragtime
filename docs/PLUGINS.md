@@ -224,9 +224,10 @@ later: Ragtime puts what several plugins let go at once into one burst
 already.
 
 "At once" still leaves the far end room to answer: on D2G a burst of
-App records goes no sooner than 4 s after our last burst was sent, as
-a file's pieces do, and a chat line the operator types goes ahead of
-it (PROTOCOL.md, "Apps"). A message ready the moment the last one goes
+App records goes no sooner than 4 s after our last burst was sent
+(and a random 0, 1.5 or 3 s more), as a file's pieces do, and a chat
+line the operator types goes ahead of it (PROTOCOL.md, "Apps"). A
+message with `hands` waits the same way. A message ready the moment the last one goes
 waits those few seconds, so the other player's answer, which goes as
 soon as it hears ours, never has our next burst keyed over it. Without
 the wait two stations playing a game keyed together again and again:

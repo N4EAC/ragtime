@@ -790,6 +790,7 @@ void testAppsYield()
     std::string open = "OK\rOK\rWRONG\rOK\rOK\rBCAST PORT 2\rOK\r";
     host.commandBytes(open.data(), open.size(), now);
     host.takeKissOutput();
+    host.setYieldSlots(1);  // the gap alone, counted exactly
     broadcast::BroadcastChat chat(host);
     broadcast::BroadcastChat::Settings s;
     s.callsign = "AG7EW";
@@ -844,6 +845,63 @@ void testAppsYield()
     CHECK(host.burstState(second) == HostLink::BurstState::Sending);
 }
 
+// A plugin's burst with a Hand window yields too, its window asked for
+// only when it may go, and no Hello goes ahead of it: the window is armed
+// on the burst's first frame.
+void testHandsBurstYields()
+{
+    const uint64_t gap = HostLink::YIELD_GAP_MS;
+    uint64_t now = T0;
+    HostLink host({"AG7EW", true, false});
+    host.setYieldSlots(1);
+    host.commandUp(now);
+    std::string open = "OK\rOK\rWRONG\rOK\rOK\rBCAST PORT 2\rOK\r";
+    host.commandBytes(open.data(), open.size(), now);
+    host.takeKissOutput();
+    host.takeCommandOutput();
+    broadcast::BroadcastChat chat(host);
+    broadcast::BroadcastChat::Settings s;
+    s.callsign = "AG7EW";
+    s.apps = {4};
+    chat.setSettings(s, 0);
+
+    // Something of ours just went.
+    host.broadcast({{0xA0, 1}}, "", now, "hi");
+    Kiss k = kissOut(host);
+    for (uint16_t tag : k.tags)
+    {
+        std::vector<uint8_t> ack = link::kissEncodeAckMode(2, tag, {});
+        host.kissBytes(ack.data(), ack.size(), now + 1000);
+    }
+    host.takeEvents();
+
+    protocol::App app;
+    app.app = 4;
+    app.data = {9};
+    link::HostLink::HandWindow window;
+    window.delayS = 5.0;
+    window.tag = 7;
+    window.channels = {0, 1, 2, 3, 4, 5, 6, 7};
+    uint64_t burst = chat.sendApps({app}, "", now + 1100, "Tic-tac-toe", nullptr, &window);
+    CHECK(burst != 0);
+    CHECK(host.takeCommandOutput().find("HAND LISTEN") == std::string::npos);
+    host.tick(now + 1000 + gap - 1);
+    CHECK(host.takeCommandOutput().find("HAND LISTEN") == std::string::npos);
+    CHECK(kissOut(host).frames.empty());
+    host.tick(now + 1000 + gap);
+    CHECK(host.takeCommandOutput().find("HAND LISTEN") != std::string::npos);
+    std::string ok = "OK\r";
+    host.commandBytes(ok.data(), ok.size(), now + 1000 + gap);
+    k = kissOut(host);
+    CHECK_EQ(k.frames.size(), (size_t)1);
+    if (!k.frames.empty())
+    {
+        // The App record alone, though a Hello was due.
+        CHECK_EQ(k.frames[0].size(), (size_t)1);
+        CHECK(!k.frames[0].empty() && k.frames[0][0].as<protocol::App>() != nullptr);
+    }
+}
+
 int main()
 {
     testAppsOnTheGroup();
@@ -853,5 +911,6 @@ int main()
     testSealedSends();
     testRidingAlong();
     testAppsYield();
+    testHandsBurstYields();
     return ragtime_test::finish();
 }

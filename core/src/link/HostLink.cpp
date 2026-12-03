@@ -523,6 +523,7 @@ void HostLink::onLine(const std::string& line, uint64_t nowMs)
             }
             if (flag == c.on) break;
             flag = c.on;
+            if (c.type == Type::Ptt && !c.on) lastPttOffMs_ = std::max<uint64_t>(nowMs, 1);
             Event e;
             e.type = c.type == Type::Ptt ? Event::Type::Ptt : Event::Type::Busy;
             e.on = c.on;
@@ -778,6 +779,7 @@ uint64_t HostLink::broadcast(const std::vector<std::vector<uint8_t>>& frames, co
     burst.mode = mode;
     burst.label = label;
     burst.yields = yields;
+    if (yields) burst.spreadMs = drawSpread(nowMs);
     Event e;
     e.type = Event::Type::Burst;
     e.id = burst.id;
@@ -789,7 +791,7 @@ uint64_t HostLink::broadcast(const std::vector<std::vector<uint8_t>>& frames, co
 }
 
 uint64_t HostLink::broadcast(const std::vector<std::vector<uint8_t>>& frames, const std::string& mode,
-                             uint64_t nowMs, const std::string& label, const HandWindow& window)
+                             uint64_t nowMs, const std::string& label, const HandWindow& window, bool yields)
 {
     if (frames.empty() || !canListen(window.delayS, window.tag, window.channels)) return 0;
     advance(nowMs);
@@ -799,6 +801,8 @@ uint64_t HostLink::broadcast(const std::vector<std::vector<uint8_t>>& frames, co
     burst.mode = mode;
     burst.label = label;
     burst.listen = Burst::Listen{window.delayS, window.tag, window.channels};
+    burst.yields = yields;
+    if (yields) burst.spreadMs = drawSpread(nowMs);
     Event e;
     e.type = Event::Type::Burst;
     e.id = burst.id;
@@ -974,8 +978,28 @@ void HostLink::listenAnswered(bool ok)
 bool HostLink::mayGo(const Burst& burst, uint64_t nowMs) const
 {
     if (!burst.yields) return true;
-    if (lastSentMs_ != 0 && nowMs < lastSentMs_ + YIELD_GAP_MS) return false;
+    if (ptt_) return false;
+    uint64_t last = std::max(lastSentMs_, lastPttOffMs_);
+    if (last != 0 && nowMs < last + YIELD_GAP_MS + burst.spreadMs) return false;
     return nowMs >= yieldHoldMs_;
+}
+
+uint64_t HostLink::drawSpread(uint64_t nowMs)
+{
+    if (yieldSlots_ <= 1) return 0;
+    // Stations must draw differently: seeded from the callsign and the
+    // clock, then a xorshift.
+    if (spreadSeed_ == 0)
+    {
+        uint32_t h = 2166136261u;
+        for (char c : settings_.callsign) h = (h ^ (uint8_t)c) * 16777619u;
+        spreadSeed_ = h ^ (uint32_t)nowMs ^ (uint32_t)(nowMs >> 32);
+        if (spreadSeed_ == 0) spreadSeed_ = 1;
+    }
+    spreadSeed_ ^= spreadSeed_ << 13;
+    spreadSeed_ ^= spreadSeed_ >> 17;
+    spreadSeed_ ^= spreadSeed_ << 5;
+    return (uint64_t)(spreadSeed_ % (uint32_t)yieldSlots_) * YIELD_SLOT_MS;
 }
 
 // Hands the host the next burst, once it has none of ours.

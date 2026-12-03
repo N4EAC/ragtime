@@ -1145,9 +1145,16 @@ asking by Hand over a seal sent again.
   plugin's App records', "Apps" below) yields: it
   goes no sooner than 4 s after any burst of ours was sent, a chat line
   included, while our own messages may go ahead of it. 4 s is counted
-  from the host's Sent, about half a second before its PTT goes off; a
-  station answering at once keys about a second in, and its header
-  decodes here about a second after that, which holds our next burst.
+  from the host's Sent, about half a second before its PTT goes off, or
+  from PTT OFF when the host reports it, whichever is later, and nothing
+  yields while our PTT is on; a station answering at once keys about a
+  second in, and its header decodes here about a second after that,
+  which holds our next burst. Then each such burst waits 0, 1.5 or 3 s
+  more, drawn at random when it is queued: two stations whose bursts
+  collided end them together, and with the same wait they handed their
+  next to the host on the same clear channel, which sends at once, and
+  collided again. 1.5 s is longer than a host takes to hear another
+  station key.
   After a message addressed to a station, which asks for its Ack, a
   file's bursts also wait until the Ack is heard or a listening window
   in the message's mode has passed (3 one-codeword bursts and 4 s). An
@@ -1436,8 +1443,8 @@ flags, so in its record digest.
   records. A burst of them yields as a file's does ("Room to answer"
   under Broadcast files): no sooner than 4 s after any burst of ours was
   sent, so the station it answered can answer in turn, and a chat line
-  typed meanwhile goes ahead of it. One with a Hand window doesn't
-  wait. A to is a label, as on an addressed Text: every station
+  typed meanwhile goes ahead of it; one with a Hand window too, its
+  window asked for only when it may go, and with no Hello ahead of it. A to is a label, as on an addressed Text: every station
   hears the record. A record never spans two frames, so data, to and
   notice must fit the frame (docs/PLUGINS.md, "The largest message").
 - **In a ragchew** they go into the stream to the partner, ahead of file

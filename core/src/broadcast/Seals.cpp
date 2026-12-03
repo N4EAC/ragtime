@@ -1013,7 +1013,8 @@ uint64_t Seals::sendFileEnd(uint32_t fileSeq, const std::vector<std::vector<uint
         withRound.push_back(*round);
         if (std::optional<std::vector<std::vector<uint8_t>>> burst = addToBurst(frames, withRound, info))
         {
-            uint64_t id = link_.broadcast(*burst, mode, nowMs, label + ", sealed, repairs by Hand", window);
+            // A file's burst yields, its window or not.
+            uint64_t id = link_.broadcast(*burst, mode, nowMs, label + ", sealed, repairs by Hand", window, true);
             if (id != 0)
             {
                 commitSeals(m);
