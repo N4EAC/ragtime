@@ -696,6 +696,7 @@ void MainFrame::buildMenus()
         info.AddDeveloper("Jeff Baitis, AG7EW");
         info.AddDeveloper("Tim Vetter: the macOS port");
         info.AddDeveloper("Eduardo, N4EAC: hot frequencies on the dial");
+        info.AddDeveloper("Larry O'Cull: dark mode on Windows");
         wxAboutBox(info, this);
     }, wxID_ABOUT);
 }

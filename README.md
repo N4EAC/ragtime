@@ -12,7 +12,7 @@ and on which band, each of your friends gets through, so it can tell you
 who is likely around now, and the best time of day to check in to the
 D2G net to find them.
 
-Status: 0.4.0-beta. Ragtime connects to data2g-host,
+Status: 0.5.0-beta. Ragtime connects to data2g-host,
 chats on the D2G broadcast group. On a KISS modem that isn't Data2G,
 such as Mercury, it chats, ragchews and sends files too: it broadcasts
 on the modem's port 0 with KISS alone, without Data2G's extensions
@@ -503,6 +503,8 @@ MIT. See [LICENSE](LICENSE).
 - Eduardo (N4EAC, [@N4EAC](https://github.com/N4EAC)): the hot
   frequencies dropdown on the dial, and the Apple Clang fix for the
   picture preview.
+- Larry O'Cull ([@ldocull](https://github.com/ldocull)): dark mode on
+  Windows, with wxWidgets 3.3.4.
 
 ### Spotting
 
