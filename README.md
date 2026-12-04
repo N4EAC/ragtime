@@ -17,12 +17,12 @@ with our native macOS improvements and an **external Soft TNC**. It does not
 contain, start, or bundle a Data2G modem. The separately maintained
 [bundled edition](https://github.com/N4EAC/ragtime-data2g) remains available.
 
-[Download Ragtime macOS 0.4.0 beta 3](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.4.0-beta.3)
+[Download Ragtime macOS 0.5.0 beta 1](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.5.0-beta.1)
 — Apple Silicon, macOS 27 or later.
 
 ![Ragtime macOS main window](docs/screenshots/ragtime-macos-main.png)
 
-## Latest local build — 2026-12-03
+## Current build — 2026-12-03
 
 Includes Ragtime **0.5.0-beta**, upstream `ef6cd5f` and sotto `da438c7`. Verified with an
 external Data2G 0.6.0 HF host (`770c594`). No modem is bundled. Data2G 0.6.0

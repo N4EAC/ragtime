@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — local build, 2026-12-03
+## 0.5.0 beta 1 — 2026-12-03
 
 - Integrate Ragtime 0.5.0-beta through upstream `ef6cd5f`.
 - Include optional PSKReporter spotting and live reception feed, off by default.
