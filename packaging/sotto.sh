@@ -26,5 +26,5 @@
 # ragtime with its licences (sotto's MIT and kiss_fft's BSD-3, from
 # c/kissfft/COPYING). Sourced by build-sotto.sh.
 SOTTO_REPO=${SOTTO_REPO:-https://github.com/baitisj/sotto.git}
-SOTTO_COMMIT=da438c772d159480c762fc72476d99d87a14fcb4
+SOTTO_COMMIT=d98494bb40419733713310a3b10dede9635fd420
 SOTTO_VARIANT=v3.8

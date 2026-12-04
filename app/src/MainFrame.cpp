@@ -755,6 +755,9 @@ void MainFrame::buildMenus()
         description += " (revision " + wxString(RAGTIME_SOTTO_REVISION).Left(7) + ")";
 #endif
         if (ragtime::image::available()) description += "\n\nPictures: " + utf8(ragtime::image::versions());
+#ifdef RAGTIME_ARCADE_REVISION
+        description += "\nRadio Arcade 0.3.3 (revision " + wxString(RAGTIME_ARCADE_REVISION) + ")";
+#endif
         description += "\n\nLicense: MIT";
         description += "\n\nDevelopers\nJeff Baitis, AG7EW\nTim Vetter\nEduardo, N4EAC\nLarry O'Cull";
         description += "\n\nSpotting: PSK Reporter by Philip Gladstone; live feed by Tom Fanning, M0LTE.";

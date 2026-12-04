@@ -9,6 +9,7 @@
 #include <wx/filename.h>
 #include <wx/process.h>
 #include <wx/stream.h>
+#include <wx/stdpaths.h>
 #include <wx/utils.h>
 
 #include "HostConnection.h"
@@ -167,6 +168,18 @@ void PluginHost::scan()
             folders.push_back({utf8(wxFileName::DirName(root + wxFileName::GetPathSeparator() + name).GetPath()), false});
     }
 
+    std::string bundledArcade;
+#ifdef __WXOSX__
+    // Installed plugins take precedence; shipped plugins never get copied
+    // into the user's data folder, so app updates cannot overwrite their games.
+    wxFileName arcade(wxStandardPaths::Get().GetResourcesDir() + "/Plugins/radio-arcade", "plugin.json");
+    if (arcade.FileExists())
+    {
+        bundledArcade = utf8(arcade.GetPath());
+        folders.push_back({bundledArcade, false});
+    }
+#endif
+
     for (const auto& [folder, dev] : folders)
     {
         bool known = false;
@@ -175,6 +188,7 @@ void PluginHost::scan()
         auto p = std::make_unique<Plugin>();
         p->folder = folder;
         p->dev = dev;
+        p->bundled = !bundledArcade.empty() && folder == bundledArcade;
         std::string text;
         wxFileName json(wxString::FromUTF8(folder), "plugin.json");
         if (!readFile(json.GetFullPath(), text))
@@ -191,7 +205,7 @@ void PluginHost::scan()
         }
         else if (find(p->manifest.id) != nullptr)
         {
-            // --plugin wins over one installed with the same id.
+            // Development, installed, then bundled: the first copy wins.
             continue;
         }
         // One run from a checkout with --plugin is the commit checked out there.
@@ -210,7 +224,7 @@ void PluginHost::scan()
         }
         else
         {
-            p->on = dev || pluginOn(p->manifest.id);
+            p->on = dev || pluginOn(p->manifest.id, p->bundled);
             p->sends = dev || pluginSends(p->manifest.id);
             p->seals = dev || pluginSeals(p->manifest.id);
             p->hands = dev || pluginHands(p->manifest.id);
@@ -484,6 +498,7 @@ std::string PluginHost::uninstall(const std::string& id, bool alsoData)
     Plugin* p = find(id);
     if (p == nullptr) return "no such plugin";
     if (p->dev) return "it is running from its own folder with --plugin";
+    if (p->bundled) return "it is included with Ragtime; switch it off instead";
     forget(id);
     std::string error;
     bool ok = plugin::uninstallFolder(pluginsDir(), id, error);

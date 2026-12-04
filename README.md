@@ -17,19 +17,35 @@ with our native macOS improvements and an **external Soft TNC**. It does not
 contain, start, or bundle a Data2G modem. The separately maintained
 [bundled edition](https://github.com/N4EAC/ragtime-data2g) remains available.
 
-[Download Ragtime macOS 0.5.0 beta 1](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.5.0-beta.1)
+[Download Ragtime macOS 0.5.0 beta 2](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.5.0-beta.2)
 — Apple Silicon, macOS 27 or later.
 
 ![Ragtime macOS main window](docs/screenshots/ragtime-macos-main.png)
 
 ## Current build — 2026-12-03
 
-Includes Ragtime **0.5.0-beta**, upstream `ef6cd5f` and sotto `da438c7`. Verified with an
-external Data2G 0.6.0 HF host (`770c594`). No modem is bundled. Data2G 0.6.0
+Includes Ragtime **0.5.0-beta**, upstream `ef6cd5f` and sotto `d98494b`. Verified with an
+external Data2G 1.0.0-beta1 HF host (`65ef62d`). No modem is bundled. Data2G 1.0.0-beta1
 uses protocol 16 and cannot communicate on air with 0.5.x stations.
 About is under Help and includes the build date and component revisions.
 
 [Changelog](CHANGELOG.md)
+
+## Included Radio Arcade
+
+Radio Arcade 0.3.3 (`6f7b89e`) is included with a private Python 3.13 runtime;
+no separate Python or Qt installation is needed for its native Ragtime tabs.
+It starts with Ragtime; select **Radio Arcade** to open its game lobby.
+Switch it off under **Settings > Plugins**. User-installed plugins take
+precedence over the copy in the app, and saved game data stays in this
+edition's own data folder. Experimental Hand-discovery tests have known
+upstream failures; native tabs and standard game integration are validated.
+
+The suite uses Sotto `d98494b`; changes since `da438c7` affect watermark tools,
+not the speech codec. The bundled modem is Data2G **1.0.0-beta1**, protocol 16.
+It cannot communicate on air with official Data2G 0.6.x (protocol 15).
+Previous builds labelled 0.6.0 at development commit `770c594` also used
+protocol 16; the version label alone did not identify their wire format.
 
 ## Set up the Soft TNC
 

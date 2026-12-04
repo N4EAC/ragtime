@@ -203,7 +203,7 @@ void addDevPlugin(const std::string& folder);
 const std::vector<std::string>& devPlugins();
 // Settings > Plugins: whether a plugin is on (started as its manifest
 // says) and may send, by its id. New ones are off; on, they may send.
-bool pluginOn(const std::string& id);
+bool pluginOn(const std::string& id, bool fallback = false);
 void setPluginOn(const std::string& id, bool on);
 bool pluginSends(const std::string& id);
 void setPluginSends(const std::string& id, bool sends);

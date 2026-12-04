@@ -86,6 +86,7 @@ public:
         std::string folder;
         ragtime::plugin::Manifest manifest;
         std::string manifestError;      // plugin.json unreadable: why
+        bool bundled = false; // shipped inside the macOS app, read-only
         bool dev = false;               // given with --plugin: on for this run, not in Settings
         bool on = false;
         bool sends = true;

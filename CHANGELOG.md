@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 beta 2 — 2026-12-03
+
+- Include Radio Arcade 0.3.3 (`6f7b89e`) and private Python 3.13.18 in both apps.
+  Native plugin tabs need no separately installed Python or Qt. Preserve
+  each edition's game data and plugin on/off preference; installed copies
+  override the read-only packaged plugin.
+- Update the bundled Data2G engine and external-host validation to
+  1.0.0-beta1 (`65ef62d`): streaming transmit audio, faster TX preparation,
+  fixed per-mode transmit gain and the upstream clipping fixes.
+- Retain protocol 16. Official Data2G 0.6.x uses protocol 15 and is incompatible;
+  our prior `770c594` development snapshot already used protocol 16 despite
+  its 0.6.0 version label.
+- Update Sotto provenance to latest `d98494b`; only watermark tooling changed
+  since the previous speech-codec pin, with the voice API and format retained.
+- Preserve Ragtime 0.5.0, frequency/CAT controls, history, logs, Ear, About,
+  icons and startup; standalone continues to use an external modem.
+
 ## 0.5.0 beta 1 — 2026-12-03
 
 - Integrate Ragtime 0.5.0-beta through upstream `ef6cd5f`.

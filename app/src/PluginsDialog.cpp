@@ -242,7 +242,8 @@ void PluginsDialog::showPicked()
     hands_->Enable(usable && !p->dev && p->manifest.hands);
     hands_->SetValue(p != nullptr && p->manifest.hands && p->hands);
     restart_->Enable(usable && p->on);
-    uninstall_->Enable(p != nullptr && !p->dev);
+    uninstall_->Enable(p != nullptr && !p->dev && !p->bundled);
+    uninstall_->SetToolTip(p != nullptr && p->bundled ? "Included with Ragtime; untick On to disable it" : "Uninstall this plugin");
     wxString about;
     if (p != nullptr)
     {
@@ -333,7 +334,7 @@ void PluginsDialog::uninstallPicked()
 {
     std::string id = picked();
     PluginHost::Plugin* p = id.empty() ? nullptr : host_.find(id);
-    if (p == nullptr || p->dev) return;
+    if (p == nullptr || p->dev || p->bundled) return;
     std::string name = p->manifest.name.empty() ? id : p->manifest.name;
     wxRichMessageDialog ask(this,
                             "Uninstall " + utf8(name) + "? Ragtime stops it and removes its folder:\n\n"

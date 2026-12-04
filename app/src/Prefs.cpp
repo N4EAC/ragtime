@@ -644,9 +644,9 @@ const std::vector<std::string>& devPlugins()
     return devPluginFolders;
 }
 
-bool pluginOn(const std::string& id)
+bool pluginOn(const std::string& id, bool fallback)
 {
-    return loadBool(pluginKey(id, "On").c_str(), false);
+    return loadBool(pluginKey(id, "On").c_str(), fallback);
 }
 
 void setPluginOn(const std::string& id, bool on)

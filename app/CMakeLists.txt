@@ -266,3 +266,16 @@ if(RAGTIME_TESTS AND NOT WIN32)
         endif()
     endif()
 endif()
+
+# Optional, checksum-pinned macOS plugin payload; Linux/Windows builds are unchanged.
+set(RAGTIME_ARCADE_PAYLOAD "" CACHE PATH "Prepared Radio Arcade and private Python resources")
+if(APPLE AND RAGTIME_ARCADE_PAYLOAD)
+    target_compile_definitions(ragtime PRIVATE RAGTIME_ARCADE_REVISION="6f7b89e")
+    if(NOT EXISTS "${RAGTIME_ARCADE_PAYLOAD}/Plugins/radio-arcade/plugin.json" OR
+       NOT EXISTS "${RAGTIME_ARCADE_PAYLOAD}/PluginRuntime/python/bin/python3")
+        message(FATAL_ERROR "Prepare the payload with packaging/macos/build-radio-arcade.py")
+    endif()
+    add_custom_command(TARGET ragtime POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${RAGTIME_ARCADE_PAYLOAD}"
+                "$<TARGET_BUNDLE_CONTENT_DIR:ragtime>/Resources")
+endif()
