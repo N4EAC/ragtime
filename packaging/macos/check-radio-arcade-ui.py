@@ -14,7 +14,7 @@ source=Path(compile[compile.index('-c')+1]).parent.parent.parent/'tests/macos/Ra
 for flag,value in [('-MT','arcade-ui.o'),('-MF','arcade-ui.d'),('-o','arcade-ui.o'),('-c',str(source))]:compile[compile.index(flag)+1]=value
 compile[1:1]=['-I',str(source.parent.parent.parent/'app/src')]
 subprocess.run(compile,cwd=build,check=True)
-link=command('ragtime')[2:-2];link[link.index('app/CMakeFiles/ragtime.dir/src/RagtimeApp.cpp.o')]='arcade-ui.o';link[link.index('-o')+1]='arcade-ui'
+tokens=command('ragtime'); link=tokens[2:tokens.index('&&',2)];link[link.index('app/CMakeFiles/ragtime.dir/src/RagtimeApp.cpp.o')]='arcade-ui.o';link[link.index('-o')+1]='arcade-ui'
 subprocess.run(link,cwd=build,check=True)
 with tempfile.TemporaryDirectory(prefix='ragtime-arcade-ui-') as folder:
  root=Path(folder);test=root/'Arcade UI.app';shutil.copytree(app,test,symlinks=True)

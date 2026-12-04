@@ -75,7 +75,7 @@ Includes upstream optional PSKReporter spotting (off by default), plugin layers
 and interactions on Globus, and burst scheduling measured from PTT-off.
 See [spotting](docs/PSKREPORTER.md) and [plugins](docs/PLUGINS.md).
 Our macOS frequency controls, persistent Clear, logs and separate app settings
-remain available. The bundled edition retains Data2G 0.6.0 HF and its monitor;
+remain available. The bundled edition includes Data2G 1.0.0-beta1 HF and its monitor;
 the standalone edition connects to an external Soft TNC.
 
 ## Preserved macOS features
