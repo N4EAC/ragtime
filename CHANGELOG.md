@@ -1,5 +1,16 @@
 # Changelog
 
+## Local update — 2026-12-10
+
+- Verify both editions include the latest published Ragtime release, 0.5.0-beta.
+  Unreleased main-branch changes are not included in this release-based build.
+- Update bundled Data2G to 1.0.0-beta2 (`b1d6df4`), including stopped-audio
+  recovery, PTT/shutdown fixes and updated receive-mode reporting.
+- Add pixelQSO 0.3.4 from its checksum-verified Ragtime plugin release alongside
+  Radio Arcade, using the private Python runtime. Preserve plugin Off choices.
+- Keep distinct loopback editor-bridge ports and receive caches for each edition.
+  The optional standalone pixelQSO editor is not installed by this update.
+
 ## 0.5.0 beta 2 — 2026-12-03
 
 - Include Radio Arcade 0.3.3 (`6f7b89e`) and private Python 3.13.18 in both apps.

@@ -168,15 +168,20 @@ void PluginHost::scan()
             folders.push_back({utf8(wxFileName::DirName(root + wxFileName::GetPathSeparator() + name).GetPath()), false});
     }
 
-    std::string bundledArcade;
+    std::vector<std::string> bundledFolders;
 #ifdef __WXOSX__
-    // Installed plugins take precedence; shipped plugins never get copied
-    // into the user's data folder, so app updates cannot overwrite their games.
-    wxFileName arcade(wxStandardPaths::Get().GetResourcesDir() + "/Plugins/radio-arcade", "plugin.json");
-    if (arcade.FileExists())
+    wxString packaged = wxStandardPaths::Get().GetResourcesDir() + "/Plugins";
+    if (wxDir::Exists(packaged))
     {
-        bundledArcade = utf8(arcade.GetPath());
-        folders.push_back({bundledArcade, false});
+        wxDir dir(packaged);
+        wxString name;
+        for (bool more = dir.GetFirst(&name, wxEmptyString, wxDIR_DIRS); more; more = dir.GetNext(&name))
+        {
+            wxFileName manifest(packaged + "/" + name, "plugin.json");
+            if (!manifest.FileExists()) continue;
+            bundledFolders.push_back(utf8(manifest.GetPath()));
+            folders.push_back({bundledFolders.back(), false});
+        }
     }
 #endif
 
@@ -188,7 +193,7 @@ void PluginHost::scan()
         auto p = std::make_unique<Plugin>();
         p->folder = folder;
         p->dev = dev;
-        p->bundled = !bundledArcade.empty() && folder == bundledArcade;
+        p->bundled = std::find(bundledFolders.begin(), bundledFolders.end(), folder) != bundledFolders.end();
         std::string text;
         wxFileName json(wxString::FromUTF8(folder), "plugin.json");
         if (!readFile(json.GetFullPath(), text))

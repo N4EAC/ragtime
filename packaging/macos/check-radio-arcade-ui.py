@@ -21,5 +21,5 @@ with tempfile.TemporaryDirectory(prefix='ragtime-arcade-ui-') as folder:
  info=plistlib.loads((test/'Contents/Info.plist').read_bytes());exe=test/'Contents/MacOS'/info['CFBundleExecutable']
  shutil.copy2(build/'arcade-ui',exe)
  subprocess.run(['codesign','--force','--deep','--sign','-',str(test)],check=True)
- env=os.environ.copy();env['PATH']='/usr/bin:/bin:/usr/sbin:/sbin';env.pop('PYTHONPATH',None);env.pop('PYTHONHOME',None)
+ env=os.environ.copy();env['PATH']='/usr/bin:/bin:/usr/sbin:/sbin';env.pop('PYTHONPATH',None);env.pop('PYTHONHOME',None);env['PIXELQSO_DATA_DIR']=str(root/'pixelqso-data');env['XDG_DATA_HOME']=str(root/'xdg')
  subprocess.run([str(exe),str(root/'test.conf')],env=env,check=True,timeout=60)
