@@ -54,8 +54,8 @@ int run(int argc,char** argv){
  auto* frame=new MainFrame;frame->Show();
  for(int n=0;n<500&&!arcadeTab(frame);++n)settle();
  auto* book=find<TabBook>(frame);
- bool nav=book&&book->GetPageCount()==5&&book->GetPageText(0).Contains("Broadcast")&&book->GetPageText(1).Contains("Session")&&book->GetPageText(2).Contains("Files");
  bool pixel=false; for(int n=0;n<500&&!pixel;++n){settle(); for(size_t i=0;book&&i<book->GetPageCount();++i)pixel=pixel||book->GetPageText(i).Contains("PixelQSO");}
+ bool nav=book&&book->GetPageCount()==5&&book->GetPageText(0).Contains("Broadcast")&&book->GetPageText(1).Contains("Session")&&book->GetPageText(2).Contains("Files");
  bool started=arcadeTab(frame)&&pixel&&inspect(frame,"PixelQSO","Running")&&inspect(frame,"Radio Arcade","Running",true);close(frame);
  frame=new MainFrame;frame->Show();for(int n=0;n<30;++n)settle();
  bool disabled=!arcadeTab(frame)&&inspect(frame,"Radio Arcade","Off");close(frame);
