@@ -17,7 +17,7 @@ with our native macOS improvements and an **external Soft TNC**. It does not
 contain, start, or bundle a Data2G modem. The separately maintained
 [bundled edition](https://github.com/N4EAC/ragtime-data2g) remains available.
 
-[Download Ragtime macOS 0.5.0 beta 2](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.5.0-beta.2)
+[Download Ragtime macOS 0.5.0 beta 3](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.5.0-beta.3)
 — Apple Silicon, macOS 27 or later.
 
 ![Ragtime macOS main window](docs/screenshots/ragtime-macos-main.png)
@@ -25,11 +25,20 @@ contain, start, or bundle a Data2G modem. The separately maintained
 ## Current build — 2026-12-03
 
 Includes Ragtime **0.5.0-beta**, upstream `ef6cd5f` and sotto `d98494b`. Verified with an
-external Data2G 1.0.0-beta1 HF host (`65ef62d`). No modem is bundled. Data2G 1.0.0-beta1
+external Data2G 1.0.0-beta2 HF host (`b1d6df4`). No modem is bundled. Data2G 1.0.0-beta1
 uses protocol 16 and cannot communicate on air with 0.5.x stations.
 About is under Help and includes the build date and component revisions.
 
 [Changelog](CHANGELOG.md)
+
+## Included pixelQSO
+
+pixelQSO 0.3.4 adds a native image-card gallery, send/receive and Contacts
+archive support alongside Radio Arcade. It uses the included private Python;
+the optional standalone pixelQSO editor is installed separately. Manage either
+plugin under **Settings > Plugins**. Existing plugin Off choices and saved
+data are retained. Each Ragtime edition has its own bridge ports and receive
+cache, so they can run together. See [integration notes](docs/PIXELQSO-MACOS.md).
 
 ## Included Radio Arcade
 

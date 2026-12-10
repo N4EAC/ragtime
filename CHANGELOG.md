@@ -1,6 +1,6 @@
 # Changelog
 
-## Local update — 2026-12-10
+## 0.5.0 beta 3 — 2026-12-10
 
 - Verify both editions include the latest published Ragtime release, 0.5.0-beta.
   Unreleased main-branch changes are not included in this release-based build.
