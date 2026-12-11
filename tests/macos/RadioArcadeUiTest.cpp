@@ -31,7 +31,7 @@ bool inspect(MainFrame* frame,const char* name,const char* state,bool disable=fa
    if(list->GetItemText(i,0)!=name)continue;
    list->SetItemState(i,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);
    wxListEvent selected(wxEVT_LIST_ITEM_SELECTED,list->GetId());selected.SetIndex(i);list->ProcessWindowEvent(selected);
-   matched=list->GetItemText(i,3)==state&&list->GetItemText(i,4).empty()&&list->GetItemCount()==2;
+   matched=list->GetItemText(i,3)==state&&list->GetItemText(i,4).empty()&&list->GetItemCount()==3;
    if(disable){for(auto* child:dialog->GetChildren())if(auto* checkbox=dynamic_cast<wxCheckBox*>(child);checkbox&&checkbox->GetLabel()=="On"){
     matched=matched&&checkbox->GetValue();checkbox->SetValue(false);wxCommandEvent off(wxEVT_CHECKBOX,checkbox->GetId());off.SetInt(0);checkbox->ProcessWindowEvent(off);
    }}
@@ -55,8 +55,9 @@ int run(int argc,char** argv){
  for(int n=0;n<500&&!arcadeTab(frame);++n)settle();
  auto* book=find<TabBook>(frame);
  bool pixel=false; for(int n=0;n<500&&!pixel;++n){settle(); for(size_t i=0;book&&i<book->GetPageCount();++i)pixel=pixel||book->GetPageText(i).Contains("PixelQSO");}
- bool nav=book&&book->GetPageCount()==5&&book->GetPageText(0).Contains("Broadcast")&&book->GetPageText(1).Contains("Session")&&book->GetPageText(2).Contains("Files");
- bool started=arcadeTab(frame)&&pixel&&inspect(frame,"PixelQSO","Running")&&inspect(frame,"Radio Arcade","Running",true);close(frame);
+ bool prop=false; for(int n=0;n<500&&!prop;++n){settle();for(size_t i=0;book&&i<book->GetPageCount();++i)prop=prop||book->GetPageText(i).Contains("Propagation");}
+ bool nav=book&&book->GetPageCount()==6&&book->GetPageText(0).Contains("Broadcast")&&book->GetPageText(1).Contains("Session")&&book->GetPageText(2).Contains("Files");
+ bool started=arcadeTab(frame)&&pixel&&prop&&inspect(frame,"Ragtime Prop","Running")&&inspect(frame,"PixelQSO","Running")&&inspect(frame,"Radio Arcade","Running",true);close(frame);
  frame=new MainFrame;frame->Show();for(int n=0;n<30;++n)settle();
  bool disabled=!arcadeTab(frame)&&inspect(frame,"Radio Arcade","Off");close(frame);
  // A separately installed version stays in charge, even with a packaged copy.

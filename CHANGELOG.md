@@ -1,5 +1,13 @@
 # Changelog
 
+## Local update — 2026-12-11
+
+- Add Ragtime Prop 0.1.13 (`d809147`) alongside Radio Arcade and pixelQSO.
+- Include its pinned resvg-py 0.5.0 macOS renderer and original notices;
+  native Propagation charts use the private Python without a system install.
+- Preserve plugin Off preferences, user-plugin precedence and per-edition data.
+- Keep the current Ragtime release, Data2G beta2, Sotto, UI and radio controls.
+
 ## 0.5.0 beta 3 — 2026-12-10
 
 - Verify both editions include the latest published Ragtime release, 0.5.0-beta.
