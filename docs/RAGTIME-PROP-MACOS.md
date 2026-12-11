@@ -1,4 +1,4 @@
-# Ragtime Prop local macOS integration — 2026-12-11
+# Ragtime Prop macOS integration — 2026-12-11
 
 Source: https://github.com/pdxlocations/ragtime-plugins
 Revision: `d809147cba00ba4f859cb54c36b860765e159e25`.

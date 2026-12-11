@@ -17,7 +17,7 @@ with our native macOS improvements and an **external Soft TNC**. It does not
 contain, start, or bundle a Data2G modem. The separately maintained
 [bundled edition](https://github.com/N4EAC/ragtime-data2g) remains available.
 
-[Download Ragtime macOS 0.5.0 beta 3](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.5.0-beta.3)
+[Download Ragtime macOS 0.5.0 beta 4](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.5.0-beta.4)
 — Apple Silicon, macOS 27 or later.
 
 ![Ragtime macOS main window](docs/screenshots/ragtime-macos-main.png)
@@ -30,6 +30,14 @@ uses protocol 16 and cannot communicate on air with 0.5.x stations.
 About is under Help and includes the build date and component revisions.
 
 [Changelog](CHANGELOG.md)
+
+## Included Ragtime Prop
+
+Ragtime Prop 0.1.13 adds a native **Propagation** tab with live KC2G MUF/NVIS
+charts, map navigation, station overlays and path estimates. The renderer is
+included with the private Python runtime. Internet is required; this add-on
+does not transmit or tune the radio. Manage it under **Settings > Plugins**.
+See [integration and attribution](docs/RAGTIME-PROP-MACOS.md).
 
 ## Included pixelQSO
 

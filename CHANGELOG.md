@@ -1,6 +1,6 @@
 # Changelog
 
-## Local update — 2026-12-11
+## 0.5.0 beta 4 — 2026-12-11
 
 - Add Ragtime Prop 0.1.13 (`d809147`) alongside Radio Arcade and pixelQSO.
 - Include its pinned resvg-py 0.5.0 macOS renderer and original notices;
