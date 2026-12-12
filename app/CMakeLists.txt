@@ -193,15 +193,18 @@ if(RAGTIME_TESTS AND NOT WIN32)
     ragtime_widget_test(ragtime_picture_reader_test ${PROJECT_SOURCE_DIR}/tests/PictureReaderTest.cpp src/Pictures.cpp)
     target_link_libraries(ragtime_picture_reader_test PRIVATE ragtime_image)
     target_compile_definitions(ragtime_picture_reader_test PRIVATE RAGTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    # One window test at a time: on the Mac two wx apps started together
+    # (ctest -j) left the second one stuck before its first window drew.
     set_tests_properties(ragtime_chat_list_test ragtime_kept_rows_list_test ragtime_recent_work_pane_test
-        ragtime_picture_reader_test PROPERTIES TIMEOUT 30)
+        ragtime_picture_reader_test PROPERTIES TIMEOUT 30 RESOURCE_LOCK desktop)
     if(APPLE)
         find_package(Python3 QUIET COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
             add_test(NAME ragtime_app_shutdown_test COMMAND ${Python3_EXECUTABLE}
                 ${PROJECT_SOURCE_DIR}/tests/macos/AppShutdownTest.py
                 --app $<TARGET_FILE:ragtime> --bench $<TARGET_FILE:ragtime_fake_air>)
-            set_tests_properties(ragtime_app_shutdown_test PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77)
+            set_tests_properties(ragtime_app_shutdown_test PROPERTIES TIMEOUT 75 SKIP_RETURN_CODE 77
+                RESOURCE_LOCK desktop)
         endif()
     endif()
 endif()
