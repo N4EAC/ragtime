@@ -257,7 +257,7 @@ if(RAGTIME_TESTS AND NOT WIN32)
     ragtime_widget_test(ragtime_broadcast_history_ui_test ${PROJECT_SOURCE_DIR}/tests/BroadcastPageHistoryTest.cpp
         src/BroadcastPage.cpp src/ChatList.cpp src/FindStrip.cpp src/DrawnIcon.cpp src/GearshiftIcon.cpp
         src/Html.cpp src/PhraseHighlight.cpp src/ReactionChips.cpp src/SealBadge.cpp src/Theme.cpp
-        src/Spelling.cpp src/SpellBackend.cpp)
+        src/Spelling.cpp src/SpellBackend.cpp src/Language.cpp)
     set_tests_properties(ragtime_broadcast_history_ui_test PROPERTIES TIMEOUT 30)
     ragtime_widget_test(ragtime_recent_work_pane_test ${PROJECT_SOURCE_DIR}/tests/RecentWorkPaneTest.cpp
         src/RecentWorkPane.cpp src/KeptRowsList.cpp src/DrawnIcon.cpp src/Html.cpp src/Theme.cpp src/UnpickClick.cpp)

@@ -450,7 +450,7 @@ wxWindow* SettingsDialog::softTncPage(wxNotebook* book, const StationPrefs& pref
                                     txLevel ? *txLevel : 0.0, 0.5);
     txLevel_->SetDigits(1);
     txLevel_->Enable(txLevel.has_value());
-    txLevel_->SetToolTip(txLevel ? "data2g-host's transmit audio level (TXPOWER), in dB: 0 puts a burst's peak at "
+    txLevel_->SetToolTip(txLevel ? _("data2g-host's transmit audio level (TXPOWER), in dB: 0 puts a burst's peak at "
                                    "full scale. It is data2g-host's own, as it answered just now. Turning it sets "
                                    "it there at once, so you can watch the ALC meter as you go; Cancel puts back "
                                    "the level it had, and data2g-host keeps it after Ragtime quits. With Auto "
