@@ -20,9 +20,14 @@
 // tried again 2, 4, 8, 15 and then every 30 s (link::Reconnect). Stopping
 // unkeys the rig, if keyed, before closing it.
 //
-// The macOS frequency selector can request a dial change while receiving.
-// The frequency is then read back from the rig.
-// PTT changes follow PttFollower (with "Key the
+// It tunes the rig only when the operator picks a frequency on the dial
+// (setFrequency), never while the rig transmits, then reads the dial back
+// at once: the radio stays the source of truth for frequency.
+// It starts the rig's antenna tuner only when the operator presses the
+// tune button (startTuner: Hamlib's RIG_OP_TUNE, rigctl's "G TUNE", on a
+// rig whose backend lists it), never while the rig transmits; the rig then
+// keys itself while its tuner matches.
+// PTT is the only other thing it sets when told to (PttFollower, with "Key the
 // rig when data2g-host keys" ticked), the SWR trip the only thing that sets
 // the power, and the Ear the only thing that sets the receive filter
 // (setFilter: the mode's passband width and the twin PBT, with "Let the
@@ -139,6 +144,13 @@ public:
         uint64_t tunes = 0;
         std::string tuneProblem;
 
+        // The rig can start its antenna tuner (its backend lists
+        // RIG_OP_TUNE), once open.
+        bool hasTuner = false;
+        // Goes up with each start of the tuner, and why the last failed.
+        uint64_t tunerStarts = 0;
+        std::string tunerProblem;
+
         // The SWR trip, from the trip until clearSwrTrip().
         bool swrTripped = false;
         // What was done: "SWR 3.6: Ragtime unkeyed the rig and set its
@@ -178,6 +190,11 @@ public:
     // Writes the receive filter (its width with its mode, and the knobs it
     // has) as soon as the rig isn't transmitting, then reads it back.
     void setFilter(const radio::RigFilter& filter);
+    // Tunes the rig to hz as soon as it isn't transmitting, then reads the
+    // dial back. A newer frequency replaces one not yet set.
+    // Starts the rig's antenna tuner (RIG_OP_TUNE) as soon as the rig isn't
+    // transmitting. A press while one waits is the same press.
+    void startTuner();
     // Settings > Rig's SWR trip, on or off, from now.
     void setSwrTrip(bool on);
     // The operator cleared a trip: the rig may be keyed again. Its power

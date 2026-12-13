@@ -59,6 +59,16 @@ public:
     std::string tuneProblem() const { return frequencyProblem(); }
     void cancelFrequency();
     std::string frequencyProblem() const;
+    // Why the last tune failed, if it did.
+    // The rig can start its antenna tuner (Hamlib's RIG_OP_TUNE, "G TUNE"
+    // through rigctld), and can be asked to now.
+    bool hasTuner() const;
+    // Starts it, between bursts (never while the rig transmits): the
+    // operator pressed the tune button. The rig keys itself while its
+    // tuner matches.
+    void startTuner();
+    // Why the last start failed, if it did.
+    std::string tunerProblem() const;
     // "Hamlib, Icom IC-7100 on /dev/ttyUSB0: reading the dial every 1 s",
     // and why not, for the dial's tooltip.
     std::string describe() const;

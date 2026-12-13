@@ -1,4 +1,5 @@
 #include "ragtime/radio/DialReader.h"
+#include "ragtime/Translate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -107,6 +108,10 @@ void DialReader::connected(uint64_t nowMs)
     reading_.reset();
     setLines_.clear();
     setLine_.clear();
+    tuneLine_.clear();
+    opsAsked_ = false;
+    tuner_.reset();
+    tunerLine_.clear();
     version_++;
     // First: was rigctld started with --vfo? Asked even while keyed, as
     // it touches nothing but rigctld itself.
@@ -128,6 +133,8 @@ void DialReader::disconnected()
     filter_.reset();
     sent_.reset();
     reading_.reset();
+    tuner_.reset();
+    tunerWrite_ = false;
     inMode_ = false;
     for (int m = 0; m < METERS; m++) state_[m] = State::Unknown;
     version_++;
@@ -206,7 +213,17 @@ void DialReader::askNext(uint64_t nowMs)
             return;
         }
     }
-    // Operator-requested tuning goes only while receiving.
+    // Then, once, whether the rig has an antenna tuner to start: its VFO
+    // operations. "?" lists them and does nothing.
+    if (!opsAsked_)
+    {
+        opsAsked_ = true;
+        out_ += vfo_ == Vfo::Yes ? "G currVFO ?\n" : "G ?\n";
+        asking_ = Ask::Ops;
+        askedMs_ = nowMs;
+        return;
+    }
+    // A frequency the operator picked, never while keyed (above).
     if (frequencyWrite_)
     {
         if (vfo_ == Vfo::Yes && tuneVfo_.empty())
@@ -232,6 +249,20 @@ void DialReader::askNext(uint64_t nowMs)
         askedMs_ = nowMs;
         return;
     }
+    // The antenna tuner, when the operator pressed the tune button; never
+    // while keyed (above).
+    if (tunerWrite_)
+    {
+        tunerLine_ = std::string("G ") + (vfo_ == Vfo::Yes ? "currVFO " : "") + "TUNE";
+        tunerWrite_ = false;
+        out_ += tunerLine_ + "\n";
+        asking_ = Ask::Tuner;
+        askedMs_ = nowMs;
+        tunerStarts_++;
+        version_++;
+        return;
+    }
+    // A filter setting from the Ear, never while keyed (above).
     if (writeFilter(nowMs)) return;
     if (freqAsked_ && nowMs < freqAskedMs_ + ASK_MS)
     {
@@ -308,6 +339,13 @@ void DialReader::publishFilter()
     // A whole reading begun after the last write: the rig's word again.
     if (reading_) sent_.reset();
     reading_.reset();
+}
+
+void DialReader::startTuner(uint64_t nowMs)
+{
+    if (!connected_) return;
+    tunerWrite_ = true;
+    askNext(nowMs);
 }
 
 void DialReader::setFilter(const RigFilter& filter, uint64_t nowMs)
@@ -500,13 +538,19 @@ void DialReader::tick(uint64_t nowMs)
         // late answer is still read for what it says.
         if (asking_ == Ask::Vfo) vfoAnswer(std::string());
         if (asking_ == Ask::Mode) inMode_ = false;
+        // No list of operations: no tuner to start.
+        if (asking_ == Ask::Ops && !tuner_)
+        {
+            tuner_ = false;
+            version_++;
+        }
         asking_ = Ask::None;
         meterDueMs_ = nowMs;
     }
     if (!keyed_ && hz_ && nowMs > readMs_ + STALE_MS)
     {
         hz_.reset();
-        problem_ = "rigctld hasn't answered for " + std::to_string(STALE_MS / 1000) + " s";
+        problem_ = subst(tr("rigctld hasn't answered for {0} s"), {std::to_string(STALE_MS / 1000)});
         version_++;
     }
     askNext(nowMs);
@@ -809,6 +853,26 @@ void DialReader::onLine(const std::string& line, uint64_t nowMs)
         return;
     }
 
+    // The rig's operations: a line of names, then an RPRT.
+    if (asking_ == Ask::Ops)
+    {
+        opsLine(line, nowMs);
+        return;
+    }
+
+    // The tuner's start: said if refused.
+    if (asking_ == Ask::Tuner && rprt(line, code))
+    {
+        std::string problem = code != 0 ? subst(tr("rigctld refused {0}: {1}"), {tunerLine_, line}) : std::string();
+        if (problem != tunerProblem_)
+        {
+            tunerProblem_ = problem;
+            version_++;
+        }
+        answered(nowMs);
+        return;
+    }
+
     // A filter setting's answer.
     if (asking_ == Ask::Set && rprt(line, code))
     {
@@ -816,7 +880,7 @@ void DialReader::onLine(const std::string& line, uint64_t nowMs)
         {
             // The rest would land on a setting half made: stop, and read
             // what the rig has now.
-            filterProblem_ = "rigctld refused " + setLine_ + ": " + line;
+            filterProblem_ = subst(tr("rigctld refused {0}: {1}"), {setLine_, line});
             setLines_.clear();
             sent_.reset();
             filterStep_ = 0;
@@ -837,9 +901,9 @@ void DialReader::onLine(const std::string& line, uint64_t nowMs)
     if (rprt(line, code))
     {
         // "RPRT 0" follows a set command; ours are taken above.
-        if (code != 0 && problem_ != "rigctld answered " + line)
+        if (code != 0 && problem_ != subst(tr("rigctld answered {0}"), {line}))
         {
-            problem_ = "rigctld answered " + line;
+            problem_ = subst(tr("rigctld answered {0}"), {line});
             version_++;
         }
         if (asking_ == Ask::Freq) answered(nowMs);
@@ -852,6 +916,31 @@ void DialReader::publishFrequency(uint64_t hz, uint64_t nowMs)
     if (hz_ != hz || !problem_.empty()) version_++;
     hz_ = hz;
     problem_.clear();
+}
+
+void DialReader::opsLine(const std::string& line, uint64_t nowMs)
+{
+    int code = 0;
+    if (rprt(line, code))
+    {
+        // An error (a rigctld that doesn't know "?"), or a rig with no
+        // operations at all: no tuner.
+        if (!tuner_ || code != 0)
+        {
+            tuner_ = tuner_.value_or(false) && code == 0;
+            version_++;
+        }
+        answered(nowMs);
+        return;
+    }
+    // A late dial reading isn't the list.
+    uint64_t hz = 0;
+    if (frequencyLine(line, hz)) return;
+    std::istringstream words(line);
+    bool tune = false;
+    for (std::string word; words >> word;) tune = tune || word == "TUNE";
+    tuner_ = tune;
+    version_++;
 }
 
 void DialReader::modeLine(const std::string& line, uint64_t nowMs)

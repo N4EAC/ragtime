@@ -147,7 +147,13 @@ class FakeRagtime:
     goes `delay_s` after the burst and is heard in our window, which ends
     `HAND_SECONDS` and the search after that (or at `end_window()`).
     `hand()` plays a third station's Hand in our window, and `hear(...,
-    hands=...)` a third station's window."""
+    hands=...)` a third station's window.
+
+    `locator_override=True` lets it set the locator reports go with, as a
+    manifest with "locator": true and the operator's May set the
+    reporting locator would; what it set is `report_locator` ("" for the
+    operator's own). `unrestricted=True` plays Unrestrict airtime ticked:
+    transport's budget says so."""
 
     SEAL_AFTER_S = 60
 
@@ -155,7 +161,7 @@ class FakeRagtime:
 
     def __init__(self, call="AG7EW", locator="CN85pm", app=None, clock=None, auto=True,
                  room_broadcast=229, room_session=4096, seals=False, hands=False, hands_here=True,
-                 hand_channels=40):
+                 hand_channels=40, locator_override=False, unrestricted=False):
         self.call = call
         self.locator = locator
         self.app = app
@@ -176,10 +182,18 @@ class FakeRagtime:
         self.partner = None
         self.partner_has_app = None
         self.seconds_left = 60.0
+        self.limit_s = 60.0
+        self.used_s = 0.0
         self.window_s = 600
+        self.next_refill_s = 0.0
+        self.full_refill_s = 0.0
+        self.override_remaining_s = 0.0
         self.bytes_per_s = 20.0     # a slow gear's
         self.seals = seals
         self.hands = hands
+        self.locator_override = locator_override
+        self.report_locator = ""
+        self.unrestricted = unrestricted
         self.hands_here = hands_here
         self.hand_channels = hand_channels
         self._lose = 0
@@ -221,6 +235,7 @@ class FakeRagtime:
         self._next_id = 1
         self._next_request = 1
         self._reject_next = None
+        self._wait_next = None
 
     # --- The wire, as the plugin sees it ----------------------------------
 
@@ -331,6 +346,7 @@ class FakeRagtime:
             "chat.card": self._card,
             "session.request_call": self._request_call,
             "hands.raise": self._raise_hand,
+            "station.report_locator": self._report_locator,
             "operator.active": self._operator_active,
         }.get(method)
         if handler is None and method.startswith("tab."):
@@ -359,6 +375,8 @@ class FakeRagtime:
             "max_data": self.limits(),
             "seals": bool(self.seals),
             "hands": bool(self.hands),
+            "locator_override": bool(self.locator_override),
+            "report_locator": self.report_locator,
             "tabs": True,
             "cards": True,
             "globus": True,
@@ -454,6 +472,11 @@ class FakeRagtime:
         state = {"id": s.id, "state": "queued", "why": "held" if held else "channel"}
         if held:
             state["held"] = held
+        elif self._wait_next is not None:
+            state["why"], after_s = self._wait_next
+            self._wait_next = None
+            if after_s:
+                state["after_s"] = after_s
         s.state = "queued"
         self.notify("send.state", state)
 
@@ -629,6 +652,22 @@ class FakeRagtime:
             return self._answer(rid, {"asked": False, "reason": "host_down"})
         self.call_requests.append((call, p.get("why", "")))
         self._answer(rid, {"asked": True})
+
+    def _report_locator(self, rid, p):
+        given = p.get("locator")
+        if given is not None and not isinstance(given, str):
+            return self._refuse(rid, "station.report_locator", INVALID_PARAMS, "locator must be a string or null")
+        tidy = ""
+        if given:
+            tidy = globus.tidy_locator(given)
+            if len(tidy) != len(given) or len(tidy) not in (4, 6):
+                return self._answer(rid, {"set": False, "reason": "bad_locator"})
+        if not self.locator_override:
+            return self._answer(rid, {"set": False, "reason": "not_allowed"})
+        self._answer(rid, {"set": True})
+        if tidy != self.report_locator:
+            self.report_locator = tidy
+            self._station_changed()
 
     def _operator_active(self, rid, p):
         self.active += 1
@@ -1081,12 +1120,17 @@ class FakeRagtime:
                 s["held"] = self.held["session"]
         else:
             s["ready"] = False
+        budget = {"seconds_left": self.seconds_left, "limit_s": self.limit_s, "used_s": self.used_s,
+                  "window_s": self.window_s, "bytes_per_s": self.bytes_per_s,
+                  "next_refill_s": self.next_refill_s, "full_refill_s": self.full_refill_s,
+                  "override_remaining_s": None if self.unrestricted else self.override_remaining_s}
+        if self.unrestricted:
+            budget["unrestricted"] = True
         return {
             "host": "up" if self.host_up else "down",
             "broadcast": b,
             "session": s,
-            "budget": {"seconds_left": self.seconds_left, "window_s": self.window_s,
-                       "bytes_per_s": self.bytes_per_s},
+            "budget": budget,
         }
 
     def _transport_changed(self):
@@ -1136,12 +1180,32 @@ class FakeRagtime:
         """The next send is rejected, whatever it is."""
         self._reject_next = (reason, retry, after_s if retry == "after" else None)
 
+    def wait_next(self, why="throttle", after_s=29.0):
+        """The next send is told queued for `why` ("budget" or "throttle"),
+        with `after_s`, before it goes as any other."""
+        self._wait_next = (why, after_s)
+
+    def set_budget(self, **fields):
+        """Sets transport's budget fields (seconds_left, limit_s, used_s,
+        next_refill_s, full_refill_s, override_remaining_s), and the plugin
+        hears transport."""
+        for k, v in fields.items():
+            if k not in ("seconds_left", "limit_s", "used_s", "window_s", "next_refill_s",
+                         "full_refill_s", "override_remaining_s"):
+                raise TypeError("no budget field %s" % k)
+            setattr(self, k, v)
+        self._transport_changed()
+
     def set_station(self, call=None, locator=None):
         if call is not None:
             self.call = call
         if locator is not None:
             self.locator = locator
-        self.notify("station", {"call": self.call, "locator": self.locator})
+        self._station_changed()
+
+    def _station_changed(self):
+        self.notify("station", {"call": self.call, "locator": self.locator,
+                                "report_locator": self.report_locator})
 
     def set_room(self, broadcast=None, session=None):
         if broadcast is not None:
@@ -1180,8 +1244,23 @@ class FakeRagtime:
         self.hands = bool(may)
         self.notify("limits", self._limits_value())
 
+    def set_locator_override(self, may):
+        """The operator ticks or unticks May set the reporting locator.
+        Unticked, a locator the plugin set goes."""
+        self.locator_override = bool(may)
+        self.notify("limits", self._limits_value())
+        if not may and self.report_locator:
+            self.report_locator = ""
+            self._station_changed()
+
+    def set_unrestricted(self, unrestricted):
+        """The operator ticks or unticks Unrestrict airtime."""
+        self.unrestricted = bool(unrestricted)
+        self._transport_changed()
+
     def _limits_value(self):
-        return {"max_data": self.limits(), "seals": bool(self.seals), "hands": bool(self.hands)}
+        return {"max_data": self.limits(), "seals": bool(self.seals), "hands": bool(self.hands),
+                "locator_override": bool(self.locator_override)}
 
     def start_session(self, partner, has_app=None):
         """A ragchew with `partner` starts. With `has_app` given, the

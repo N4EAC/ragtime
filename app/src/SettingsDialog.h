@@ -82,10 +82,14 @@ public:
                    const std::vector<std::pair<std::string, std::string>>& gears,
                    std::function<std::string(const ragtime::radio::RigSettings&)> openRig, Page page,
                    std::optional<double> txLevel = std::nullopt,
-                   std::function<void(double)> setTxLevel = nullptr);
+                   std::function<void(double)> setTxLevel = nullptr,
+                   std::function<void()> openPhones = nullptr);
     ~SettingsDialog() override;
 
     StationPrefs prefs() const;
+    // Saves the language picked, if it changed: true then, for a word
+    // that it takes effect at the next start.
+    bool saveLanguage() const;
     // How spotting is going, for the Spotting tab: "Sent 12 stations,
     // the last at 16:04Z; the next in 3 minutes."
     void setSpotStatus(const std::string& status);
@@ -125,6 +129,7 @@ private:
     // Station.
     wxTextCtrl* callsign_ = nullptr;
     wxTextCtrl* locator_ = nullptr;
+    wxChoice* language_ = nullptr;
     wxTextCtrl* host_ = nullptr;
     wxSpinCtrl* kissPort_ = nullptr;
     wxSpinCtrl* commandPort_ = nullptr;
@@ -142,12 +147,18 @@ private:
     wxCheckBox* pictures_ = nullptr;
     bool sealChat_ = false;  // on the Settings menu now, kept as it came
     wxCheckBox* answerRollCalls_ = nullptr;
+    wxCheckBox* qrtOnClose_ = nullptr;
+    wxCheckBox* askQsy_ = nullptr;
     wxCheckBox* notifyBroadcast_ = nullptr;
     wxSpinCtrl* slowRepair_ = nullptr;
     wxChoice* repairFloor_ = nullptr;
     std::vector<std::string> floorModes_;   // repairFloor_'s, in order; "" first
     wxCheckBox* repairCap_ = nullptr;
     wxSpinCtrl* repairCapMinutes_ = nullptr;
+    wxCheckBox* seatOn_ = nullptr;
+    wxSpinCtrl* seatPort_ = nullptr;
+    wxCheckBox* controlOn_ = nullptr;   // ragtimectl's socket (Unix only)
+    std::function<void()> openPhones_;
 
     // Spotting.
     wxCheckBox* spotReport_ = nullptr;

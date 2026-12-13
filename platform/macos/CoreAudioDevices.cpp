@@ -111,6 +111,9 @@ DeviceSnapshot readDevices()
         d.id = id;
         d.uid = stringValue(id, kAudioDevicePropertyDeviceUID);
         d.label = stringValue(id, kAudioObjectPropertyName);
+        UInt32 transport = 0;
+        if (value(id, address(kAudioDevicePropertyTransportType), transport))
+            d.builtIn = transport == kAudioDeviceTransportTypeBuiltIn;
         if (d.uid.empty() || !channels(id, kAudioObjectPropertyScopeInput, d.inputs) ||
             !channels(id, kAudioObjectPropertyScopeOutput, d.outputs))
         {

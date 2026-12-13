@@ -325,6 +325,87 @@ class Menus(unittest.TestCase):
         self.assertEqual(seen, [("W1AW", "FN31"), {"broadcast": 225, "session": 4096}])
 
 
+class ReportLocator(unittest.TestCase):
+    """Where reports come from, and unrestricted airtime (docs/PLUGINS.md)."""
+
+    def test_a_locator_for_this_run(self):
+        fake, plugin = started()
+        self.assertFalse(plugin.locator_override)
+        self.assertEqual(plugin.report_locator, "")
+        results = []
+        plugin.set_report_locator("JO22ab", lambda ok, why: results.append((ok, why)))
+        fake.pump()
+        self.assertEqual(results, [(False, "not_allowed")])
+        self.assertEqual(fake.report_locator, "")
+
+        fake.set_locator_override(True)
+        fake.pump()
+        self.assertTrue(plugin.locator_override)
+        heard = []
+        plugin.on_station(lambda call, locator: heard.append((call, locator, plugin.report_locator)))
+        plugin.set_report_locator("jo22AB", lambda ok, why: results.append((ok, why)))
+        fake.pump()
+        self.assertEqual(results[-1], (True, None))
+        self.assertEqual(fake.report_locator, "JO22ab")
+        self.assertEqual(plugin.report_locator, "JO22ab")
+        self.assertEqual(plugin.locator, "CN85pm")      # the operator's own, as Settings has it
+        self.assertEqual(heard[-1], ("AG7EW", "CN85pm", "JO22ab"))
+
+        for bad in ("JO", "JO22a", "ZZ22ab", " JO22"):
+            plugin.set_report_locator(bad, lambda ok, why: results.append((ok, why)))
+            fake.pump()
+            self.assertEqual(results[-1], (False, "bad_locator"))
+        self.assertEqual(fake.report_locator, "JO22ab")
+
+        plugin.set_report_locator(None, lambda ok, why: results.append((ok, why)))
+        fake.pump()
+        self.assertEqual(results[-1], (True, None))
+        self.assertEqual(plugin.report_locator, "")
+
+        # Unticked, what it set goes.
+        plugin.set_report_locator("FN31", None)
+        fake.pump()
+        self.assertEqual(plugin.report_locator, "FN31")
+        fake.set_locator_override(False)
+        fake.pump()
+        self.assertFalse(plugin.locator_override)
+        self.assertEqual(plugin.report_locator, "")
+        self.assertEqual(fake.errors, [])
+
+    def test_unrestricted_airtime(self):
+        fake, plugin = started()
+        self.assertFalse(plugin.transport.unrestricted)
+        fake.set_unrestricted(True)
+        fake.pump()
+        self.assertTrue(plugin.transport.unrestricted)
+        self.assertIsNone(plugin.transport.override_remaining_s)   # no end
+
+    def test_budget_clocks_and_throttle(self):
+        fake, plugin = started(auto=False)
+        t = plugin.transport
+        self.assertEqual((t.limit_s, t.used_s, t.next_refill_s, t.full_refill_s, t.override_remaining_s),
+                         (60.0, 0.0, 0.0, 0.0, 0.0))
+        fake.set_budget(seconds_left=48.0, used_s=12.0, next_refill_s=530.5, full_refill_s=590.0,
+                        override_remaining_s=7.5)
+        fake.pump()
+        t = plugin.transport
+        self.assertEqual((t.seconds_left, t.used_s, t.next_refill_s, t.full_refill_s, t.override_remaining_s),
+                         (48.0, 12.0, 530.5, 590.0, 7.5))
+        with self.assertRaises(TypeError):
+            fake.set_budget(nonsense=1)
+        # The gap between unasked bursts, told apart from the budget.
+        fake.wait_next("throttle", 29.0)
+        out = plugin.send(b"\x01")
+        fake.pump()
+        self.assertEqual((out.state, out.why, out.after_s), ("queued", "throttle", 29.0))
+
+    def test_tidy_locator(self):
+        self.assertEqual(globus.tidy_locator("cn85PM"), "CN85pm")
+        self.assertEqual(globus.tidy_locator("CN85"), "CN85")
+        self.assertEqual(globus.tidy_locator("CN"), "")
+        self.assertEqual(globus.tidy_locator("CN85p"), "")
+
+
 class Globus(unittest.TestCase):
     def test_layers_drawn_checked_and_removed(self):
         fake, plugin = started()

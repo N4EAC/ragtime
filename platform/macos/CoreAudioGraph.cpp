@@ -29,6 +29,25 @@ std::string deviceName(const std::string& uid, bool input)
     return name;
 }
 
+std::vector<std::string> persistentRadioDevices(const DeviceSnapshot& snapshot,
+                                               const std::vector<std::string>& remembered)
+{
+    auto result = remembered;
+    for (const auto& device : snapshot.devices)
+    {
+        if (!device.builtIn) continue;
+        for (bool input : {true, false})
+        {
+            const auto native = deviceName(device.uid, input);
+            const auto bundled = device.uid + (input ? ":input" : ":output");
+            result.erase(std::remove_if(result.begin(), result.end(), [&](const auto& name) {
+                return name == native || name == bundled;
+            }), result.end());
+        }
+    }
+    return result;
+}
+
 std::string defaultName(const DeviceSnapshot& s, bool input)
 {
     const auto id = input ? s.defaultInput : s.defaultOutput;

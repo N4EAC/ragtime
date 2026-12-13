@@ -63,6 +63,23 @@ void isolation()
     CHECK(voice::devices(mac::deviceGraph(s), {}).radio.empty());
 }
 
+void recoverBuiltInVoice()
+{
+    auto s = station();
+    s.devices.front().builtIn = true;
+    const auto mic = mac::deviceName("built-in", true);
+    const auto radio = mac::deviceName("radio-in", true);
+    const auto remembered = mac::persistentRadioDevices(s, {mic, "built-in:output", radio});
+    CHECK_EQ(remembered.size(), 1u);
+    CHECK_EQ(remembered.front(), radio);
+    s.processes.clear();
+    auto d = voice::devices(mac::deviceGraph(s), remembered);
+    CHECK(std::any_of(d.microphones.begin(), d.microphones.end(), [&](const auto& n) { return n.name == mic; }));
+    s.processes = {{123, "data2g-host", {10}, {}}};
+    d = voice::devices(mac::deviceGraph(s), remembered);
+    CHECK(std::none_of(d.microphones.begin(), d.microphones.end(), [&](const auto& n) { return n.name == mic; }));
+}
+
 void namesAndFailures()
 {
     auto s = station();
@@ -88,5 +105,6 @@ int main()
 {
     isolation();
     namesAndFailures();
+    recoverBuiltInVoice();
     return ragtime_test::finish();
 }

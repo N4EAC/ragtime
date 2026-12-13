@@ -39,6 +39,11 @@
 //   as the operator scrolls near its top). Past MAX_MESSAGES the oldest
 //   rows go back to the log's pages, but not while the history is held
 //   (the operator reading up there).
+// - Plain text (issue #274; docs/PROTOCOL.md, "Plain text"): a frame
+//   heard on the group that isn't Ragtime's but reads as UTF-8 text is
+//   shown as a plain line, its sender the call the host's BCAST HEARD
+//   named just before or just after it (PLAIN_CALL_MS), else unknown.
+//   Nothing is ever sent in plain text on D2G.
 //
 // No sockets and no clock: the time is passed in, and HostLink is the
 // socket-free one the app feeds.
@@ -154,7 +159,9 @@ struct Message
     uint64_t atMs = 0;          // when we made or heard it
     State state = State::Heard;
     uint64_t burst = 0;         // ours: HostLink's burst id
-    std::string mode;           // the mode it went (or is going) out in, when known
+    std::string mode;           // the mode it went (or is going) out in, when known;
+                                // a heard row's, the mode it came in, from a host
+                                // since Data2G PR #455
     // A broadcast file's card rather than a message: BroadcastFiles' id
     // for it, with text the file's name. 0 for a file line from the log.
     uint64_t file = 0;
@@ -196,6 +203,11 @@ struct Message
     // theirs: the roll call heard), shown in its line with its band
     // (issue #234). 0 when not known: no rig, or none on the Android app.
     uint64_t dialHz = 0;
+    // A heard QSY's note (Kind::Note, not ours): where the station went,
+    // for the line's Follow link (Ben K1PDX's idea, Jeff 2026-12-07).
+    // 0 on every other row.
+    uint64_t qsyHz = 0;
+    protocol::Status::Width qsyWidth = protocol::Status::Width::Unknown;
 
     // A text line's reactions (docs/PROTOCOL.md, "Reactions"): the
     // stations', one each, and ours, on the air or waiting to go.
@@ -210,11 +222,16 @@ struct Message
     uint16_t app = 0;
     uint32_t appTime = 0;
     std::vector<uint8_t> appData;
+
+    // A plain text line (Kind::Text, seq 0): a frame of UTF-8 text from a
+    // client that isn't Ragtime, its from the call the host heard it from,
+    // or empty when the host didn't say.
+    bool plain = false;
 };
 
 // "Queued", "Sending", "Waiting for the session to go idle", "Sent",
 // "Not sent", "Cancelled", "Acknowledged"; "" for one heard.
-const char* stateLabel(Message::State state);
+std::string stateLabel(Message::State state);
 
 // The ping row's words: "Ping W1AW, waiting for its pong", "Pong from W1AW
 // in 12 s: it hears us at −8.0 dB, we hear it at −3.5 dB", "W1AW pinged
@@ -239,6 +256,10 @@ constexpr double ROLL_CALL_DELAY_S = 3.0;
 // (its BCAST HEARD may come just before or just after the frame), then goes
 // without a figure.
 constexpr uint64_t PONG_SNR_WAIT_MS = 3000;
+// A plain text frame takes the call of a BCAST HEARD this close to it,
+// before or after: the command port and the KISS port each tell of the
+// same burst at once, and two bursts are never this close.
+constexpr uint64_t PLAIN_CALL_MS = 500;
 // A host's S/N for a station this recent is the burst just heard.
 constexpr uint64_t SNR_SAME_BURST_MS = 2000;
 // A Ping is unanswered after this long, at least: twice the listening
@@ -256,6 +277,9 @@ constexpr size_t MAX_EARLY_REACTIONS = 200;
 
 // How often a Hello rides along with our messages.
 constexpr uint64_t HELLO_EVERY_MS = 10 * 60 * 1000;
+// A station heard on D2G in a format data2g-host can't read (BCAST NEWER)
+// gets a note in the tab at most this often.
+constexpr uint64_t NEWER_NOTE_MS = 60 * 60 * 1000;
 // The longest message taken at once, in bytes: about a screenful, a few
 // frames.
 constexpr size_t MAX_TYPED = 2000;
@@ -440,6 +464,14 @@ public:
     bool announce(protocol::Status::State state, const std::string& partner, const std::string& mode,
                   uint64_t nowMs);
 
+    // A QRT (closing down) or a QSY (moving to hz, the dial on USB) to the
+    // group, alone in its burst, with a line of ours in the tab. Returns
+    // the burst, whose Sent or NotSent says it went; 0 when nothing went
+    // (no callsign, or the host took nothing). A QRL of ours still out
+    // needs no QRV after either.
+    uint64_t closeDown(const std::string& mode, uint64_t nowMs);
+    uint64_t announceQsy(uint64_t hz, protocol::Status::Width width, const std::string& mode, uint64_t nowMs);
+
     // Plugins' App records (docs/PLUGINS.md) for the group, in one burst,
     // after a Hello when one is due. Each is numbered here: a sealed one as
     // an item, handed to onItems with the burst so it is sealed. Returns
@@ -582,6 +614,15 @@ private:
     void onPing(const protocol::Record& record, const protocol::Ping& ping, uint64_t nowMs);
     void onPong(const protocol::Record& record, const protocol::Pong& pong, uint64_t nowMs);
     void heardSnr(const std::string& call, double dB, uint64_t nowMs);
+    // A frame of plain text heard (issue #274): its lines, waiting a
+    // moment for the host to say whose burst it was.
+    void plainHeard(const std::vector<uint8_t>& frame, const std::string& mode, uint64_t nowMs);
+    void heardCall(const std::string& call, uint64_t nowMs);
+    void addPlain(const std::string& from, const std::string& text, const std::string& mode, uint64_t atMs);
+    // The host heard a station on D2G in a format it can't read (BCAST
+    // NEWER, Data2G issue #468): a note in the tab, at most once an hour
+    // for each station (NEWER_NOTE_MS).
+    void noteNewer(const std::string& call, int version, uint64_t nowMs);
     // The host's S/N for call's burst just heard, if it has said.
     std::optional<double> recentSnr(const std::string& call, uint64_t nowMs) const;
     struct PongDue
@@ -633,6 +674,16 @@ private:
     uint64_t nextId_ = 1;
     uint64_t version_ = 0;
     size_t foreign_ = 0;
+    // The last call the host heard a group burst from, and when.
+    std::string lastCall_;
+    uint64_t lastCallMs_ = 0;
+    struct PlainLine
+    {
+        std::string text;
+        std::string mode;
+        uint64_t atMs = 0;
+    };
+    std::vector<PlainLine> plainWaiting_;   // for the host to name the sender
 
     uint64_t qrlBurst_ = 0;         // our latest QRL's burst
     bool qrlOut_ = false;           // a QRL has gone (or is going) with no QRV since
@@ -646,9 +697,11 @@ private:
     std::vector<Message::Hand> checkIns_;
     std::vector<std::string> handNotes_;
     std::set<std::string> calls_;                   // every call heard on the group
+    std::map<std::string, uint64_t> newerNotedMs_;  // when each station's NEWER note last went in the tab
     std::set<uint64_t> armed_;                      // bursts whose window the host took
     CallFinder callFinder_;
     uint64_t dialHz_ = 0;                           // setDial's, 0 when not known
+    std::string heardMode_;                         // the mode of the burst being read, while its records are
     std::function<bool()> pluginHandWaiting_;
     std::function<bool()> pluginWindowOpen_;
 

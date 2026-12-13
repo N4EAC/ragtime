@@ -82,6 +82,8 @@ void HamlibRig::setFilterWatch(bool) {}
 
 void HamlibRig::setFilter(const radio::RigFilter&) {}
 
+void HamlibRig::startTuner() {}
+
 void HamlibRig::setSwrTrip(bool) {}
 
 void HamlibRig::clearSwrTrip() {}

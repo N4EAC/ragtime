@@ -26,6 +26,7 @@ struct Device
     // Related physical devices and aggregate members belong to one card
     // for exclusion purposes. Never group unrelated devices by model name.
     std::vector<uint32_t> related;
+    bool builtIn = false;
 };
 
 struct Process
@@ -52,6 +53,10 @@ ear::Graph deviceGraph(const DeviceSnapshot& snapshot);
 // An aggregate created after the host stopped must not make a remembered
 // radio available again through a new UID.
 std::vector<std::string> rememberRelated(const ear::Graph& graph, const std::vector<std::string>& remembered);
+// Built-in voice devices are excluded while actively used by a modem, but
+// are not permanently hidden after a temporary system-default assignment.
+std::vector<std::string> persistentRadioDevices(const DeviceSnapshot& snapshot,
+                                               const std::vector<std::string>& remembered);
 std::string deviceName(const std::string& uid, bool input);
 std::string defaultName(const DeviceSnapshot& snapshot, bool input);
 const Device* findDevice(const DeviceSnapshot& snapshot, const std::string& name, bool input);

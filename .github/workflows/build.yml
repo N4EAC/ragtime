@@ -1,7 +1,7 @@
 name: Build and test
 
 # Each PR gets the quick Ubuntu build and tests. The rest (GCC 16, Windows,
-# AppImage, macOS) runs only when started by hand: Actions > Build and test >
+# AppImage, macOS, Android) runs only when started by hand: Actions > Build and test >
 # Run workflow, which runs every job. Jeff chose this on 2026-10-22, since
 # threads build, test and run tools/gcc16/check.py before every push.
 on:
@@ -18,7 +18,7 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y build-essential cmake pkg-config libwxgtk3.2-dev libgtk-3-dev libhamlib-dev libpipewire-0.3-dev \
-          libopenjp2-7-dev libwebp-dev libheif-dev libheif-plugin-libde265
+          libopenjp2-7-dev libwebp-dev libheif-dev libheif-plugin-libde265 gettext
     - name: Build
       run: |
         cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -43,7 +43,7 @@ jobs:
       run: |
         apt-get update
         apt-get install -y --no-install-recommends cmake make pkg-config libwxgtk3.2-dev libgtk-3-dev \
-          libhamlib-dev libpipewire-0.3-dev libopenjp2-7-dev libwebp-dev libheif-dev
+          libhamlib-dev libpipewire-0.3-dev libopenjp2-7-dev libwebp-dev libheif-dev gettext
     - name: Build
       run: |
         # The image's GCC 16 is in /usr/local/bin; never let Debian's g++ in.
@@ -67,7 +67,7 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends cmake make git zip \
-          g++-mingw-w64-x86-64-posix wine wine64 autoconf automake libtool
+          g++-mingw-w64-x86-64-posix wine wine64 autoconf automake libtool gettext
     - name: Build and zip
       run: packaging/windows/make-zip.sh
     - name: Test under Wine

@@ -8,6 +8,7 @@
 
 
 #include "AppIcon.h"
+#include "Language.h"
 #include "MainFrame.h"
 #include "Prefs.h"
 #include "QuitSignal.h"
@@ -26,6 +27,9 @@ public:
         SetAppDisplayName("Ragtime macOS");
         if (!wxApp::OnInit())
             return false;
+        // The operator's language, once --config has said where the
+        // settings are and before any window has words.
+        setUpLanguage();
 
         // wxSocket wants initialising on the main thread before any socket.
         wxSocketBase::Initialize();
@@ -55,13 +59,13 @@ public:
     void OnInitCmdLine(wxCmdLineParser& parser) override
     {
         wxApp::OnInitCmdLine(parser);
-        parser.AddOption("", "config", "keep settings in this file instead of the usual place "
-                                       "(two Ragtimes on one computer, a test bench)",
+        parser.AddOption("", "config", _("keep settings in this file instead of the usual place "
+                                       "(two Ragtimes on one computer, a test bench)"),
                          wxCMD_LINE_VAL_STRING);
-        parser.AddOption("", "plugin", "run the plugin in this folder, on for this run (docs/PLUGINS.md); "
-                                       "may be given more than once",
+        parser.AddOption("", "plugin", _("run the plugin in this folder, on for this run (docs/PLUGINS.md); "
+                                       "may be given more than once"),
                          wxCMD_LINE_VAL_STRING);
-        parser.AddSwitch("", "version", "print the version and quit");
+        parser.AddSwitch("", "version", _("print the version and quit"));
     }
 
     bool OnCmdLineParsed(wxCmdLineParser& parser) override

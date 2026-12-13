@@ -44,7 +44,7 @@ A first exchange, plugin lines marked `>`, Ragtime's `<`:
 
     > {"jsonrpc":"2.0","id":1,"method":"hello","params":{"api":1,"app":1,"name":"Radio Arcade","version":"0.9.0","max_data":224}}
     < {"jsonrpc":"2.0","id":1,"result":{"api":1,"ragtime":"0.5.0","call":"AG7EW","locator":"CN85pm","max_data":{"broadcast":224,"session":224}}}
-    < {"jsonrpc":"2.0","method":"transport","params":{"host":"up","broadcast":{"ready":true,"mode":"n10-r1/2"},"session":{"up":false},"budget":{"seconds_left":60.0,"window_s":600}}}
+    < {"jsonrpc":"2.0","method":"transport","params":{"host":"up","broadcast":{"ready":true,"mode":"n10-r1/2"},"session":{"up":false},"budget":{"seconds_left":60.0,"limit_s":60.0,"used_s":0.0,"window_s":600,"next_refill_s":0.0,"full_refill_s":0.0,"override_remaining_s":0.0}}}
     > {"jsonrpc":"2.0","id":2,"method":"send","params":{"path":"broadcast","to":"K7ABC","data":"AQIDBAUGBwgJ","notice":"invites K7ABC to tic-tac-toe","start":true}}
     < {"jsonrpc":"2.0","id":2,"result":{"id":17,"state":"accepted"}}
     < {"jsonrpc":"2.0","method":"send.state","params":{"id":17,"state":"queued","why":"channel"}}
@@ -77,6 +77,8 @@ Result:
 | `max_data` | object | `broadcast` and `session`: the most bytes of `data` one `send` may carry on each path (below) |
 | `seals` | boolean | Whether it may send sealed (Sealed sends, below): its manifest asks for seals and the operator lets it |
 | `hands` | boolean | Whether it may use Hands (Hands, below): its manifest asks for them and the operator lets it |
+| `locator_override` | boolean | Whether it may set the locator reports go with (Where reports come from, below): its manifest asks and the operator lets it |
+| `report_locator` | string | The locator PSKReporter reports go with for now, when a plugin has set one; empty when they go with `locator` |
 | `tabs` | boolean | Whether this Ragtime shows plugins' tabs (Tabs, below). A Ragtime without them leaves it out |
 | `cards` | boolean | Whether this Ragtime shows cards in chat (`chat.card`, below). A Ragtime without them leaves it out |
 | `globus` | boolean | Whether this Ragtime takes layers, clicks, hover and menu items on Globus (Globus, below). A Ragtime without them leaves it out |
@@ -137,7 +139,7 @@ forward through these and never back:
 | State | Meaning |
 | --- | --- |
 | `accepted` | Ragtime took it: it fits, its path and `to` make sense, and the plugin may send. Only in `send`'s result |
-| `queued` | It waits its turn. `why` says for what: `channel` (the next burst, or the host is busy with another station), `budget` (the plugin's airtime budget, below; `after_s` says when there is room), `session` (the ragchew's stream is busy with a file; the message goes in ahead of more file bytes) or `held` (sending is held: `held` says why). It may come again with another `why` |
+| `queued` | It waits its turn. `why` says for what: `channel` (the next burst, or the host is busy with another station), `budget` (the plugin's airtime budget, below; `after_s` says when there is room), `throttle` (the 30 s gap between bursts nobody just asked for, below; `after_s` says when it ends), `session` (the ragchew's stream is busy with a file; the message goes in ahead of more file bytes) or `held` (sending is held: `held` says why). It may come again with another `why` |
 | `transmitted` | It went on the air. On D2G: data2g-host has sent the burst carrying it (the burst's ACKMODE answer, PROTOCOL.md "Broadcast"). In a ragchew: the host has read it from the stream, so it will go in the next burst. `time` says when, and `made` is the time in the record's header, which the far end's `message` gives as `time`: a plugin that orders things by when they were sent uses it, so every station agrees |
 | `sealed` | Sent sealed, on D2G only: the seal listing it has gone, so a station that missed it can ask for it. It comes after `transmitted`, a minute or so later, and not at all if the seal never goes |
 | `delivered` | In a ragchew only: the far end's host has acknowledged it (data2g-host's `BUFFER` count, PROTOCOL.md "Sessions"). Nothing on D2G is ever delivered: nobody acknowledges a broadcast |
@@ -175,7 +177,7 @@ lost with the ragchew; the `session` event that ends it says so.
 | `no_seals` | Sent sealed, and this plugin may not seal: its manifest doesn't ask for seals, or the operator unticked May seal. Send it unsealed, or not at all |
 | `no_hands` | Asked for a Hand window, and this plugin may not use Hands: its manifest doesn't ask for them, or the operator unticked May raise hands |
 | `bad_hands` | Asked for a Hand window in a ragchew, sealed, or with a `delay_s` or `channels` out of range |
-| `hands_unavailable` | Asked for a Hand window, and data2g-host hasn't shown it does Hands (no Hand reference heard yet, or a KISS modem without extensions), or no channel could be had |
+| `hands_unavailable` | Asked for a Hand window, and data2g-host hasn't shown it does Hands (no OK to `HAND CANCEL` and no Hand reference heard yet, or a KISS modem without extensions), or no channel could be had |
 
 ### Why sending is held
 
@@ -211,6 +213,19 @@ figures, which the operator may change in Settings > Plugins:
 | Share of a ragchew while a file moves | at most half |
 | Messages waiting | 8 |
 
+**Unrestrict airtime**, a box per plugin in Settings > Plugins, off by
+default, lifts the first two rows for that plugin: no airtime budget,
+and no gap between bursts nobody asked for. Ticking it asks the
+operator first, since such a plugin can keep the channel busy for
+everyone. Its airtime is still counted, so the budget is as it would be
+the moment the box is unticked. Everything else stays: the holds above
+(the operator pausing, being away, the SWR trip and the rest), the wait
+that leaves the far end room to answer (below), the share of a
+ragchew, the 8 messages waiting, `max_data` and the station's one Hand
+window. `transport`'s `budget` says `unrestricted: true`, and its
+`seconds_left` is then the whole budget, so a plugin that weighs its
+sends by it isn't held back.
+
 Two kinds of send go at once, with no gap, so a game's moves flow
 (Jeff, 2026-11-30): one within 10 s of the operator using the plugin
 (their own move), and, while the operator is present, one within 10 s
@@ -236,10 +251,34 @@ transmitting it can miss the start of the far end's.
 
 What several plugins let go at once shares one burst, and a message
 with `ride_s` shares a chat line's (below); otherwise an App record
-goes in a burst of its own. `transport`'s `budget` says how many
-seconds are left. A message over
+goes in a burst of its own. A message over
 the budget waits (`queued`, `why: "budget"`) rather than being
-rejected, unless 8 are waiting.
+rejected, unless 8 are waiting, and one waiting out the gap between
+unasked bursts says `why: "throttle"`. When both hold it, `why` names
+the one that ends later, and `after_s` is when it can go.
+
+`transport`'s `budget` says how the budget stands, for a plugin that
+shows it or plans its sends by it:
+
+- `limit_s` is the whole budget (60 s), and `used_s` the airtime spent
+  in the window, so `used_s` / `limit_s` fills a progress bar. Both
+  count while Unrestrict airtime is ticked, so `used_s` may then pass
+  `limit_s`; `seconds_left` is what may still go.
+- `next_refill_s` is how long until the oldest send in the window falls
+  out of it and its airtime comes back, and `full_refill_s` until the
+  newest does and the whole budget is back. Both are 0 with nothing
+  spent.
+- `override_remaining_s` is how long sends still go with no gap: the 10 s
+  after the operator used the plugin, or after a message sent to us by
+  name with the operator present (above). It is 0 when the gap applies,
+  and null while Unrestrict airtime is ticked, an override with no end.
+  Ragtime has no timed override of the budget itself.
+
+The three clocks are as they stood when `transport` was written, and
+`transport` doesn't come again as they count down, only when what they
+count to happens: a send's airtime comes back, or the override ends. A
+plugin that shows them counts them down itself from when the
+notification came. `transport.get` gives them as they stand now.
 
 ### Riding along
 
@@ -314,7 +353,10 @@ in the App record: a `round` of Ragtime's own, the delay after the
 burst at which the Hands go, and the channels. Ragtime arms the host
 before the burst can go and sends the record in a burst of its own,
 once the station's one window is free (a roll call's, a seal round's
-and other plugins' come first; `queued`, `why: "channel"`, meanwhile).
+and other plugins' come first; `queued`, `why: "channel"`, meanwhile)
+and no ragchew is up, whose bursts don't stop for Hands. While another
+station's window is open, one this station heard, nothing of ours goes,
+so a plugin's sends wait for its end too.
 The window holds the channel for its delay, the Hand and the search
 either side, about `delay_s` + 12 s, and that time counts against the
 plugin's airtime budget beside the burst's. A longer delay gives
@@ -428,16 +470,62 @@ the same object at any time.
 | `session.ready` | boolean | A message sent in it now would go |
 | `session.held` | string, optional | Why it wouldn't |
 | `budget.seconds_left` | number | Airtime this plugin may still use on D2G in the window |
+| `budget.limit_s` | number | The whole budget in the window, in seconds, unrestricted or not |
+| `budget.used_s` | number | Airtime this plugin has spent on D2G in the window, unrestricted or not |
 | `budget.window_s` | number | The window, in seconds |
+| `budget.next_refill_s` | number | Seconds until the oldest send in the window falls out of it and some airtime comes back; 0 when nothing is spent |
+| `budget.full_refill_s` | number | Seconds until the whole budget is back; 0 when nothing is spent |
+| `budget.override_remaining_s` | number or null | Seconds sends still skip the gap between unasked bursts (The airtime budget, above); 0 when they don't, null while unrestricted |
+| `budget.unrestricted` | boolean, optional | `true` while the operator has ticked Unrestrict airtime for this plugin (The airtime budget, above); missing otherwise |
 | `budget.bytes_per_s` | number, optional | Bytes a second on D2G at the gear in use, from the mode's airtime: what a plugin can weigh a long send by (Telautograph answers a request by itself under 10 s of it). A burst's own cost is on top, so a short send takes longer than this says. Missing when no mode is known |
 
-`limits` is a notification with a new `max_data`, `seals` and `hands`,
-as `hello`'s result gives them, when any changes.
+`limits` is a notification with a new `max_data`, `seals`, `hands` and
+`locator_override`, as `hello`'s result gives them, when any changes.
 
 ## This station: `station`
 
 A notification when the operator changes this station's callsign or
-locator: `call` and `locator`, as in `hello`'s result.
+locator, or the locator reports go with changes: `call`, `locator` and
+`report_locator`, as in `hello`'s result.
+
+## Where reports come from: `station.report_locator`
+
+Ragtime's PSKReporter reports (docs/PSKREPORTER.md) say where the
+stations were heard: the operator's locator in Settings. A plugin that
+feeds data2g-host from somewhere else, such as a remote receiver
+(WebSDR), can have the reports say that receiver's locator instead:
+
+    > {"jsonrpc":"2.0","id":9,"method":"station.report_locator","params":{"locator":"JO22ab"}}
+    < {"jsonrpc":"2.0","id":9,"result":{"set":true}}
+
+`locator` is 4 or 6 characters of a Maidenhead square, any case
+(Ragtime tidies it to `JO22ab`), or `null` or `""` to go back to the
+operator's own. A refusal answers `set: false` with a `reason`:
+`not_allowed` (the plugin may not, below) or `bad_locator`. Every plugin
+then hears `station` with the new `report_locator`.
+
+So that a plugin can't leave Ragtime saying the wrong place, the
+locator it sets:
+
+- is only for a plugin whose plugin.json says `"locator": true`, and
+  only once the operator ticks **May set the reporting locator** for it
+  in Settings > Plugins (off by default);
+- lives in memory only: it is never saved, Settings > Station keeps the
+  operator's own locator, and it goes when the plugin stops (or
+  restarts, or is switched off), when the operator unticks the box, and
+  when Ragtime closes;
+- is said in the Broadcast tab when it is set and when it goes, and
+  Settings > Spotting and Settings > Plugins say it while it lasts;
+- changes only the reports' receiver locator, sent as the plugin gave
+  it (the operator's "first four characters" box is for their own).
+  Nothing on the air changes: the Hello and roll-call answers still
+  carry the operator's square, as does Globus. A spot heard before a
+  change goes with the locator it was heard at, and a station already
+  reported from one place is news from another.
+
+One plugin's locator at a time: the last one set is used, and a plugin
+can only drop its own. A report also needs the dial (the rig's,
+through rigctld or Hamlib), as every spot does.
 
 ## Ragchews: `session` and `session.request_call`
 
@@ -1051,6 +1139,7 @@ each one in Settings > Plugins. A new one starts switched off.
 | `url` | Where people can get it, shown with notices on a Ragtime without it |
 | `seals` | `true` if it sends some messages sealed (Sealed sends). Optional, default `false`: a sealed send from a plugin without it is refused |
 | `hands` | `true` if it opens or answers Hand windows (Hands). Optional, default `false`: a window or a Hand from a plugin without it is refused |
+| `locator` | `true` if it sets the locator reports go with (Where reports come from). Optional, default `false`: a plugin without it is refused |
 
 Settings > Plugins' **Install plugin...** takes a plugin's `plugin.json`,
 or a zip holding the plugin (at its top, or in the one folder there),
@@ -1151,14 +1240,14 @@ The handlers, each a decorator (several may share one event):
 | --- | --- | --- |
 | `on_ready` | | `hello` is answered: the plugin may send |
 | `on_message` | a `Message`: `path`, `sender`, `to`, `for_me`, `data` (bytes), `notice`, `start`, `sealed`, `repaired`, `time`, `heard`, `snr`, `locator`, and `hands`, a `HandsWindow` (`round`, `delay_s`, `channels`, `can_raise`, `raise_within_s`, `why`) or None | `message` |
-| `on_transport` | a `Transport`: `host_up`, `broadcast_ready`, `broadcast_held`, `mode`, `session_up`, `partner`, `session_ready`, `session_held`, `seconds_left`, `window_s`, `bytes_per_s`, and `ready(path)`, `held(path)` | `transport` |
+| `on_transport` | a `Transport`: `host_up`, `broadcast_ready`, `broadcast_held`, `mode`, `session_up`, `partner`, `session_ready`, `session_held`, `seconds_left`, `limit_s`, `used_s`, `window_s`, `bytes_per_s`, `unrestricted`, `next_refill_s`, `full_refill_s`, `override_remaining_s` (each None from a Ragtime without it), and `ready(path)`, `held(path)` | `transport` |
 | `on_session` | `state`, `partner`, the params | `session` |
 | `on_menu` | `item`, `call`, `source` | `menu.invoked` |
 | `on_window_raise` | | `window.raise`: show the plugin's tab, opening it if need be |
 | `on_notice_opened` | a `Message` as `on_message` gives, with `ours` | `notice.opened`: show what the notice is about |
 | `on_card_clicked` | `tab`, `id`, `button` (`""` for the picture) | `card.clicked` |
-| `on_station` | `call`, `locator` | `station` |
-| `on_limits` | the new `max_data` (and `seals` and `hands` have been set) | `limits` |
+| `on_station` | `call`, `locator` (and `report_locator` has been set) | `station` |
+| `on_limits` | the new `max_data` (and `seals`, `hands` and `locator_override` have been set) | `limits` |
 | `on_hand` | a `Hand`: `sender` (None when only `hash` came), `hash`, `value`, `snr`, `channel`, `late_ms`, `round`, and `outgoing`, the send whose window it was | `hands.heard` |
 | `on_hands_end` | the `Outgoing` whose window ended, with `hands_outcome`, `hands_heard` and `hands_short_ms` | `hands.end` |
 | `on_hand_raised` | a `RaisedHand` (below), once it is done | `hands.raised`, or a refusal |
@@ -1194,7 +1283,8 @@ background, buttons)` (`picture` a `Canvas` from `card_canvas(width,
 height)`, drawn on as `on_paint`'s is; `buttons` a list of `(id,
 label)`; `has_cards` says whether this Ragtime shows them),
 `request_call(call, why, on_result)`,
-`operator_active()`, `get_transport(on_result)`, and `request(method,
+`set_report_locator(locator, on_result)` (None for the operator's own;
+`on_result` gets `(set, reason)`), `operator_active()`, `get_transport(on_result)`, and `request(method,
 params, on_result, on_error)` and `notify(method, params)` for anything
 else.
 
@@ -1288,6 +1378,9 @@ with `invoke_menu`, `raise_window`, `click_card(id, button)` (`""`,
 the default, for the picture), `open_notice(data, sender, notice,
 to, path, time, ours)`, `hear`, `start_session`,
 `end_session`, `hold` and `release`, `set_host`, `reject_next`,
+`wait_next(why, after_s)` (the next send is told `queued` for `budget`
+or `throttle` first), `set_budget(**fields)` (`transport`'s budget
+fields, such as `used_s` or `next_refill_s`),
 `set_station`, `set_room`, `set_seals`, `set_gear(bytes_per_s)` (the
 gear changes: `budget.bytes_per_s`, 20 at first), `set_theme(dark,
 **colours)` (the operator switches light or dark; `paint` then asks in
@@ -1296,7 +1389,10 @@ what waits to ride along goes with it; a rider whose time is up goes
 alone), `lose_next` (the pair misses
 the next messages; a sealed one reaches it repaired at its seal), `ping`
 and `shutdown`. `FakeRagtime(seals=True)` lets the plugin seal.
-`FakeRagtime(hands=True)` lets it use Hands (`set_hands`; `hands_here=False`
+`FakeRagtime(locator_override=True)` lets it set the locator reports go
+with (`set_locator_override`; `report_locator` is what it set), and
+`FakeRagtime(unrestricted=True)` plays Unrestrict airtime ticked
+(`set_unrestricted`). `FakeRagtime(hands=True)` lets it use Hands (`set_hands`; `hands_here=False`
 plays a host without them): a window goes alone, one at a time, and
 ends `delay_s` + 11.76 s after its burst or at `end_window(outcome)`; a
 paired fake hears it, and a Hand its plugin raises goes `delay_s` after
