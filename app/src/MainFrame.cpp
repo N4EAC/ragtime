@@ -383,7 +383,8 @@ MainFrame::MainFrame()
         },
         [this] { return rig_->dialHz(); },
         [this] { return rig_->frequencyProblem(); },
-        [this] { rig_->cancelFrequency(); }
+        [this] { rig_->cancelFrequency(); },
+        [this](uint64_t hz, std::optional<bool> narrow) { return dialPicked(hz, narrow, "list"); }
     });
 #endif
 
@@ -673,7 +674,7 @@ void MainFrame::buildMenus()
     settings->Append(ID_GEARSHIFT, "&Gearshift...\tCtrl+G");
     settings->AppendCheckItem(ID_NARROW, "&500 Hz only\tCtrl+5");
     settings->AppendCheckItem(ID_SEAL_CHAT, "Seal my broadcast &messages",
-                              "A minute after you stop sending, a seal goes out listing your messages, so a station "
+                              _("A minute after you stop sending, a seal goes out listing your messages, so a station "
                               "that missed one can ask for it again. It is a transmission of its own: 10 to 60 s of "
                               "airtime on a poor link. Files you broadcast are always sealed."));
     settings->AppendSeparator();

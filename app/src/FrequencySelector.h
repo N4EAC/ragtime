@@ -20,6 +20,7 @@ public:
         std::function<std::optional<uint64_t>()> read;
         std::function<std::string()> problem;
         std::function<void()> cancel;
+        std::function<bool(uint64_t, std::optional<bool>)> select = {};
     };
 
     explicit FrequencySelector(wxWindow* parent);
@@ -40,6 +41,7 @@ private:
     Hooks hooks_;
     wxTimer timer_;
     std::vector<uint64_t> frequencies_;
+    std::vector<std::optional<bool>> widths_;
     std::string fileText_;
     wxString fileProblem_;
     bool dirty_ = false;

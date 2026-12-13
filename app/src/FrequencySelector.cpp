@@ -113,7 +113,11 @@ FrequencySelector::FrequencySelector(wxWindow* parent)
     Bind(wxEVT_TEXT, [this](wxCommandEvent&) { if (!updating_) dirty_ = true; });
     Bind(wxEVT_COMBOBOX, [this](wxCommandEvent&) {
         const int index = GetSelection();
-        if (index != wxNOT_FOUND && size_t(index) < frequencies_.size()) submit(frequencies_[size_t(index)]);
+        if (index != wxNOT_FOUND && size_t(index) < frequencies_.size())
+        {
+            if (hooks_.select) hooks_.select(frequencies_[size_t(index)], widths_[size_t(index)]);
+            else submit(frequencies_[size_t(index)]);
+        }
     });
     Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) {
         const auto hz = parseEntry(GetValue());
@@ -215,12 +219,16 @@ void FrequencySelector::reload()
         return;
     }
     std::vector<uint64_t> frequencies;
+    std::vector<std::optional<bool>> widths;
     std::vector<wxString> labels;
     for (const auto& entry : list.entries)
     {
         if (std::find(frequencies.begin(), frequencies.end(), entry.hz) != frequencies.end()) continue;
         frequencies.push_back(entry.hz);
+        widths.push_back(entry.width == ragtime::radio::HotWidth::Leave ? std::nullopt
+                         : std::optional<bool>(entry.width == ragtime::radio::HotWidth::Narrow));
         auto label = mhz(entry.hz) + " MHz";
+        if (entry.width != ragtime::radio::HotWidth::Leave) label += " · " + wxString::FromUTF8(ragtime::radio::hotWidthLabel(entry.width));
         if (!entry.note.empty()) label += " — " + wxString::FromUTF8(entry.note);
         labels.push_back(label);
     }
@@ -233,9 +241,11 @@ void FrequencySelector::reload()
     if (std::find(frequencies.begin(), frequencies.end(), remembered_) == frequencies.end())
     {
         frequencies.push_back(remembered_);
+        widths.push_back(std::nullopt);
         labels.push_back(mhz(remembered_) + " MHz");
     }
     frequencies_ = std::move(frequencies);
+    widths_ = std::move(widths);
     fileText_ = bytes;
     fileProblem_.clear();
     const bool keepEntry = editing();
