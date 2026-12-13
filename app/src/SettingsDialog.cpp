@@ -282,7 +282,7 @@ wxWindow* SettingsDialog::stationPage(wxNotebook* book, const StationPrefs& pref
     answerRollCalls_->SetToolTip(_("A station's check-in calls the roll: every Ragtime that hears it answers with a Hand, "
                                  "10.6 s of narrow tones carrying your callsign, locator and whether you take "
                                  "sessions, all stations at once. Not while you ragchew. Requires a modem with "
-                                 "Hand support in the external Data2G modem.");
+                                 "Hand support in the external Data2G modem."));
     broadcast->Add(answerRollCalls_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
     qrtOnClose_ = new wxCheckBox(box, wxID_ANY, _("Offer to send a QRT when Ragtime closes"));
     qrtOnClose_->SetValue(prefs.qrtOnClose);
