@@ -97,7 +97,7 @@ Includes upstream optional PSKReporter spotting (off by default), plugin layers
 and interactions on Globus, and burst scheduling measured from PTT-off.
 See [spotting](docs/PSKREPORTER.md) and [plugins](docs/PLUGINS.md).
 Our macOS frequency controls, persistent Clear, logs and separate app settings
-remain available. The bundled edition includes Data2G 1.0.0-beta1 HF and its monitor;
+remain available. The bundled edition includes Data2G 1.0.0-beta3 HF and its monitor;
 the standalone edition connects to an external Soft TNC.
 
 ## Preserved macOS features
@@ -178,3 +178,5 @@ MIT sinusoidal core and BSD-3-Clause kissFFT. The app carries the library
 and notices and loads it at runtime; Codec2 is no longer required.
 
 See [CHANGELOG.md](CHANGELOG.md) for this edition's changes.
+
+[macOS 0.6.0 integration and validation](docs/MACOS-060-INTEGRATION.md)
