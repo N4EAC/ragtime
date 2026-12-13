@@ -455,9 +455,9 @@ wxWindow* SettingsDialog::softTncPage(wxNotebook* book, const StationPrefs& pref
                                    "it there at once, so you can watch the ALC meter as you go; Cancel puts back "
                                    "the level it had, and data2g-host keeps it after Ragtime quits. With Auto "
                                    "ALC on, it moves the level from here to keep the ALC near 55%: up to 6 dB "
-                                   "over it, up to 20 dB under."
-                                 : "data2g-host's transmit audio level (TXPOWER). It needs data2g-host connected, "
-                                   "and one from Data2G PR #122 on; until then set its --output-volume.");
+                                   "over it, up to 20 dB under.")
+                                 : _("data2g-host's transmit audio level (TXPOWER). It needs data2g-host connected, "
+                                   "and one from Data2G PR #122 on; until then set its --output-volume."));
     // Sent a few times a second at most while it turns, and the last turn
     // always.
     txLevel_->Bind(wxEVT_SPINCTRLDOUBLE, [this](wxSpinDoubleEvent&) {
