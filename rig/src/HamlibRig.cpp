@@ -1280,7 +1280,7 @@ void HamlibRig::run()
             return shared->stopping || (rig != nullptr && (shared->wantPtt && !trip.tripped()) != keyed)
                    || (shared->transmitting || keyed) != tx || shared->clearTrip || !shared->pokes.empty()
                    || shared->filterWatch != filterWatch
-                   || (shared->frequencyWrite && rig != nullptr && !shared->transmitting && !keyed && !shared->wantPtt)
+                   || ((shared->frequencyWrite || shared->tunerWrite) && rig != nullptr && !shared->transmitting && !keyed && !shared->wantPtt)
                    || (rig != nullptr && shared->filterWrite && !(shared->transmitting || keyed));
         });
     }

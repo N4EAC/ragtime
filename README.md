@@ -17,17 +17,22 @@ with our native macOS improvements and an **external Soft TNC**. It does not
 contain, start, or bundle a Data2G modem. The separately maintained
 [bundled edition](https://github.com/N4EAC/ragtime-data2g) remains available.
 
-[Download Ragtime macOS 0.5.0 beta 4](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.5.0-beta.4)
+[Download Ragtime macOS 0.6.0 beta 1](https://github.com/N4EAC/ragtime/releases/tag/macos-v0.6.0-beta.1)
 — Apple Silicon, macOS 27 or later.
 
 ![Ragtime macOS main window](docs/screenshots/ragtime-macos-main.png)
 
-## Current build — 2026-12-03
+## Current build — 2026-12-12
 
-Includes Ragtime **0.5.0-beta**, upstream `ef6cd5f` and sotto `d98494b`. Verified with an
-external Data2G 1.0.0-beta2 HF host (`b1d6df4`). No modem is bundled. Data2G 1.0.0-beta1
-uses protocol 16 and cannot communicate on air with 0.5.x stations.
-About is under Help and includes the build date and component revisions.
+Includes upstream Ragtime **0.6.0-beta** (`a26e635`) and Sotto `d98494b`.
+The Soft TNC edition contains no modem and works with an external Data2G beta3
+host. Data2G beta3 cannot communicate on air with beta1/beta2.
+
+Built-in Mac microphones and speakers recover from stale saved radio exclusions;
+active radio audio remains excluded. The editable frequency field and TextEdit
+list action are retained alongside upstream's bandwidth presets, QSY/QRT,
+antenna tuner, languages, phone/desktop and local control socket improvements.
+All three plugins, independent settings, logs, icons and About details remain.
 
 [Changelog](CHANGELOG.md)
 
@@ -86,7 +91,7 @@ Keep the KISS, command and session data ports distinct. Only one client
 should control the same external modem. Running the bundled and external
 editions together is supported with separate modem ports and audio devices.
 
-## Ragtime 0.5.0 integration
+## Ragtime 0.6.0 integration
 
 Includes upstream optional PSKReporter spotting (off by default), plugin layers
 and interactions on Globus, and burst scheduling measured from PTT-off.

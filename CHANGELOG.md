@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 beta 1 — 2026-12-12
+
+- Integrate upstream 0.6.0-beta (`a26e635`): per-frequency bandwidth,
+  QSY/QRT, antenna tuner, languages, phone/desktop, local control socket
+  and broadcast-format improvements.
+- Restore built-in Mac microphones/speakers hidden by stale radio-card memories,
+  while retaining active radio-device isolation and external-card memories.
+- Preserve Soft TNC, editable frequency entry, TextEdit, Clear buttons, logs,
+  branding, About revisions/date and Radio Arcade, pixelQSO and Ragtime Prop.
+- No modem is bundled; external Data2G beta3 integration is validated separately.
+
 ## 0.5.0 beta 4 — 2026-12-11
 
 - Add Ragtime Prop 0.1.13 (`d809147`) alongside Radio Arcade and pixelQSO.
