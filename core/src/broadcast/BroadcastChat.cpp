@@ -578,7 +578,7 @@ std::string BroadcastChat::whyNoRollCall() const
     // the operator after the wrong thing (issue #263).
     if (!link_.commandConnected()) return tr("Ragtime isn't connected to data2g-host's command port");
     if (!link_.groupOpen()) return tr("data2g-host hasn't opened the D2G group yet");
-    if (link_.handsMissing()) return tr("this data2g-host does no Hands: it is older than Data2G PR #146");
+    if (link_.handsMissing() && !link_.handsSupported()) return tr("this data2g-host does no Hands: it is older than Data2G PR #146");
     if (!link_.handsSupported()) return tr("data2g-host hasn't said yet whether it does Hands (Data2G PR #146)");
     if (link_.handChannels() <= 0) return tr("no Hand channels");
     if (pluginWindowOpen()) return tr("a plugin's Hand window is open");
